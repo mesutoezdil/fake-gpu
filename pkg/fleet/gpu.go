@@ -21,6 +21,8 @@ const (
 // GPU is one card, or one partition of a card, as the API reports it. The
 // JSON names are the API contract.
 type GPU struct {
+	virtual         bool
+	memoryBase      int
 	Slice           int    `json:"partition_index"`
 	MemoryPartition string `json:"memory_partition"`
 	Index           int    `json:"index"`
@@ -46,6 +48,9 @@ type GPU struct {
 	Profile         string `json:"profile_slug"`
 }
 
+// Virtual marks dashboard entries that must not alter physical surfaces.
+func (g *GPU) Virtual() bool { return g.virtual }
+
 const mib = 1 << 20
 
 // FromProfile returns the GPUs a profile boots with, all healthy and idle.
@@ -54,6 +59,7 @@ func FromProfile(p *profile.Profile, slug string) []GPU {
 	gpus := make([]GPU, len(p.Devices))
 	for i, d := range p.Devices {
 		gpus[i] = GPU{
+			memoryBase:      int(c.Memory.VRAMUsed / mib),
 			Index:           d.Index,
 			Slice:           d.Slice,
 			MemoryPartition: c.Partition.Memory,

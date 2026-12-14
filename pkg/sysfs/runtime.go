@@ -18,6 +18,9 @@ const MaxBadPages = 1024
 // console's virtual partition modes that are not one of the profile's own
 // devices have none: they are display state and touch nothing here.
 func (t *Tree) device(g *fleet.GPU) (pos int, d profile.Device, ok bool) {
+	if g.Virtual() {
+		return 0, profile.Device{}, false
+	}
 	for pos, d := range t.prof.Devices {
 		if d.Index == g.Index && d.BDF == g.BDF && d.Slice == g.Slice {
 			return pos, d, true

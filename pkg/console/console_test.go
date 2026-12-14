@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
@@ -273,10 +274,72 @@ func TestMetricsAndHealth(t *testing.T) {
 
 func TestMetricsEscapeCustomIdentity(t *testing.T) {
 	x := setup(t, "SPX", false)
-	x.do("PATCH", "/api/gpus/0", `{"name":"custom \"gpu\"\\lab\ncard","pci_bdf":"bus\\path\n\"0\""}`, 200)
+	x.do("PATCH", "/api/gpus/0", `{"name":"custom \"gpu\"\\lab\ncard"}`, 200)
 	text := x.do("GET", "/metrics", "", 200)
-	want := `gpu_temperature{gpu_id="0",card_model="custom \"gpu\"\\lab\ncard",pci_bdf="bus\\path\n\"0\""} 49` + "\n"
+	want := `gpu_temperature{gpu_id="0",card_model="custom \"gpu\"\\lab\ncard",pci_bdf="0000:05:00.0"} 49` + "\n"
 	if !strings.Contains(text, want) || strings.Count(text, "\n") != 8*12 {
 		t.Fatalf("custom identity broke metric exposition:\n%s", text)
+	}
+}
+
+func TestConcurrentFaultsKeepSurfacesConsistent(t *testing.T) {
+	x := setup(t, "SPX", true)
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			x.srv.ServeHTTP(rec, httptest.NewRequest("POST", "/api/actions/crash?gpu=0", nil))
+			if rec.Code != 200 {
+				t.Errorf("crash: %d", rec.Code)
+			}
+		}()
+	}
+	wg.Wait()
+	g, _ := x.fleet.Get(0)
+	path := filepath.Join(x.srv.tree.Root(), "sys/module/amdgpu/drivers/pci:amdgpu", g.BDF)
+	if _, err := os.Stat(path); g.Status != fleet.Healthy || err != nil {
+		t.Fatalf("healthy GPU lost its binding: %+v %v", g, err)
+	}
+}
+
+func TestVirtualPartitionCannotUnbindPhysicalGPU(t *testing.T) {
+	x := setup(t, "SPX", true)
+	x.do("POST", "/api/partitions/set?mode=DPX", "", 200)
+	x.do("POST", "/api/actions/crash?gpu=0", "", 200)
+	path := filepath.Join(x.srv.tree.Root(), "sys/module/amdgpu/drivers/pci:amdgpu/0000:05:00.0")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("display-only crash unbound physical GPU: %v", err)
+	}
+}
+
+func TestPatchCannotChangeTopology(t *testing.T) {
+	x := setup(t, "DPX", true)
+	for _, patch := range []string{`{"pci_bdf":"other"}`, `{"partition_index":3}`, `{"partition":"CPX"}`, `{"profile_slug":"mi210"}`} {
+		x.do("PATCH", "/api/gpus/0", patch, 400)
+	}
+}
+
+func TestTickRetriesFailedFaultSync(t *testing.T) {
+	x := setup(t, "SPX", true)
+	blocked := filepath.Join(x.srv.tree.Root(), "sys/class/kfd/kfd/topology/nodes/1/ras/fatal_error")
+	if err := os.MkdirAll(blocked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	x.do("POST", "/api/actions/crash?gpu=0", "", 500)
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	sim := fleet.NewSimulator(x.fleet)
+	sim.OnTick = func(g *fleet.GPU) {
+		if err := x.srv.tree.Apply(g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sim.Step()
+	path := filepath.Join(x.srv.tree.Root(), "sys/module/amdgpu/drivers/pci:amdgpu/0000:05:00.0")
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("failed crash was not reconciled: %v", err)
 	}
 }

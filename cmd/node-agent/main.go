@@ -96,11 +96,8 @@ func run(c config) error {
 	f := gpus(p, c)
 	sim := fleet.NewSimulator(f)
 	sim.OnTick = func(g *fleet.GPU) {
-		if err := tree.SMI(g); err != nil {
-			log.Printf("warning: AMD SMI state sync: %v", err)
-		}
-		if err := tree.Telemetry(g); err != nil {
-			log.Printf("warning: sysfs telemetry sync: %v", err)
+		if err := tree.Apply(g); err != nil {
+			log.Printf("warning: GPU state sync: %v", err)
 		}
 	}
 	// HIP clients publish their allocations here, as any user.

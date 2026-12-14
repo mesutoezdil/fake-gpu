@@ -36,11 +36,19 @@ type Summary struct {
 // Fleet is every GPU of the node. All methods are safe for concurrent use
 // and hand out copies.
 type Fleet struct {
-	mu       sync.RWMutex
-	gpus     []GPU
-	sys      System
-	profiles map[string]*profile.Profile
-	catalog  []Summary
+	operations sync.Mutex
+	mu         sync.RWMutex
+	gpus       []GPU
+	sys        System
+	profiles   map[string]*profile.Profile
+	catalog    []Summary
+}
+
+// Serialize orders API requests and simulator writes across all surfaces.
+func (f *Fleet) Serialize(do func()) {
+	f.operations.Lock()
+	defer f.operations.Unlock()
+	do()
 }
 
 // New boots a fleet from the running profile, known under slug.
@@ -128,6 +136,15 @@ func (f *Fleet) update(i int, change func(*GPU) error) (GPU, error) {
 // type rejects the whole patch.
 func (f *Fleet) Patch(i int, patch json.RawMessage) (GPU, error) {
 	return f.update(i, func(g *GPU) error {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(patch, &fields); err != nil {
+			return err
+		}
+		for _, key := range []string{"index", "uuid", "pci_bdf", "partition_index", "partition", "memory_partition", "profile_slug", "architecture", "numa_node"} {
+			if _, present := fields[key]; present {
+				return fmt.Errorf("%s is read-only", key)
+			}
+		}
 		index := g.Index
 		if err := json.Unmarshal(patch, g); err != nil {
 			return fmt.Errorf("invalid patch: %w", err)
@@ -146,6 +163,9 @@ func (f *Fleet) Patch(i int, patch json.RawMessage) (GPU, error) {
 		default:
 			return fmt.Errorf("invalid GPU status: %s", g.Status)
 		}
+		if _, changed := fields["memory_used_mb"]; changed {
+			g.memoryBase = g.MemUsedMB
+		}
 		return nil
 	})
 }
@@ -162,6 +182,7 @@ func (f *Fleet) idle(g *GPU) {
 	}
 	g.Status, g.Util, g.TargetUtil = Healthy, 0, 0
 	g.TempC, g.PowerW, g.GFXClockMHz, g.MemClockMHz, g.MemUsedMB = temp, power, gfx, mem, used
+	g.memoryBase = used
 	g.ECCErrors, g.RetiredPages, g.Throttled = 0, 0, false
 }
 
@@ -217,6 +238,7 @@ func (f *Fleet) Busy(i, util, mem int) (GPU, error) {
 		}
 		g.Status, g.Util, g.TargetUtil = Healthy, util, util
 		g.MemUsedMB = g.MemTotalMB * mem / 100
+		g.memoryBase = g.MemUsedMB
 		g.PowerW = g.PowerCapW * util / 100
 		g.GFXClockMHz = 2100
 		return nil

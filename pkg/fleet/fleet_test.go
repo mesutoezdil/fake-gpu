@@ -185,7 +185,9 @@ func TestRecoveryUsesTheRunningProfile(t *testing.T) {
 	}
 
 	// A GPU whose profile is unknown recovers to MI300X values.
-	must(t)(f.Patch(0, json.RawMessage(`{"profile_slug":"gone"}`)))
+	f.mu.Lock()
+	f.gpus[0].Profile = "gone"
+	f.mu.Unlock()
 	if g := must(t)(f.Recover(0)); g.TempC != 49 || g.PowerW != 183 || g.MemUsedMB != 300 {
 		t.Fatalf("%+v", g)
 	}

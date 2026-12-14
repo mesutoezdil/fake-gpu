@@ -142,3 +142,23 @@ func TestStartStop(t *testing.T) {
 		t.Fatal("simulator ticks after Stop")
 	}
 }
+
+func TestHIPMemoryTracksCurrentBaseline(t *testing.T) {
+	f, _ := mi300x(t)
+	s := seeded(f)
+	s.TrackHIP(t.TempDir())
+	held := map[int]uint64{0: 64 << 20}
+	must(t)(f.Busy(0, 90, 90))
+	s.hold(&f.gpus[0], held)
+	must(t)(f.Recover(0))
+	s.hold(&f.gpus[0], held)
+	if g := f.gpus[0]; g.MemUsedMB != 364 {
+		t.Fatalf("recovery restored stale baseline: %+v", g)
+	}
+	f.Switch("mi210")
+	s.hold(&f.gpus[0], held)
+	s.hold(&f.gpus[0], nil)
+	if g := f.gpus[0]; g.MemUsedMB != g.memoryBase || g.MemUsedMB > g.MemTotalMB {
+		t.Fatalf("free restored old profile memory: %+v", g)
+	}
+}

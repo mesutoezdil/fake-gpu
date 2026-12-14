@@ -58,7 +58,9 @@ func New(f *fleet.Fleet, t *sysfs.Tree) *Server {
 	return s
 }
 
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.fleet.Serialize(func() { s.mux.ServeHTTP(w, r) })
+}
 
 // ListenAndServe serves on addr until it fails.
 func (s *Server) ListenAndServe(addr string) error {
