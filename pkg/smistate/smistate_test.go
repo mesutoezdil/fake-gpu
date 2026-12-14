@@ -49,6 +49,18 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+func TestReadRejectsInvalidCounts(t *testing.T) {
+	dir := t.TempDir()
+	for _, count := range []string{"-1", "65", "999999999"} {
+		if err := os.WriteFile(filepath.Join(dir, "count"), []byte(count), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Read(dir); err == nil || !strings.Contains(err.Error(), "out of range") {
+			t.Fatalf("count %s: %v", count, err)
+		}
+	}
+}
+
 // A collector keeps the directory mounted while the agent re-renders
 // another profile: the inode stays and GPUs that are gone disappear.
 func TestSyncKeepsTheDirectoryAndDropsStaleGPUs(t *testing.T) {

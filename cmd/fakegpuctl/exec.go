@@ -18,7 +18,7 @@ import (
 // runs, so work that really happens on the CPU (a HIP-CPU build of a kernel,
 // a stand-in for a training job) shows up as GPU load. It returns the
 // command's exit code.
-func runExec(client *http.Client, api string, index int, opts, command []string, errOut io.Writer) int {
+func runExec(client *http.Client, api string, index int, opts, command []string, errOut io.Writer) (code int) {
 	query := url.Values{"gpu": {strconv.Itoa(index)}}
 	for _, kv := range opts {
 		k, v, ok := strings.Cut(kv, "=")
@@ -34,7 +34,14 @@ func runExec(client *http.Client, api string, index int, opts, command []string,
 		return 1
 	}
 	// Whatever happens to the command, the card goes back to idle.
-	defer call(client, http.MethodPost, api+"/api/actions/idle?gpu="+strconv.Itoa(index), &g)
+	defer func() {
+		if err := call(client, http.MethodPost, api+"/api/actions/idle?gpu="+strconv.Itoa(index), &g); err != nil {
+			fmt.Fprintln(errOut, "fakegpuctl: restoring idle:", err)
+			if code == 0 {
+				code = 1
+			}
+		}
+	}()
 
 	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -45,9 +52,16 @@ func runExec(client *http.Client, api string, index int, opts, command []string,
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(signals)
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
-		for s := range signals {
-			cmd.Process.Signal(s)
+		for {
+			select {
+			case s := <-signals:
+				cmd.Process.Signal(s)
+			case <-done:
+				return
+			}
 		}
 	}()
 

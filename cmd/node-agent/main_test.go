@@ -1,6 +1,38 @@
 package main
 
-import "testing"
+import (
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestOccupiedAPIPortDoesNotStageSurfaces(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	root := filepath.Join(t.TempDir(), "state")
+	err = run(config{profile: "../../profiles/mi300x.yaml", partition: "SPX", backend: "nodes", root: root, api: l.Addr().String()})
+	if err == nil || !strings.Contains(err.Error(), "API listener") {
+		t.Fatalf("occupied API port: %v", err)
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatal("failed startup staged surfaces")
+	}
+}
+
+func TestAPIFailureStopsAgent(t *testing.T) {
+	failure := errors.New("listener closed")
+	failed := make(chan error, 1)
+	failed <- failure
+	if err := wait(nil, failed); !errors.Is(err, failure) {
+		t.Fatalf("API failure ignored: %v", err)
+	}
+}
 
 func TestProfileSlug(t *testing.T) {
 	for path, want := range map[string]string{

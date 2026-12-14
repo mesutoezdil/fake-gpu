@@ -128,8 +128,23 @@ func (f *Fleet) update(i int, change func(*GPU) error) (GPU, error) {
 // type rejects the whole patch.
 func (f *Fleet) Patch(i int, patch json.RawMessage) (GPU, error) {
 	return f.update(i, func(g *GPU) error {
+		index := g.Index
 		if err := json.Unmarshal(patch, g); err != nil {
 			return fmt.Errorf("invalid patch: %w", err)
+		}
+		if g.Index != index {
+			return errors.New("gpu index is read-only")
+		}
+		if g.Util < 0 || g.Util > 100 || g.TargetUtil < 0 || g.TargetUtil > 100 ||
+			g.MemUsedMB < 0 || g.MemTotalMB < 0 || g.MemUsedMB > g.MemTotalMB ||
+			g.PowerW < 0 || g.PowerCapW < 0 || g.TempC < 0 || g.GFXClockMHz < 0 || g.MemClockMHz < 0 ||
+			g.ECCErrors < 0 || g.RetiredPages < 0 {
+			return errors.New("invalid GPU telemetry range")
+		}
+		switch g.Status {
+		case Healthy, Crashed, Overheating, ECCError, Throttling, PageRetired, XGMIDown:
+		default:
+			return fmt.Errorf("invalid GPU status: %s", g.Status)
 		}
 		return nil
 	})
@@ -191,13 +206,14 @@ func (f *Fleet) Crash(i int) (GPU, error) {
 	})
 }
 
-// Busy holds util percent of load with mem percent of VRAM in use. A GPU
-// already above 50% goes idle instead.
+// Busy sets util percent of load with mem percent of VRAM in use.
 func (f *Fleet) Busy(i, util, mem int) (GPU, error) {
 	return f.update(i, func(g *GPU) error {
-		if g.Util > 50 {
-			f.idle(g)
-			return nil
+		if g.Status == Crashed {
+			return ErrCrashed
+		}
+		if util < 0 || util > 100 || mem < 0 || mem > 100 {
+			return errors.New("util and mem must be between 0 and 100")
 		}
 		g.Status, g.Util, g.TargetUtil = Healthy, util, util
 		g.MemUsedMB = g.MemTotalMB * mem / 100
@@ -209,12 +225,12 @@ func (f *Fleet) Busy(i, util, mem int) (GPU, error) {
 
 // Overheat pins the temperature.
 func (f *Fleet) Overheat(i, tempC int) (GPU, error) {
-	return f.toggle(i, Overheating, func(g *GPU) { g.TempC = tempC })
+	return f.toggleLive(i, Overheating, func(g *GPU) { g.TempC = tempC })
 }
 
 // ECC adds uncorrectable errors.
 func (f *Fleet) ECC(i, count int) (GPU, error) {
-	return f.toggle(i, ECCError, func(g *GPU) { g.ECCErrors += count })
+	return f.toggleLive(i, ECCError, func(g *GPU) { g.ECCErrors += count })
 }
 
 // Throttle halves the power budget; the simulator keeps it down.
@@ -250,6 +266,6 @@ func (f *Fleet) Switch(slug string) ([]GPU, *profile.Profile, bool) {
 		return nil, nil, false
 	}
 	f.gpus = FromProfile(p, slug)
-	f.sys.Profile, f.sys.Driver, f.sys.ROCm = p.Card.Name, p.Software.Driver, p.Software.ROCm
+	f.sys.Profile, f.sys.Driver, f.sys.ROCm, f.sys.AMDSMI = p.Card.Name, p.Software.Driver, p.Software.ROCm, p.Software.AMDSMI
 	return append([]GPU(nil), f.gpus...), p, true
 }

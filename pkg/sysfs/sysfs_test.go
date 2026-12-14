@@ -208,6 +208,25 @@ func TestDevicePlaceholders(t *testing.T) {
 	}
 }
 
+func TestProfileSwitchReconcilesStagedDevices(t *testing.T) {
+	c := catalog(t)
+	tree, _ := rendered(t, c.Profiles["mi300x"])
+	for _, slug := range []string{"mi250x", "mi300a", "mi300x"} {
+		if err := tree.Switch(c.Profiles[slug]); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(filepath.Join(tree.Root(), "dev/dri"))
+		if err != nil || len(entries) != len(c.Profiles[slug].Devices) {
+			t.Fatalf("%s device inventory: %d, %v", slug, len(entries), err)
+		}
+		for _, d := range c.Profiles[slug].Devices {
+			if !exists(t, tree, fmt.Sprintf("dev/dri/renderD%d", d.RenderMinor)) {
+				t.Fatalf("%s missing renderD%d", slug, d.RenderMinor)
+			}
+		}
+	}
+}
+
 type recorder struct {
 	reconciled        int
 	removed, restored []int

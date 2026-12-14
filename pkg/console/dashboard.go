@@ -79,6 +79,8 @@ const page = `<!DOCTYPE html>
   button.on.bad { background: var(--red); border-color: var(--red); }
   button.fix:hover { color: var(--ink); background: var(--lime); border-color: var(--lime); }
   footer { color: var(--dim); font-size: 11px; margin-top: 22px; max-width: 86ch; }
+  #error { color: var(--red); margin: 12px 0; white-space: pre-wrap; }
+  button:focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; }
   @media (max-width: 1100px) {
     .card { grid-template-columns: 34px 1fr 124px; row-gap: 10px; }
     .gauge { grid-column: span 3; }
@@ -107,6 +109,7 @@ const page = `<!DOCTYPE html>
   <span id="layout"></span>
 </div>
 
+<div id="error" role="alert" hidden></div>
 <main id="rack"></main>
 
 <footer>
@@ -197,9 +200,8 @@ function tray(t, gpus) {
 
 async function refresh() {
   try {
-    var res = await Promise.all([fetch(API + '/api/gpus'), fetch(API + '/api/trays')]);
-    var data = await res[0].json();
-    var trays = await res[1].json();
+    var data = await request('/api/gpus');
+    var trays = data.trays;
     var gpus = data.gpus;
 
     document.getElementById('versions').textContent =
@@ -213,7 +215,7 @@ async function refresh() {
     });
     document.getElementById('sum-cards').textContent = gpus.length;
     document.getElementById('sum-power').innerHTML = draw + ' W <small>of ' + budget + ' W</small>';
-    document.getElementById('sum-hot').innerHTML = hot.temperature_c + ' C <small>card ' + hot.index + '</small>';
+    document.getElementById('sum-hot').innerHTML = hot ? hot.temperature_c + ' C <small>card ' + hot.index + '</small>' : '-';
     document.getElementById('sum-faults').textContent = faults;
 
     var same = trays.length > 0 && trays.every(function (t) { return t.profile_slug === trays[0].profile_slug; });
@@ -229,16 +231,32 @@ async function refresh() {
       }).join('');
     }
     document.body.dataset.ready = '1';
-  } catch (e) { console.error('refresh failed', e); }
+  } catch (e) { showError(e); }
 }
 
-async function post(path) { await fetch(API + path, { method: 'POST' }); refresh(); }
-function fire(name, index) { post('/api/actions/' + name + '?gpu=' + index); }
-function switchFleet(slug) { if (slug) { trail = {}; post('/api/profiles/switch?profile=' + slug); } }
-function switchTray(index, slug) { if (slug) { trail = {}; post('/api/profiles/switch-tray?gpu=' + index + '&profile=' + slug); } }
+function showError(e) {
+  var box = document.getElementById('error');
+  box.textContent = e.message || String(e);
+  box.hidden = false;
+}
+async function request(path, options) {
+  var response = await fetch(API + path, options);
+  if (!response.ok) throw new Error((await response.text()).trim() || 'HTTP ' + response.status);
+  return response.json();
+}
+async function post(path) {
+  try {
+    await request(path, { method: 'POST' });
+    document.getElementById('error').hidden = true;
+    await refresh();
+  } catch (e) { showError(e); }
+}
+function fire(name, index) { return post('/api/actions/' + name + '?gpu=' + index); }
+function switchFleet(slug) { if (slug) { trail = {}; return post('/api/profiles/switch?profile=' + encodeURIComponent(slug)); } }
+function switchTray(index, slug) { if (slug) { trail = {}; return post('/api/profiles/switch-tray?gpu=' + index + '&profile=' + encodeURIComponent(slug)); } }
 
 (async function () {
-  try { profiles = await (await fetch(API + '/api/profiles')).json() || []; } catch (e) { profiles = []; }
+  try { profiles = await request('/api/profiles') || []; } catch (e) { profiles = []; showError(e); }
   refresh();
   setInterval(refresh, 2000);
 })();

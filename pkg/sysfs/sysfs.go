@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
@@ -87,10 +88,8 @@ func (t *Tree) Switch(p *profile.Profile) error {
 	if err := t.layout(); err != nil {
 		return err
 	}
-	if t.backend != nil {
-		if err := t.backend.Reconcile(p); err != nil {
-			return err
-		}
+	if err := t.devices(); err != nil {
+		return err
 	}
 	return t.smi()
 }
@@ -155,8 +154,22 @@ func (t *Tree) devices() error {
 		return t.backend.Reconcile(t.prof)
 	}
 	paths := []string{t.path("dev/kfd")}
+	wanted := map[string]bool{}
 	for _, d := range t.prof.Devices {
-		paths = append(paths, t.path(fmt.Sprintf("dev/dri/renderD%d", d.RenderMinor)))
+		name := fmt.Sprintf("renderD%d", d.RenderMinor)
+		wanted[name] = true
+		paths = append(paths, t.path("dev/dri/"+name))
+	}
+	entries, err := os.ReadDir(t.path("dev/dri"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "renderD") && !wanted[e.Name()] {
+			if err := os.Remove(t.path("dev/dri/" + e.Name())); err != nil {
+				return err
+			}
+		}
 	}
 	for _, p := range paths {
 		if err := placeholder(p); err != nil {

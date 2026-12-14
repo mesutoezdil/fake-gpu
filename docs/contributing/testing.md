@@ -22,6 +22,7 @@ The `lint` workflow runs these checks:
 git ls-files '*.sh' | xargs shellcheck -x
 ruff check .                                   # CI pins ruff 0.16.9
 python3 -m unittest discover -s test/lib -v
+node test/console/dashboard.js                 # polling, empty fleets and API errors
 test/chart/run.sh                              # dra.sh, demo.sh, driver_mock.sh
 ```
 
@@ -62,6 +63,7 @@ PARTITION_MODE=DPX test/container/dra_discovery/run.sh mi300x
 test/container/smi_abi/run.sh # Podman; CONTAINER_RUNTIME=docker also supported
 test/container/docker/run.sh
 test/container/hipshim/run.sh
+HIPSHIM_NATIVE=1 test/container/hipshim/run.sh # Linux with gcc, no image download
 test/container/hipshim/live.sh
 test/container/hipcpu/run.sh
 ```
@@ -82,8 +84,11 @@ test/container/hipcpu/run.sh
 - `docker/run.sh` runs the single-machine mode end to end with Docker Compose:
   the agent in one container, a second container reading its state. Override
   the command with `COMPOSE`, for example `COMPOSE="sudo docker-compose"`.
-- `hipshim/run.sh` builds `libfakehip` and runs its contract test in a compiler
-  container. `hipshim/live.sh` has a HIP client in its own container allocate
+  `SKIP_BUILD=1 FAKE_GPU_IMAGE=<image>` uses an existing test image.
+- `hipshim/run.sh` builds `libfakehip` and checks allocation limits, copies,
+  accounting and device visibility in a compiler container. `HIPSHIM_NATIVE=1`
+  uses the Linux host's gcc and removes its temporary build and fixture on exit.
+  `hipshim/live.sh` has a HIP client in its own container allocate
   device memory, checks the agent reports it as used VRAM, and checks killing
   the client releases it.
 - `hipcpu/run.sh` runs a real HIP kernel on the CPU through the HIP CPU Runtime

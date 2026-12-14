@@ -87,6 +87,9 @@ func TestCrashedGPURefusesFaults(t *testing.T) {
 	f, _ := mi300x(t)
 	must(t)(f.Crash(1))
 	for name, do := range map[string]func() (GPU, error){
+		"busy":     func() (GPU, error) { return f.Busy(1, 90, 50) },
+		"overheat": func() (GPU, error) { return f.Overheat(1, 105) },
+		"ecc":      func() (GPU, error) { return f.ECC(1, 2) },
 		"throttle": func() (GPU, error) { return f.Throttle(1) },
 		"retire":   func() (GPU, error) { return f.RetirePages(1, 1) },
 		"xgmi":     func() (GPU, error) { return f.XGMIDown(1) },
@@ -101,18 +104,48 @@ func TestCrashedGPURefusesFaults(t *testing.T) {
 	}
 }
 
-func TestBusyTogglesAndScales(t *testing.T) {
+func TestBusyUpdatesAndScales(t *testing.T) {
 	f, _ := mi300x(t)
 	g := must(t)(f.Busy(2, 40, 10))
 	if g.Util != 40 || g.TargetUtil != 40 || g.MemUsedMB != g.MemTotalMB/10 || g.PowerW != g.PowerCapW*40/100 || g.GFXClockMHz != 2100 {
 		t.Fatalf("busy: %+v", g)
 	}
-	// At 50% or below busy changes the load; above it, busy means idle.
-	if g = must(t)(f.Busy(2, 60, 70)); g.Util != 60 {
-		t.Fatalf("busy from 40%%: %+v", g)
+	for _, util := range []int{60, 60, 95, 20, 0} {
+		g = must(t)(f.Busy(2, util, 70))
+		if g.Util != util || g.TargetUtil != util || g.MemUsedMB != g.MemTotalMB*70/100 {
+			t.Fatalf("busy util=%d: %+v", util, g)
+		}
 	}
-	if g = must(t)(f.Busy(2, 60, 70)); g.Util != 0 || g.TargetUtil != 0 {
-		t.Fatalf("busy from 60%% must go idle: %+v", g)
+}
+
+func TestBusyRejectsInvalidPercentages(t *testing.T) {
+	f, _ := mi300x(t)
+	before, _ := f.Get(0)
+	for _, values := range [][2]int{{-1, 50}, {101, 50}, {50, -1}, {50, 101}} {
+		if _, err := f.Busy(0, values[0], values[1]); err == nil {
+			t.Fatalf("accepted percentages %v", values)
+		}
+		if after, _ := f.Get(0); after != before {
+			t.Fatal("invalid load changed the card")
+		}
+	}
+}
+
+func TestPatchRejectsInvalidStateAtomically(t *testing.T) {
+	f, _ := mi300x(t)
+	before, _ := f.Get(0)
+	for _, patch := range []string{
+		`{"index":1}`, `{"status":"unknown"}`, `{"utilization_pct":101}`,
+		`{"target_utilization_pct":-1}`, `{"memory_used_mb":-1}`,
+		`{"memory_total_mb":1}`, `{"ecc_errors":-1}`, `{"retired_pages":-1}`,
+		`{"temperature_c":60,"power_w":-1}`, `{"clock_gfx_mhz":-1}`,
+	} {
+		if _, err := f.Patch(0, json.RawMessage(patch)); err == nil {
+			t.Fatalf("accepted %s", patch)
+		}
+		if after, _ := f.Get(0); after != before {
+			t.Fatalf("rejected patch changed state: %+v", after)
+		}
 	}
 }
 
@@ -164,7 +197,7 @@ func TestSwitch(t *testing.T) {
 	if !ok || len(gpus) != 16 || p.Card.Name != "AMD Instinct MI250X" {
 		t.Fatalf("%d GPUs, %v", len(gpus), ok)
 	}
-	if _, sys := f.All(); sys.Profile != p.Card.Name || sys.Driver != p.Software.Driver {
+	if _, sys := f.All(); sys.Profile != p.Card.Name || sys.Driver != p.Software.Driver || sys.AMDSMI != p.Software.AMDSMI {
 		t.Fatalf("%+v", sys)
 	}
 	if _, _, ok := f.Switch("nope"); ok {

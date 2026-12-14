@@ -162,7 +162,9 @@ if (hipMalloc(&weights, (size_t)64 << 30) == hipErrorOutOfMemory)
 
 Device memory is host memory mapped without reservation, so 64 GiB costs
 nothing until it is written. The limit is the card's VRAM from the profile, and
-`HIP_VISIBLE_DEVICES` narrows the cards as it does on real hardware. What a
+`HIP_VISIBLE_DEVICES` narrows and reorders the cards by physical index. Unset
+or empty exposes all cards; `-1` exposes none. An invalid index stops the
+list, keeping only the valid prefix; repeated indices are skipped. What a
 process holds is added to the VRAM the agent reports, so it shows in
 `amd-smi`, in sysfs and in Grafana, and it is released when the process exits
 or is killed. The agent stages the library and header under

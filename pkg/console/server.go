@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
 	"github.com/mesutoezdil/fake-gpu/pkg/sysfs"
@@ -62,7 +63,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.Serve
 // ListenAndServe serves on addr until it fails.
 func (s *Server) ListenAndServe(addr string) error {
 	log.Printf("API server listening on %s", addr)
-	return http.ListenAndServe(addr, s)
+	server := &http.Server{Addr: addr, Handler: s, ReadHeaderTimeout: 5 * time.Second}
+	return server.ListenAndServe()
 }
 
 // query reads the optional parameters of an action, with a default for
@@ -111,7 +113,10 @@ func (s *Server) act(do func(int, query) (fleet.GPU, error)) http.HandlerFunc {
 			return
 		}
 		log.Printf("GPU %d %s via %s", i, g.Status, r.URL.Path)
-		s.apply(&g)
+		if err := s.apply(&g); err != nil {
+			http.Error(w, "state sync failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 		writeJSON(w, g)
 	}
 }
@@ -128,13 +133,11 @@ func fail(w http.ResponseWriter, err error) {
 }
 
 // apply writes a GPU's state into the tree so file consumers see it.
-func (s *Server) apply(g *fleet.GPU) {
+func (s *Server) apply(g *fleet.GPU) error {
 	if s.tree == nil {
-		return
+		return nil
 	}
-	if err := s.tree.Apply(g); err != nil {
-		log.Printf("warning: sysfs sync for GPU %d failed: %v", g.Index, err)
-	}
+	return s.tree.Apply(g)
 }
 
 // fixed refuses topology changes while the node runs fixed DPX/NPS2
@@ -180,7 +183,10 @@ func (s *Server) gpu(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("GPU %d updated via API", i)
-	s.apply(&g)
+	if err := s.apply(&g); err != nil {
+		http.Error(w, "state sync failed: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	writeJSON(w, g)
 }
 
@@ -206,7 +212,8 @@ func (s *Server) switchProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.tree != nil {
 		if err := s.tree.Switch(p); err != nil {
-			log.Printf("warning: sysfs re-render failed: %v", err)
+			http.Error(w, "profile sync failed: "+err.Error(), http.StatusInternalServerError)
+			return
 		}
 	}
 	log.Printf("fleet switched to profile %s", slug)
@@ -280,8 +287,8 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	var b strings.Builder
 	for _, g := range gpus {
-		card := fmt.Sprintf(`gpu_id="%d",card_model="%s"`, g.Index, g.Name)
-		pci := card + fmt.Sprintf(`,pci_bdf="%s"`, g.BDF)
+		card := fmt.Sprintf(`gpu_id="%d",card_model="%s"`, g.Index, metricLabel(g.Name))
+		pci := card + fmt.Sprintf(`,pci_bdf="%s"`, metricLabel(g.BDF))
 		for _, m := range []struct {
 			name, labels string
 			value        int
@@ -312,12 +319,20 @@ func bit(b bool) int {
 	return 0
 }
 
+func metricLabel(s string) string {
+	return strings.NewReplacer(`\`, `\\`, "\n", `\n`, `"`, `\"`).Replace(s)
+}
+
 func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte("ok"))
 }
 
-func (s *Server) console(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) console(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		http.NotFound(w, r)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write([]byte(page))
 }

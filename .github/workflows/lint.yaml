@@ -41,6 +41,8 @@ jobs:
         run: git ls-files '*.py' | xargs python -m py_compile
       - name: Check helpers and deploy filters
         run: python -m unittest discover -s test/lib -v
+      - name: Console behavior
+        run: node test/console/dashboard.js
       - name: Markdown links and anchors
         run: scripts/check-links.py
       - name: Chart contracts

@@ -2,8 +2,10 @@ package console
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -97,6 +99,15 @@ func TestActions(t *testing.T) {
 	if g := x.gpu("POST", "/api/actions/busy?gpu=2&util=40&mem=10"); g.Util != 40 || g.MemUsedMB != g.MemTotalMB/10 {
 		t.Fatal(g)
 	}
+	for _, util := range []string{"90", "90", "25"} {
+		g := x.gpu("POST", "/api/actions/busy?gpu=2&util="+util+"&mem=20")
+		if fmt.Sprint(g.Util) != util || g.TargetUtil != g.Util || g.MemUsedMB != g.MemTotalMB/5 {
+			t.Fatal(g)
+		}
+		if !strings.Contains(x.do("GET", "/metrics", "", 200), fmt.Sprintf("gpu_gfx_activity{gpu_id=\"2\",card_model=%q,pci_bdf=%q} %s\n", g.Name, g.BDF, util)) {
+			t.Fatalf("repeated busy did not publish utilization %s", util)
+		}
+	}
 	if g := x.gpu("POST", "/api/actions/busy?gpu=3&util=400&mem=-1"); g.Util != 85 || g.MemUsedMB != g.MemTotalMB*70/100 {
 		t.Fatalf("out of range parameters fall back to defaults: %+v", g)
 	}
@@ -111,7 +122,7 @@ func TestActions(t *testing.T) {
 	}
 
 	x.gpu("POST", "/api/actions/crash?gpu=7")
-	for _, action := range []string{"throttle", "retire-page", "xgmi-down"} {
+	for _, action := range []string{"busy", "overheat", "ecc-error", "throttle", "retire-page", "xgmi-down"} {
 		if got := x.do("POST", "/api/actions/"+action+"?gpu=7", "", 409); !strings.Contains(got, "recover it first") {
 			t.Fatal(got)
 		}
@@ -120,6 +131,25 @@ func TestActions(t *testing.T) {
 		x.do("POST", url, "", 400)
 	}
 	x.do("POST", "/api/actions/crash?gpu=99", "", 404)
+	x.do("POST", "/api/actions/typo?gpu=0", "", 404)
+}
+
+func TestSyncFailureIsReported(t *testing.T) {
+	x := setup(t, "SPX", true)
+	path := filepath.Join(x.srv.tree.Root(), "smi/gpu0")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range []struct{ method, url, body string }{
+		{"POST", "/api/actions/busy?gpu=0", ""},
+		{"PATCH", "/api/gpus/0", `{"temperature_c":60}`},
+	} {
+		x.do(request.method, request.url, request.body, 500)
+	}
+	x.do("POST", "/api/profiles/switch?profile=mi250x", "", 500)
 }
 
 func TestGPUResource(t *testing.T) {
@@ -238,5 +268,15 @@ func TestMetricsAndHealth(t *testing.T) {
 	x.srv.ServeHTTP(rec, httptest.NewRequest("GET", "/api/system", nil))
 	if rec.Header().Get("Access-Control-Allow-Origin") != "*" || rec.Header().Get("Content-Type") != "application/json" {
 		t.Fatal("JSON headers")
+	}
+}
+
+func TestMetricsEscapeCustomIdentity(t *testing.T) {
+	x := setup(t, "SPX", false)
+	x.do("PATCH", "/api/gpus/0", `{"name":"custom \"gpu\"\\lab\ncard","pci_bdf":"bus\\path\n\"0\""}`, 200)
+	text := x.do("GET", "/metrics", "", 200)
+	want := `gpu_temperature{gpu_id="0",card_model="custom \"gpu\"\\lab\ncard",pci_bdf="bus\\path\n\"0\""} 49` + "\n"
+	if !strings.Contains(text, want) || strings.Count(text, "\n") != 8*12 {
+		t.Fatalf("custom identity broke metric exposition:\n%s", text)
 	}
 }

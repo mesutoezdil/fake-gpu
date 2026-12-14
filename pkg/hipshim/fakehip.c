@@ -92,13 +92,27 @@ static hipError_t load(void) {
   int chosen[MAX_GPUS], n = 0;
   const char *visible = getenv("HIP_VISIBLE_DEVICES");
   if (visible && *visible) {
-    char *copy = strdup(visible), *save = NULL;
-    for (char *tok = strtok_r(copy, ",", &save); tok && n < MAX_GPUS; tok = strtok_r(NULL, ",", &save)) {
-      int idx = atoi(tok);
-      if (idx >= 0 && idx < all)
-        chosen[n++] = idx;
+    const char *tok = visible;
+    while (*tok && n < MAX_GPUS) {
+      char *end;
+      errno = 0;
+      long idx = strtol(tok, &end, 10);
+      if (errno || end == tok || (*end && *end != ',') || idx < 0 || idx >= all)
+        break;
+      char canonical[16];
+      int len = snprintf(canonical, sizeof(canonical), "%ld", idx);
+      if (end - tok != len || strncmp(tok, canonical, (size_t)len))
+        break;
+      int duplicate = 0;
+      for (int i = 0; i < n; i++)
+        if (chosen[i] == idx)
+          duplicate = 1;
+      if (!duplicate)
+        chosen[n++] = (int)idx;
+      if (!*end)
+        break;
+      tok = end + 1;
     }
-    free(copy);
   } else {
     for (; n < all; n++)
       chosen[n] = n;

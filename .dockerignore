@@ -1,0 +1,8 @@
+.git
+.DS_Store
+._*
+_tools
+graphify-out
+site
+**/__pycache__
+**/*.tmp

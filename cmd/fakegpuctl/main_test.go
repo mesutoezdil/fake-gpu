@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -15,6 +16,24 @@ import (
 	"github.com/mesutoezdil/fake-gpu/pkg/sysfs"
 	"gopkg.in/yaml.v3"
 )
+
+func TestExecReportsIdleFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "idle") {
+			http.Error(w, "sync failed", 500)
+			return
+		}
+		w.Write([]byte(`{"index":0,"status":"healthy"}`))
+	}))
+	defer server.Close()
+	for _, exit := range []string{"0", "3"} {
+		var out, errOut bytes.Buffer
+		code := run([]string{"-api", server.URL, "exec", "-gpu", "0", "--", "sh", "-c", "exit " + exit}, &out, &errOut)
+		if (exit == "0" && code != 1) || (exit == "3" && code != 3) || !strings.Contains(errOut.String(), "restoring idle") {
+			t.Fatalf("command exit %s: code %d, %s", exit, code, errOut.String())
+		}
+	}
+}
 
 func TestCtlDrivesTheRealAPI(t *testing.T) {
 	data, err := os.ReadFile("../../profiles/mi300x.yaml")
@@ -148,6 +167,9 @@ func TestExecHoldsTheCardBusyWhileTheCommandRuns(t *testing.T) {
 
 	marker := filepath.Join(t.TempDir(), "started")
 	done := make(chan int)
+	if _, err := state.Busy(3, 95, 70); err != nil {
+		t.Fatal(err)
+	}
 	go func() {
 		var out, errOut bytes.Buffer
 		done <- run([]string{"-api", server.URL, "exec", "-gpu", "3", "util=80", "--",

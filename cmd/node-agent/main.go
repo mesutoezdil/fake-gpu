@@ -3,9 +3,12 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -55,6 +58,11 @@ func run(c config) error {
 		return fmt.Errorf("partition configuration: %w", err)
 	}
 	log.Printf("profile: %s (%d GPUs, %s)", p.Card.Name, len(p.Devices), p.Card.Architecture)
+	listener, err := net.Listen("tcp", c.api)
+	if err != nil {
+		return fmt.Errorf("API listener: %w", err)
+	}
+	defer listener.Close()
 
 	tree := sysfs.New(p, c.root)
 	tree.SetKernelLog(c.kernelLog)
@@ -104,13 +112,16 @@ func run(c config) error {
 	sim.Start(time.Second)
 	defer sim.Stop()
 
-	go func() {
-		if err := console.New(f, tree).ListenAndServe(c.api); err != nil {
-			log.Printf("API server error: %v", err)
-		}
+	server := &http.Server{Handler: console.New(f, tree), ReadHeaderTimeout: 5 * time.Second}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		server.Shutdown(ctx)
 	}()
-	log.Printf("dashboard: http://localhost%s", c.api)
-	return wait(provider)
+	failed := make(chan error, 1)
+	go func() { failed <- server.Serve(listener) }()
+	log.Printf("dashboard listening on %s", listener.Addr())
+	return wait(provider, failed)
 }
 
 // gpus boots the fleet. Helm mounts the selected profile as config.yaml, so
@@ -192,9 +203,10 @@ func writeCDI(p *profile.Profile, root string) {
 // wait blocks until a stop signal or a backend failure. The staged tree is
 // left in place: exporters and allocators have its directories mounted, and
 // the next agent reconciles it.
-func wait(provider *mockdriver.Provider) error {
+func wait(provider *mockdriver.Provider, apiFailed <-chan error) error {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(sig)
 	var failed <-chan error
 	if provider != nil {
 		failed = provider.Errors
@@ -205,6 +217,8 @@ func wait(provider *mockdriver.Provider) error {
 		return nil
 	case err := <-failed:
 		return fmt.Errorf("device backend failure: %w", err)
+	case err := <-apiFailed:
+		return fmt.Errorf("API server failure: %w", err)
 	}
 }
 

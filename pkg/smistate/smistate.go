@@ -70,6 +70,9 @@ func Read(dir string) ([]fleet.GPU, error) {
 	if err != nil {
 		return nil, fmt.Errorf("smi count: %w", err)
 	}
+	if count < 0 || count > 64 {
+		return nil, fmt.Errorf("smi count out of range: %d", count)
+	}
 	gpus := make([]fleet.GPU, count)
 	for i := range gpus {
 		if err := parse(dir, i, &gpus[i]); err != nil {
