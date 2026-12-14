@@ -131,6 +131,20 @@ func TestBusyRejectsInvalidPercentages(t *testing.T) {
 	}
 }
 
+func TestRetirementLimitAndTemperatureValidation(t *testing.T) {
+	f, _ := mi300x(t)
+	must(t)(f.RetirePages(0, 1024))
+	must(t)(f.Busy(0, 90, 50))
+	if _, err := f.RetirePages(0, 1); err == nil {
+		t.Fatal("retirement exceeded the sysfs page limit")
+	}
+	for _, temp := range []int{-1, 201} {
+		if _, err := f.Overheat(0, temp); err == nil {
+			t.Fatalf("accepted temperature %d", temp)
+		}
+	}
+}
+
 func TestPatchRejectsInvalidStateAtomically(t *testing.T) {
 	f, _ := mi300x(t)
 	before, _ := f.Get(0)

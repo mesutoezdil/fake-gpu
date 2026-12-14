@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <dirent.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +39,8 @@ static size_t used_bytes[MAX_GPUS];    // held by this process
 static char names[MAX_GPUS][128];
 static block_t *blocks;                // ponytail: linked list, O(n) free; hash it if a workload holds thousands of live blocks
 static int usage_fd = -1;
+static int shared_fd = -1;
+static char usage_path[512];
 static _Thread_local int current;      // device selected with hipSetDevice
 static _Thread_local hipError_t last = hipSuccess;
 
@@ -66,10 +69,47 @@ static void publish(void) {
 }
 
 static void retire(void) {
-  char path[512], host[64] = "host";
-  gethostname(host, sizeof(host) - 1);
-  snprintf(path, sizeof(path), "%s/hip/%s-%d", state_dir(), host, (int)getpid());
-  unlink(path);
+  unlink(usage_path);
+}
+
+static void shared_lock(int operation) {
+  if (shared_fd >= 0)
+    while (flock(shared_fd, operation) && errno == EINTR) {}
+}
+
+// Count only live clients while holding the shared directory lock.
+static size_t allocated(int gpu) {
+  if (shared_fd < 0)
+    return used_bytes[gpu];
+  char dir[512], path[1024];
+  snprintf(dir, sizeof(dir), "%s/hip", state_dir());
+  DIR *d = opendir(dir);
+  if (!d)
+    return used_bytes[gpu];
+  size_t sum = 0;
+  struct dirent *entry;
+  while ((entry = readdir(d))) {
+    if (entry->d_name[0] == '.')
+      continue;
+    snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name);
+    FILE *f = fopen(path, "r");
+    if (!f)
+      continue;
+    if (flock(fileno(f), LOCK_EX | LOCK_NB) == 0) {
+      unlink(path);
+    } else if (errno == EWOULDBLOCK) {
+      int physical_gpu;
+      size_t bytes;
+      while (fscanf(f, "%d %zu", &physical_gpu, &bytes) == 2)
+        if (physical_gpu == physical[gpu]) {
+          size_t room = total_bytes[gpu] - sum;
+          sum += bytes > room ? room : bytes;
+        }
+    }
+    fclose(f);
+  }
+  closedir(d);
+  return sum;
 }
 
 // load reads the device list once. Called with the lock held.
@@ -140,12 +180,24 @@ static hipError_t load(void) {
   gethostname(host, sizeof(host) - 1);
   snprintf(path, sizeof(path), "%s/hip", state_dir());
   mkdir(path, 0777);
-  snprintf(path, sizeof(path), "%s/hip/%s-%d", state_dir(), host, (int)getpid());
-  usage_fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+  snprintf(path, sizeof(path), "%s/hip/.lock", state_dir());
+  shared_fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+  if (shared_fd >= 0)
+    fchmod(shared_fd, 0666);
+  shared_lock(LOCK_EX);
+  snprintf(usage_path, sizeof(usage_path), "%s/hip/%s-%d-XXXXXX", state_dir(), host, (int)getpid());
+  usage_fd = mkostemp(usage_path, O_CLOEXEC);
   if (usage_fd >= 0) {
-    flock(usage_fd, LOCK_EX | LOCK_NB);
-    atexit(retire);
+    fchmod(usage_fd, 0644);
+    if (flock(usage_fd, LOCK_EX | LOCK_NB) == 0) {
+      atexit(retire);
+    } else {
+      close(usage_fd);
+      usage_fd = -1;
+      unlink(usage_path);
+    }
   } // without a writable state directory the calls still work, unreported
+  shared_lock(LOCK_UN);
   return hipSuccess;
 }
 
@@ -231,10 +283,12 @@ hipError_t hipDeviceSynchronize(void) {
 
 hipError_t hipMemGetInfo(size_t *free_bytes, size_t *total) {
   ENTER();
+  shared_lock(LOCK_EX);
   if (total)
     *total = total_bytes[current];
   if (free_bytes)
-    *free_bytes = total_bytes[current] - used_bytes[current];
+    *free_bytes = total_bytes[current] - allocated(current);
+  shared_lock(LOCK_UN);
   LEAVE(hipSuccess);
 }
 
@@ -245,20 +299,25 @@ hipError_t hipMalloc(void **ptr, size_t size) {
   ENTER();
   if (size == 0)
     LEAVE(hipSuccess); // HIP hands back a null pointer for an empty request
-  if (size > total_bytes[current] - used_bytes[current])
+  shared_lock(LOCK_EX);
+  if (size > total_bytes[current] - allocated(current)) {
+    shared_lock(LOCK_UN);
     LEAVE(hipErrorOutOfMemory);
+  }
   block_t *b = malloc(sizeof(*b));
   void *mem = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (!b || mem == MAP_FAILED) {
     free(b);
     if (mem != MAP_FAILED)
       munmap(mem, size);
+    shared_lock(LOCK_UN);
     LEAVE(hipErrorOutOfMemory);
   }
   *b = (block_t){.ptr = mem, .size = size, .gpu = current, .next = blocks};
   blocks = b;
   used_bytes[current] += size;
   publish();
+  shared_lock(LOCK_UN);
   *ptr = mem;
   LEAVE(hipSuccess);
 }
@@ -272,10 +331,12 @@ hipError_t hipFree(void *ptr) {
     if (b->ptr != ptr)
       continue;
     *at = b->next;
+    shared_lock(LOCK_EX);
     used_bytes[b->gpu] -= b->size;
     munmap(b->ptr, b->size);
     free(b);
     publish();
+    shared_lock(LOCK_UN);
     LEAVE(hipSuccess);
   }
   LEAVE(hipErrorInvalidValue);

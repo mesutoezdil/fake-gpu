@@ -8,7 +8,8 @@
 //	<pci bdf>
 //	<status> <throttled 0|1> <retired pages>
 //
-// libamd_smi.so reads the first four lines; the fifth is for the CLI.
+// An optional sixth row holds device ID, CUs, GFX target, render minor and
+// maximum graphics and memory clocks. Older four/five-row snapshots still load.
 package smistate
 
 import (
@@ -31,6 +32,7 @@ func Write(dir string, g *fleet.GPU) error {
 	text := fmt.Sprintf("%d %d %d %d %d %d %d %d %d\n%s\n%s\n%s\n%s %d %d\n",
 		g.TempC, g.PowerW, g.PowerCapW, g.Util, g.MemUsedMB, g.MemTotalMB, g.ECCErrors, g.GFXClockMHz, g.MemClockMHz,
 		g.Name, UUID(g.UUID), g.BDF, g.Status, throttled, g.RetiredPages)
+	text += fmt.Sprintf("%d %d %d %d %d %d\n", g.DeviceID, g.ComputeUnits, g.GFXTarget, g.RenderMinor, g.GFXMaxMHz, g.MemMaxMHz)
 	return replace(dir, fmt.Sprintf("gpu%d", g.Index), text)
 }
 
@@ -101,6 +103,11 @@ func parse(dir string, i int, g *fleet.GPU) error {
 			return err
 		}
 		g.Throttled = throttled == 1
+	}
+	if len(rows) > 5 {
+		if _, err := fmt.Sscan(rows[5], &g.DeviceID, &g.ComputeUnits, &g.GFXTarget, &g.RenderMinor, &g.GFXMaxMHz, &g.MemMaxMHz); err != nil {
+			return err
+		}
 	}
 	return nil
 }

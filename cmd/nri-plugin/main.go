@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/containerd/nri/pkg/api"
@@ -128,13 +130,24 @@ func (p *plugin) CreateContainer(_ context.Context, pod *api.PodSandbox, ctr *ap
 	})
 
 	// Set environment for the mock library and ROCm.
-	adj.AddEnv("LD_LIBRARY_PATH", fmt.Sprintf("/usr/lib64:%s/driver/usr/lib64", p.overlayMountPath))
+	libraries := p.overlayMountPath + "/driver/usr/lib64"
+	for _, value := range ctr.GetEnv() {
+		if old, ok := strings.CutPrefix(value, "LD_LIBRARY_PATH="); ok && old != "" {
+			libraries += ":" + old
+		}
+	}
+	adj.AddEnv("LD_LIBRARY_PATH", libraries)
 	adj.AddEnv("MOCK_AMDSMI_STATE_DIR", p.overlayMountPath+"/smi")
-	adj.AddEnv("ROCR_VISIBLE_DEVICES", "all")
+	adj.AddEnv("FAKE_GPU_STATE_DIR", p.overlayMountPath)
 	adj.AddEnv("FAKE_GPU", "1")
 
 	// Inject device nodes if the annotation requests them.
 	if hasDeviceAnnotation {
+		paths, err := filepath.Glob(filepath.Join(p.overlayHostPath, "dev/dri/renderD*"))
+		if err != nil || len(paths) == 0 {
+			return nil, nil, fmt.Errorf("mock render inventory unavailable: %s", p.overlayHostPath)
+		}
+		adj.AddEnv("ROCR_VISIBLE_DEVICES", "all")
 		adj.AddDevice(&api.LinuxDevice{
 			Path:     "/dev/kfd",
 			Type:     "c",
@@ -143,12 +156,16 @@ func (p *plugin) CreateContainer(_ context.Context, pod *api.PodSandbox, ctr *ap
 			FileMode: api.FileMode(os.FileMode(0o660)),
 		})
 
-		for i := 0; i < 8; i++ {
+		for _, path := range paths {
+			minor, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(path), "renderD"))
+			if err != nil {
+				return nil, nil, err
+			}
 			adj.AddDevice(&api.LinuxDevice{
-				Path:     fmt.Sprintf("/dev/dri/renderD%d", 128+i),
+				Path:     "/dev/dri/" + filepath.Base(path),
 				Type:     "c",
 				Major:    226,
-				Minor:    int64(128 + i),
+				Minor:    int64(minor),
 				FileMode: api.FileMode(os.FileMode(0o660)),
 			})
 		}

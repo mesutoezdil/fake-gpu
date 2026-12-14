@@ -8,8 +8,6 @@ gpu:
   profile: mi300x
   # Fixed schedulable topology: SPX or MI300X DPX/NPS2 (two 96-GiB partitions).
   partition: SPX
-  # Number of mock GPUs per node (empty = derive from profile)
-  count: ""
 
 # Host directory the agent renders sysfs, /dev, SMI state and CDI specs into.
 mockRootDir: /var/lib/fake-gpu

@@ -70,7 +70,7 @@ int main(void) {
   assert(amdsmi_get_violation_status(handles[0], &violation) == 0 &&
          violation.active_prochot_thrm == 0 && violation.per_socket_thrm == 0);
   assert(bulk.throttle_status == 0 && bulk.xgmi_link_status[0] == 1 &&
-         bulk.xgmi_link_status[6] == 1 && bulk.xgmi_link_status[7] == 0);
+         bulk.xgmi_link_status[2] == 0 && bulk.xgmi_link_status[6] == 1 && bulk.xgmi_link_status[7] == 0);
   // GPU 2: throttled with three retired pages. GPU 3: xGMI link down.
   assert(amdsmi_get_gpu_bad_page_info(handles[2], &pages, NULL) == 0 && pages == 3);
   pages = 2;

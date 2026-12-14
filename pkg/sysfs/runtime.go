@@ -60,7 +60,7 @@ func (t *Tree) telemetry(g *fleet.GPU) error {
 		"mem_info_vis_vram_used":      fmt.Sprint(uint64(g.MemUsedMB) << 20),
 		"pp_dpm_sclk":                 dpm(clocks.GFXMin, clocks.GFXMax, uint32(g.GFXClockMHz)),
 		"hwmon/hwmon0/temp1_input":    fmt.Sprint(g.TempC * 1000),
-		"hwmon/hwmon0/temp2_input":    fmt.Sprint(max(g.TempC+6, 0) * 1000),
+		"hwmon/hwmon0/temp2_input":    fmt.Sprint(hotspot(g.TempC) * 1000),
 		"hwmon/hwmon0/temp3_input":    fmt.Sprint(max(g.TempC-4, 0) * 1000),
 		"hwmon/hwmon0/power1_average": fmt.Sprint(uint64(g.PowerW) * 1_000_000),
 		"hwmon/hwmon0/freq1_input":    fmt.Sprint(uint64(g.GFXClockMHz) * 1_000_000),
@@ -71,6 +71,13 @@ func (t *Tree) telemetry(g *fleet.GPU) error {
 		}
 	}
 	return nil
+}
+
+func hotspot(edge int) int {
+	if edge == 0 {
+		return 0
+	}
+	return edge + 6
 }
 
 // Apply writes the state of one GPU everywhere it shows: SMI, RAS, retired
@@ -106,7 +113,7 @@ func (t *Tree) Apply(g *fleet.GPU) error {
 	if err := writeFile(t.path(card(g.Index)+"/ras/gpu_vram_bad_pages"), pages.String()); err != nil {
 		return err
 	}
-	if err := t.setXGMI(g.Index, g.Status == fleet.XGMIDown); err != nil {
+	if err := t.setXGMI(g.Index, g.Status == fleet.XGMIDown || g.Status == fleet.Crashed); err != nil {
 		return err
 	}
 	if err := t.telemetry(g); err != nil {

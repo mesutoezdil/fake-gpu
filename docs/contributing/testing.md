@@ -61,6 +61,7 @@ The container checks:
 test/container/dra_discovery/run.sh
 PARTITION_MODE=DPX test/container/dra_discovery/run.sh mi300x
 test/container/smi_abi/run.sh # Podman; CONTAINER_RUNTIME=docker also supported
+SMI_NATIVE=1 test/container/smi_abi/run.sh # Linux gcc, shared-library ABI tests
 test/container/docker/run.sh
 test/container/hipshim/run.sh
 HIPSHIM_NATIVE=1 test/container/hipshim/run.sh # Linux with gcc, no image download
@@ -367,12 +368,12 @@ allocatable resources, agent/device-plugin logs, and kind logs.
 | --- | --- | --- |
 | `lint.yaml` | Every PR, push to main, manual | Shebang scripts are executable, `shellcheck -x` on every `*.sh`, ruff 0.16.9, `py_compile` on every Python file, `python -m unittest discover -s test/lib -v`, `test/chart/run.sh`. |
 | `unit-and-docker.yaml` | Every PR, push to main, manual | `gofmt`, `go vet ./...`, `go test -race -count=1 ./...`, root-only device-node tests (`cmd/node-agent`, `pkg/mockdriver`), `test/container/docker/run.sh`, `test/container/hipshim/run.sh` and `live.sh`, `test/container/hipcpu/run.sh`. |
-| `dra-discovery.yaml` | Every PR, push to main | `test/chart/dra.sh`, `go test ./pkg/profile ./pkg/sysfs`, `test/container/dra_discovery/run.sh` for all profiles and with `PARTITION_MODE=DPX` for MI300X. |
-| `dra-e2e.yaml` | Every PR, push to main, manual | Matrix `source-upstream` (source mock with AMD's driver v1.0.0 on `kindest/node:v1.37.0`) and `published` (chart 0.1.0 on the mock node image). KFD unclean-shutdown regression, `test/e2e/demo/dashboard.py`, `test/e2e/demo/grafana.py` (published only), `test/e2e/dra/run.sh` with `INSTALL_DRIVER=0`, `lifecycle.py`, `constraints.py`, `MODE=dra test/e2e/demo/workloads.py`. |
-| `profile-e2e.yaml` | Every PR, push to main, manual | One fresh cluster per profile (all seven), source image with the device plugin: `test/e2e/profile/scheduling.py`; MI300X also runs `MODE=device-plugin test/e2e/demo/workloads.py`. |
-| `telemetry-e2e.yaml` | Every PR, push to main, manual | AMD64 and ARM64 runners, both allocators. `go test -race ./...`, `test/container/smi_abi/run.sh`, then this checkout's mock and collector with kube-prometheus-stack 92.0.0: `test/e2e/telemetry/pipeline.py`, `attribution.py`, exporter restart, `pipeline.py` again, `test/e2e/demo/dashboard.py`. |
-| `demo-e2e.yaml` | Every PR, push to main, manual | Both allocators on published images via `demo/setup.sh`: `test/chart/demo.sh`, `grafana.py`, `presenter.py`, then dashboards disabled (`dashboards_disabled.py`) and restored (`dashboard.py`, `grafana.py`). |
-| `partition-allocation.yaml` (`same-gpu-partition-allocation`) | Every PR, push to main, manual | Source and published paths with `gpu.partition=DPX`: `test/e2e/dra/partitions.py`. |
+| `dra-discovery.yaml` | Code PRs, manual | `test/chart/dra.sh`, profile and sysfs tests, discovery for all profiles and MI300X DPX. |
+| `dra-e2e.yaml` | Code PRs, manual | Source and published DRA discovery, allocation, lifecycle and constraint suites. |
+| `profile-e2e.yaml` | Code PRs, manual | A fresh cluster per profile, device-plugin scheduling and MI300X workloads. |
+| `telemetry-e2e.yaml` | Code PRs, manual | Both allocators, SMI ABI, real exporter pipeline, attribution and exporter restart. |
+| `demo-e2e.yaml` | Code PRs, manual | Published demo images, dashboard and Grafana checks with both allocators. |
+| `partition-allocation.yaml` (`same-gpu-partition-allocation`) | Code PRs, manual | Source and published fixed DPX allocation, exhaustion, reuse and restart. |
 | `driver-backend.yaml` | PRs and pushes to main touching the driver, chart or test paths; manual | `native` (AMD64 and ARM64): `go test -race ./...`, `test/chart/run.sh`, `smi_abi/run.sh`, `test/e2e/driver/native.py`. `profiles`: all seven profiles with the CUSE backend and device plugin, `scheduling.py`. `integration` (`dra`, `device-plugin`, `partition`): DRA suites, `allocated.py` and unclean/graceful `restart.py`, demo checks, telemetry with exporter restart; `partition` runs `partitions.py` and `allocated.py` with DPX. |
 | `driver-backend-published.yaml` | Manual | Published chart 0.1.0 and images, no build, on AMD64 and ARM64 with the `nodes` and `cuse` backends: `allocated.py`/`restart.py` cycles (CUSE), graceful `restart.py` (nodes), `MODE=dra workloads.py`, `dashboard.py`, `grafana.py`. |
 | `spur-demo.yaml` | Manual | `demo/spur/setup.sh` and `demo/spur/run.py`. |

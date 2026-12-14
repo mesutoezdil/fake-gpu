@@ -161,7 +161,9 @@ if (hipMalloc(&weights, (size_t)64 << 30) == hipErrorOutOfMemory)
 ```
 
 Device memory is host memory mapped without reservation, so 64 GiB costs
-nothing until it is written. The limit is the card's VRAM from the profile, and
+nothing until it is written. Clients sharing a writable state directory share
+the card's VRAM limit; read-only clients enforce a per-process limit and cannot
+publish usage. The limit comes from the profile, and
 `HIP_VISIBLE_DEVICES` narrows and reorders the cards by physical index. Unset
 or empty exposes all cards; `-1` exposes none. An invalid index stops the
 list, keeping only the valid prefix; repeated indices are skipped. What a
@@ -183,7 +185,8 @@ fakegpuctl exec -gpu 0 util=90 -- saxpy 16777216 400
 ```
 
 `exec` keeps the card busy while the command runs, returns its exit code and
-sets the card idle afterwards. It works for any command, so a CPU stand-in for
+releases its workload lease afterwards. Concurrent commands keep the card busy
+until the last one exits, using their highest requested load. It works for any command, so a CPU stand-in for
 a training job shows up as GPU load in whatever is watching.
 
 ## Profiles

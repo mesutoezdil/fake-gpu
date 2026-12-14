@@ -14,20 +14,23 @@ import (
 	"time"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
+	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 	"github.com/mesutoezdil/fake-gpu/pkg/sysfs"
 )
 
 // Server is the API of one node. Its tree may be nil, then only the fleet
 // changes.
 type Server struct {
-	fleet *fleet.Fleet
-	tree  *sysfs.Tree
-	mux   *http.ServeMux
+	fleet     *fleet.Fleet
+	tree      *sysfs.Tree
+	mux       *http.ServeMux
+	workloads map[int]map[string][2]int
+	OnProfile func(*profile.Profile) error
 }
 
 // New wires the routes.
 func New(f *fleet.Fleet, t *sysfs.Tree) *Server {
-	s := &Server{fleet: f, tree: t, mux: http.NewServeMux()}
+	s := &Server{fleet: f, tree: t, mux: http.NewServeMux(), workloads: map[int]map[string][2]int{}}
 	routes := map[string]http.HandlerFunc{
 		"/api/gpus":                 s.gpus,
 		"/api/gpus/":                s.gpu,
@@ -41,6 +44,8 @@ func New(f *fleet.Fleet, t *sysfs.Tree) *Server {
 		"/api/actions/throttle":     s.act(func(i int, _ query) (fleet.GPU, error) { return f.Throttle(i) }),
 		"/api/actions/retire-page":  s.act(func(i int, q query) (fleet.GPU, error) { return f.RetirePages(i, q.count(sysfs.MaxBadPages)) }),
 		"/api/actions/xgmi-down":    s.act(func(i int, _ query) (fleet.GPU, error) { return f.XGMIDown(i) }),
+		"/api/workloads/start":      s.workload,
+		"/api/workloads/idle":       s.workload,
 		"/api/profiles":             s.profiles,
 		"/api/profiles/switch":      s.fixed(s.switchProfile),
 		"/api/profiles/switch-tray": s.fixed(s.switchTray),
@@ -56,6 +61,58 @@ func New(f *fleet.Fleet, t *sysfs.Tree) *Server {
 		s.mux.HandleFunc(pattern, h)
 	}
 	return s
+}
+
+func (s *Server) workload(w http.ResponseWriter, r *http.Request) {
+	i, ok := index(r)
+	id := r.URL.Query().Get("lease")
+	if r.Method != http.MethodPost || !ok || id == "" {
+		http.Error(w, "POST with gpu and lease required", http.StatusBadRequest)
+		return
+	}
+	loads := s.workloads[i]
+	if loads == nil {
+		loads = map[string][2]int{}
+	}
+	if strings.HasSuffix(r.URL.Path, "/start") {
+		loads[id] = [2]int{query{r}.percent("util", 85), query{r}.percent("mem", 70)}
+	} else {
+		if _, present := loads[id]; !present {
+			http.Error(w, "unknown workload lease", http.StatusNotFound)
+			return
+		}
+		delete(loads, id)
+	}
+	util, mem := 0, 0
+	for _, load := range loads {
+		util, mem = max(util, load[0]), max(mem, load[1])
+	}
+	g, err := s.fleet.Get(i)
+	if !err {
+		fail(w, fleet.ErrNotFound)
+		return
+	}
+	var updateErr error
+	if g.Status != fleet.Crashed {
+		if len(loads) == 0 {
+			g, updateErr = s.fleet.Recover(i)
+		} else {
+			g, updateErr = s.fleet.Busy(i, util, mem)
+		}
+	} else if strings.HasSuffix(r.URL.Path, "/start") {
+		updateErr = fleet.ErrCrashed
+	}
+	if updateErr != nil {
+		delete(loads, id)
+		fail(w, updateErr)
+		return
+	}
+	s.workloads[i] = loads
+	if err := s.apply(&g); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, g)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -218,6 +275,12 @@ func (s *Server) switchProfile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if s.OnProfile != nil {
+		if err := s.OnProfile(p); err != nil {
+			http.Error(w, "CDI sync failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
 	log.Printf("fleet switched to profile %s", slug)
 	writeJSON(w, gpus)
 }
@@ -289,6 +352,12 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	var b strings.Builder
 	for _, g := range gpus {
+		linksUp := g.Status != fleet.XGMIDown && g.Status != fleet.Crashed
+		for _, peer := range gpus {
+			if peer.Index != g.Index && (peer.Status == fleet.XGMIDown || peer.Status == fleet.Crashed) {
+				linksUp = false
+			}
+		}
 		card := fmt.Sprintf(`gpu_id="%d",card_model="%s"`, g.Index, metricLabel(g.Name))
 		pci := card + fmt.Sprintf(`,pci_bdf="%s"`, metricLabel(g.BDF))
 		for _, m := range []struct {
@@ -306,7 +375,7 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 			{"gpu_power_cap", card, g.PowerCapW},
 			{"gpu_retired_pages", card, g.RetiredPages},
 			{"gpu_throttled", card, bit(g.Throttled)},
-			{"gpu_xgmi_link_up", card, bit(g.Status != fleet.XGMIDown)},
+			{"gpu_xgmi_link_up", card, bit(linksUp)},
 		} {
 			fmt.Fprintf(&b, "%s{%s} %d\n", m.name, m.labels, m.value)
 		}

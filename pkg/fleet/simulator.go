@@ -160,6 +160,9 @@ func (s *Simulator) power(g *GPU) {
 	if g.Throttled {
 		clock = int(float64(clock) * throttleFactor)
 	}
+	if g.GFXMaxMHz > 0 {
+		clock = min(clock, int(g.GFXMaxMHz))
+	}
 	g.GFXClockMHz = clock
 }
 

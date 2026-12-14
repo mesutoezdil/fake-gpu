@@ -36,12 +36,15 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatalf("%v, %d GPUs", err, len(got))
 	}
 	g := got[3]
+	if g.DeviceID != want.DeviceID || g.ComputeUnits != want.ComputeUnits || g.RenderMinor != want.RenderMinor || g.MemMaxMHz != want.MemMaxMHz {
+		t.Fatalf("snapshot lost profile identity: %+v", g)
+	}
 	if g.Status != want.Status || !g.Throttled || g.RetiredPages != 4 || g.PowerW != 321 || g.TempC != 72 || g.ECCErrors != 7 ||
 		g.Name != want.Name || g.BDF != want.BDF || g.UUID != UUID(want.UUID) || g.MemTotalMB != want.MemTotalMB {
 		t.Fatalf("round trip lost state: %+v", g)
 	}
 	data, _ := os.ReadFile(filepath.Join(dir, "gpu3"))
-	if rows := strings.Split(strings.TrimSpace(string(data)), "\n"); len(rows) != 5 || !strings.HasPrefix(rows[0], "72 321 ") {
+	if rows := strings.Split(strings.TrimSpace(string(data)), "\n"); len(rows) != 6 || !strings.HasPrefix(rows[0], "72 321 ") {
 		t.Fatalf("snapshot layout %q", data)
 	}
 	if tmp, _ := filepath.Glob(filepath.Join(dir, ".*")); len(tmp) != 0 {

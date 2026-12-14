@@ -35,6 +35,13 @@ func TestExecReportsIdleFailure(t *testing.T) {
 	}
 }
 
+func TestExecRejectsGPUOverride(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"exec", "-gpu", "0", "gpu=1", "--", "true"}, &out, &errOut); code != 2 {
+		t.Fatalf("gpu override: exit %d: %s", code, errOut.String())
+	}
+}
+
 func TestCtlDrivesTheRealAPI(t *testing.T) {
 	data, err := os.ReadFile("../../profiles/mi300x.yaml")
 	if err != nil {

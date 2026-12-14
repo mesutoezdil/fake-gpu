@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/mesutoezdil/fake-gpu/pkg/cdi"
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 	"github.com/mesutoezdil/fake-gpu/pkg/sysfs"
@@ -250,7 +251,7 @@ func TestMetricsAndHealth(t *testing.T) {
 		`gpu_total_vram{gpu_id="0",card_model="AMD Instinct MI300X",pci_bdf="0000:05:00.0"} 206158430208`,
 		`gpu_clock{gpu_id="0",card_model="AMD Instinct MI300X",clock_type="mem"} 1300`,
 		`gpu_xgmi_link_up{gpu_id="1",card_model="AMD Instinct MI300X"} 0`,
-		`gpu_xgmi_link_up{gpu_id="0",card_model="AMD Instinct MI300X"} 1`,
+		`gpu_xgmi_link_up{gpu_id="0",card_model="AMD Instinct MI300X"} 0`,
 		`gpu_retired_pages{gpu_id="2",card_model="AMD Instinct MI300X"} 3`,
 	} {
 		if !strings.Contains(text, line+"\n") {
@@ -318,6 +319,35 @@ func TestPatchCannotChangeTopology(t *testing.T) {
 	x := setup(t, "DPX", true)
 	for _, patch := range []string{`{"pci_bdf":"other"}`, `{"partition_index":3}`, `{"partition":"CPX"}`, `{"profile_slug":"mi210"}`} {
 		x.do("PATCH", "/api/gpus/0", patch, 400)
+	}
+}
+
+func TestWorkloadLeasesPreserveOtherCommands(t *testing.T) {
+	x := setup(t, "SPX", false)
+	x.do("POST", "/api/workloads/start?gpu=0&lease=first&util=70", "", 200)
+	x.do("POST", "/api/workloads/start?gpu=0&lease=second&util=90", "", 200)
+	g := x.gpu("POST", "/api/workloads/idle?gpu=0&lease=second")
+	if g.TargetUtil != 70 {
+		t.Fatalf("second command cleared first: %+v", g)
+	}
+	g = x.gpu("POST", "/api/workloads/idle?gpu=0&lease=first")
+	if g.TargetUtil != 0 {
+		t.Fatal(g)
+	}
+}
+
+func TestProfileSwitchUpdatesCDI(t *testing.T) {
+	x := setup(t, "SPX", true)
+	path := filepath.Join(t.TempDir(), "amd.json")
+	x.srv.OnProfile = func(p *profile.Profile) error { return cdi.Generate(p, x.srv.tree.Root()).Write(path) }
+	x.do("POST", "/api/profiles/switch?profile=mi250x", "", 200)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec cdi.Spec
+	if err := json.Unmarshal(data, &spec); err != nil || len(spec.Devices) != 17 {
+		t.Fatalf("CDI inventory: %v %+v", err, spec)
 	}
 }
 

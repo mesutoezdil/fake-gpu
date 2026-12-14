@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -20,22 +21,28 @@ import (
 // command's exit code.
 func runExec(client *http.Client, api string, index int, opts, command []string, errOut io.Writer) (code int) {
 	query := url.Values{"gpu": {strconv.Itoa(index)}}
+	lease := make([]byte, 16)
+	if _, err := rand.Read(lease); err != nil {
+		fmt.Fprintln(errOut, "fakegpuctl:", err)
+		return 1
+	}
+	query.Set("lease", fmt.Sprintf("%x", lease))
 	for _, kv := range opts {
 		k, v, ok := strings.Cut(kv, "=")
-		if !ok {
-			fmt.Fprintf(errOut, "fakegpuctl: %q is not key=value\n", kv)
+		if !ok || (k != "util" && k != "mem") {
+			fmt.Fprintf(errOut, "fakegpuctl: %q must be util=N or mem=N\n", kv)
 			return 2
 		}
 		query.Set(k, v)
 	}
 	var g gpu
-	if err := call(client, http.MethodPost, api+"/api/actions/busy?"+query.Encode(), &g); err != nil {
+	if err := call(client, http.MethodPost, api+"/api/workloads/start?"+query.Encode(), &g); err != nil {
 		fmt.Fprintln(errOut, "fakegpuctl:", err)
 		return 1
 	}
 	// Whatever happens to the command, the card goes back to idle.
 	defer func() {
-		if err := call(client, http.MethodPost, api+"/api/actions/idle?gpu="+strconv.Itoa(index), &g); err != nil {
+		if err := call(client, http.MethodPost, api+"/api/workloads/idle?"+query.Encode(), &g); err != nil {
 			fmt.Fprintln(errOut, "fakegpuctl: restoring idle:", err)
 			if code == 0 {
 				code = 1

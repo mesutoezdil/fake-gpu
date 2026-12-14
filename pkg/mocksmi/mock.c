@@ -1,12 +1,15 @@
 // AMD SMI ABI 27 backend for the unmodified AMD GPU Agent and exporter.
 #include "amdsmi.h"
 #include <stdint.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 static int gpu_count;
 typedef struct {
-  int temp, power, cap, util, used, total, ecc, gfx, mem;
+  int temp, power, cap, util, used, total, gfx, mem;
+  uint64_t ecc;
+  unsigned device, cus, target, render, gfx_max, mem_max;
   char name[128], uuid[128], bdf[64];
   // Optional fifth row; absent in snapshots from older agents.
   char status[32];
@@ -24,7 +27,7 @@ static int load(int i) {
   if (!f)
     return 0;
   int n =
-      fscanf(f, "%d %d %d %d %d %d %d %d %d\n%127[^\n]\n%127[^\n]\n%63[^\n]",
+      fscanf(f, "%d %d %d %d %d %d %" SCNu64 " %d %d\n%127[^\n]\n%127[^\n]\n%63[^\n]",
              &state.temp, &state.power, &state.cap, &state.util, &state.used,
              &state.total, &state.ecc, &state.gfx, &state.mem, state.name,
              state.uuid, state.bdf);
@@ -32,6 +35,21 @@ static int load(int i) {
                         &state.retired) != 3) {
     strcpy(state.status, "healthy");
     state.throttled = state.retired = 0;
+  }
+  state.device = 0x74a1;
+  state.cus = 304;
+  state.target = 90402;
+  state.render = 128 + i;
+  state.gfx_max = 2100;
+  state.mem_max = 1300;
+  unsigned device, cus, target, render, gfx_max, mem_max;
+  if (fscanf(f, "\n%u %u %u %u %u %u", &device, &cus, &target, &render, &gfx_max, &mem_max) == 6) {
+    state.device = device;
+    state.cus = cus;
+    state.target = target;
+    state.render = render;
+    state.gfx_max = gfx_max;
+    state.mem_max = mem_max;
   }
   fclose(f);
   return n == 12;
@@ -172,10 +190,10 @@ amdsmi_status_t amdsmi_get_gpu_asic_info(amdsmi_processor_handle h,
   snprintf(p->market_name, sizeof(p->market_name), "%s", state.name);
   snprintf(p->vendor_name, sizeof(p->vendor_name), "AMD");
   p->vendor_id = 0x1002;
-  p->device_id = 0x74a1;
+  p->device_id = state.device;
   p->oam_id = index_of(h);
-  p->num_of_compute_units = 304;
-  p->target_graphics_version = 90402;
+  p->num_of_compute_units = state.cus;
+  p->target_graphics_version = state.target;
   return 0;
 }
 amdsmi_status_t amdsmi_get_gpu_metrics_info(amdsmi_processor_handle h,
@@ -186,8 +204,8 @@ amdsmi_status_t amdsmi_get_gpu_metrics_info(amdsmi_processor_handle h,
   p->common_header.format_revision = 1;
   p->common_header.content_revision = 4;
   p->temperature_edge = state.temp;
-  p->temperature_hotspot = state.temp + 6;
-  p->temperature_mem = state.temp - 4;
+  p->temperature_hotspot = state.temp ? state.temp + 6 : 0;
+  p->temperature_mem = state.temp > 4 ? state.temp - 4 : 0;
   p->average_gfx_activity = state.util;
   p->average_socket_power = state.power;
   p->current_socket_power = state.power;
@@ -199,9 +217,16 @@ amdsmi_status_t amdsmi_get_gpu_metrics_info(amdsmi_processor_handle h,
   p->pcie_link_speed = 320;
   p->throttle_status = state.throttled;
   p->indep_throttle_status = state.throttled;
-  int link_up = strcmp(state.status, "xgmi_link_down") != 0;
-  for (int i = 0; i < AMDSMI_MAX_NUM_XGMI_LINKS && i < gpu_count - 1; i++)
-    p->xgmi_link_status[i] = link_up;
+  state_t own = state;
+  int link = 0;
+  for (int i = 0; i < gpu_count && link < AMDSMI_MAX_NUM_XGMI_LINKS; i++) {
+    if (i == index_of(h))
+      continue;
+    p->xgmi_link_status[link++] = strcmp(own.status, "xgmi_link_down") &&
+        strcmp(own.status, "crashed") && load(i) &&
+        strcmp(state.status, "xgmi_link_down") && strcmp(state.status, "crashed");
+  }
+  state = own;
   return 0;
 }
 // Retired pages mirror ras/gpu_vram_bad_pages: one 4 KiB page per record.
@@ -286,7 +311,7 @@ amdsmi_status_t amdsmi_get_clock_info(amdsmi_processor_handle h,
   memset(p, 0, sizeof(*p));
   p->clk = t == AMDSMI_CLK_TYPE_MEM ? state.mem : state.gfx;
   p->min_clk = p->clk;
-  p->max_clk = t == AMDSMI_CLK_TYPE_MEM ? 1300 : 2100;
+  p->max_clk = t == AMDSMI_CLK_TYPE_MEM ? state.mem_max : state.gfx_max;
   return 0;
 }
 amdsmi_status_t amdsmi_get_gpu_kfd_info(amdsmi_processor_handle h,
@@ -310,10 +335,16 @@ amdsmi_status_t amdsmi_get_temp_metric(amdsmi_processor_handle h,
                                        amdsmi_temperature_metric_t m,
                                        int64_t *p) {
   VALID(h, p);
-  (void)t;
   if (m != AMDSMI_TEMP_CURRENT)
     return AMDSMI_STATUS_NOT_SUPPORTED;
-  *p = (int64_t)state.temp * 1000;
+  int temp = state.temp;
+  switch (t) {
+  case AMDSMI_TEMPERATURE_TYPE_EDGE: break;
+  case AMDSMI_TEMPERATURE_TYPE_HOTSPOT: temp = temp ? temp + 6 : 0; break;
+  case AMDSMI_TEMPERATURE_TYPE_VRAM: temp = temp > 4 ? temp - 4 : 0; break;
+  default: return AMDSMI_STATUS_NOT_SUPPORTED;
+  }
+  *p = (int64_t)temp * 1000;
   return 0;
 }
 amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle h,
@@ -376,7 +407,7 @@ amdsmi_status_t amdsmi_get_gpu_enumeration_info(amdsmi_processor_handle h,
                                                 amdsmi_enumeration_info_t *p) {
   VALID(h, p);
   memset(p, 0, sizeof(*p));
-  p->drm_render = 128 + index_of(h);
+  p->drm_render = state.render;
   p->drm_card = index_of(h);
   p->hsa_id = index_of(h);
   p->hip_id = index_of(h);

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -89,9 +91,9 @@ func TestCreateContainerInjectsOverlayForAllocatedGPU(t *testing.T) {
 			t.Errorf("%s: mounts = %v, want %v", path, got, wantMounts)
 		}
 		wantEnv := map[string]string{
-			"LD_LIBRARY_PATH":       "/usr/lib64:/opt/fake-gpu/driver/usr/lib64",
+			"LD_LIBRARY_PATH":       "/opt/fake-gpu/driver/usr/lib64",
 			"MOCK_AMDSMI_STATE_DIR": "/opt/fake-gpu/smi",
-			"ROCR_VISIBLE_DEVICES":  "all",
+			"FAKE_GPU_STATE_DIR":    "/opt/fake-gpu",
 			"FAKE_GPU":              "1",
 		}
 		if got := env(adj); !reflect.DeepEqual(got, wantEnv) {
@@ -106,21 +108,31 @@ func TestCreateContainerInjectsOverlayForAllocatedGPU(t *testing.T) {
 
 func TestCreateContainerInjectsDevicesForAnnotation(t *testing.T) {
 	pod := &api.PodSandbox{Namespace: "default", Annotations: map[string]string{"fake-gpu.amd.com/devices": "true"}}
-	adj, _, err := testPlugin().CreateContainer(context.Background(), pod, &api.Container{Name: "app"})
+	p := testPlugin()
+	p.overlayHostPath = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(p.overlayHostPath, "dev/dri"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 16; i++ {
+		if err := os.WriteFile(filepath.Join(p.overlayHostPath, fmt.Sprintf("dev/dri/renderD%d", 133+i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	adj, _, err := p.CreateContainer(context.Background(), pod, &api.Container{Name: "app"})
 	if err != nil || adj == nil || adj.Linux == nil {
 		t.Fatalf("CreateContainer = %v, %v; want devices", adj, err)
 	}
 	devices := adj.Linux.Devices
-	if len(devices) != 9 {
-		t.Fatalf("got %d devices, want /dev/kfd and 8 render nodes", len(devices))
+	if len(devices) != 17 {
+		t.Fatalf("got %d devices, want /dev/kfd and 16 render nodes", len(devices))
 	}
 	if d := devices[0]; d.Path != "/dev/kfd" || d.Type != "c" || d.Major != 234 || d.Minor != 0 || d.FileMode.GetValue() != 0o660 {
 		t.Errorf("kfd device = %v", d)
 	}
 	for i, d := range devices[1:] {
-		want := fmt.Sprintf("/dev/dri/renderD%d", 128+i)
-		if d.Path != want || d.Type != "c" || d.Major != 226 || d.Minor != int64(128+i) || d.FileMode.GetValue() != 0o660 {
-			t.Errorf("device %d = %v, want %s 226:%d mode 0660", i, d, want, 128+i)
+		want := fmt.Sprintf("/dev/dri/renderD%d", 133+i)
+		if d.Path != want || d.Type != "c" || d.Major != 226 || d.Minor != int64(133+i) || d.FileMode.GetValue() != 0o660 {
+			t.Errorf("device %d = %v, want %s", i, d, want)
 		}
 	}
 	if len(mounts(t, adj)) != 3 {
@@ -142,5 +154,21 @@ func TestContainerHasGPU(t *testing.T) {
 		if got := containerHasGPU(tc.ctr); got != tc.want {
 			t.Errorf("containerHasGPU(%v) = %v, want %v", tc.ctr.GetLinux().GetDevices(), got, tc.want)
 		}
+	}
+}
+
+func TestAllocatedEnvironmentIsPreserved(t *testing.T) {
+	ctr := gpuContainer()
+	ctr.Env = []string{"LD_LIBRARY_PATH=/custom/lib", "ROCR_VISIBLE_DEVICES=3"}
+	adj, _, err := testPlugin().CreateContainer(context.Background(), &api.PodSandbox{Namespace: "default"}, ctr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := env(adj)
+	if values["LD_LIBRARY_PATH"] != "/opt/fake-gpu/driver/usr/lib64:/custom/lib" {
+		t.Fatal(values)
+	}
+	if _, overwritten := values["ROCR_VISIBLE_DEVICES"]; overwritten {
+		t.Fatal("allocator visibility was overwritten")
 	}
 }

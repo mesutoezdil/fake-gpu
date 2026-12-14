@@ -3,6 +3,9 @@
 name: unit-and-docker
 
 on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**/*.md', 'mkdocs.yml', 'scripts/docs/**', 'LICENSE', 'LICENSES/**', 'NOTICE', '.github/workflows/docs-site.yaml']
   pull_request:
     paths-ignore: ['docs/**', '**/*.md', 'mkdocs.yml', 'scripts/docs/**', 'LICENSE', 'LICENSES/**', 'NOTICE', '.github/workflows/docs-site.yaml']
   workflow_dispatch:

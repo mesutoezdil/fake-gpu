@@ -155,7 +155,7 @@ func (f *Fleet) Patch(i int, patch json.RawMessage) (GPU, error) {
 		if g.Util < 0 || g.Util > 100 || g.TargetUtil < 0 || g.TargetUtil > 100 ||
 			g.MemUsedMB < 0 || g.MemTotalMB < 0 || g.MemUsedMB > g.MemTotalMB ||
 			g.PowerW < 0 || g.PowerCapW < 0 || g.TempC < 0 || g.GFXClockMHz < 0 || g.MemClockMHz < 0 ||
-			g.ECCErrors < 0 || g.RetiredPages < 0 {
+			g.ECCErrors < 0 || g.RetiredPages < 0 || g.RetiredPages > 1024 {
 			return errors.New("invalid GPU telemetry range")
 		}
 		switch g.Status {
@@ -241,12 +241,18 @@ func (f *Fleet) Busy(i, util, mem int) (GPU, error) {
 		g.memoryBase = g.MemUsedMB
 		g.PowerW = g.PowerCapW * util / 100
 		g.GFXClockMHz = 2100
+		if g.GFXMaxMHz > 0 {
+			g.GFXClockMHz = min(g.GFXClockMHz, int(g.GFXMaxMHz))
+		}
 		return nil
 	})
 }
 
 // Overheat pins the temperature.
 func (f *Fleet) Overheat(i, tempC int) (GPU, error) {
+	if tempC < 0 || tempC > 200 {
+		return GPU{}, errors.New("temperature must be between 0 and 200 C")
+	}
 	return f.toggleLive(i, Overheating, func(g *GPU) { g.TempC = tempC })
 }
 
@@ -263,7 +269,20 @@ func (f *Fleet) Throttle(i int) (GPU, error) {
 // RetirePages takes VRAM pages out of service. It is the handled outcome of
 // a memory error, so the GPU keeps running.
 func (f *Fleet) RetirePages(i, count int) (GPU, error) {
-	return f.toggleLive(i, PageRetired, func(g *GPU) { g.RetiredPages += count })
+	return f.update(i, func(g *GPU) error {
+		if g.Status == Crashed {
+			return ErrCrashed
+		}
+		if count < 1 || count > 1024-g.RetiredPages {
+			return errors.New("retired pages cannot exceed 1024")
+		}
+		if g.Status == PageRetired {
+			f.idle(g)
+		} else {
+			g.Status, g.RetiredPages = PageRetired, g.RetiredPages+count
+		}
+		return nil
+	})
 }
 
 // XGMIDown takes the GPU's xGMI links down.

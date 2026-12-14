@@ -7,14 +7,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <glob.h>
 
 #define GIB ((size_t)1 << 30)
 
 static void usage_file_holds(const char *want) {
   char path[512], host[64], got[256] = "";
   gethostname(host, sizeof(host));
-  snprintf(path, sizeof(path), "%s/hip/%s-%d", getenv("FAKE_GPU_STATE_DIR"), host, (int)getpid());
-  FILE *f = fopen(path, "r");
+  snprintf(path, sizeof(path), "%s/hip/%s-%d-*", getenv("FAKE_GPU_STATE_DIR"), host, (int)getpid());
+  glob_t files;
+  assert(glob(path, 0, NULL, &files) == 0 && files.gl_pathc == 1);
+  FILE *f = fopen(files.gl_pathv[0], "r");
+  globfree(&files);
   assert(f);
   size_t n = fread(got, 1, sizeof(got) - 1, f);
   got[n] = 0;

@@ -21,6 +21,12 @@ const (
 // GPU is one card, or one partition of a card, as the API reports it. The
 // JSON names are the API contract.
 type GPU struct {
+	DeviceID        uint32 `json:"-"`
+	ComputeUnits    uint32 `json:"-"`
+	GFXTarget       uint32 `json:"-"`
+	RenderMinor     int    `json:"-"`
+	GFXMaxMHz       uint32 `json:"-"`
+	MemMaxMHz       uint32 `json:"-"`
 	virtual         bool
 	memoryBase      int
 	Slice           int    `json:"partition_index"`
@@ -59,6 +65,12 @@ func FromProfile(p *profile.Profile, slug string) []GPU {
 	gpus := make([]GPU, len(p.Devices))
 	for i, d := range p.Devices {
 		gpus[i] = GPU{
+			DeviceID:        c.Device,
+			ComputeUnits:    c.Compute.CUs,
+			GFXTarget:       c.GFXTarget,
+			RenderMinor:     d.RenderMinor,
+			GFXMaxMHz:       c.Clocks.GFXMax,
+			MemMaxMHz:       c.Clocks.MemMax,
 			memoryBase:      int(c.Memory.VRAMUsed / mib),
 			Index:           d.Index,
 			Slice:           d.Slice,

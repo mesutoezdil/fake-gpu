@@ -18,7 +18,7 @@ CHECK='
   trap '\''rm -rf "$build"'\'' EXIT
   cd "$build"
   gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o libfakehip.so "$src/pkg/hipshim/fakehip.c" -lpthread
-  for test in alloc visibility; do
+  for test in alloc visibility shared; do
     gcc -Wall -Wextra -Werror -I"$src/pkg/hipshim" "$src/test/container/hipshim/$test.c" -L. -lfakehip -o "$test"
   done
   export LD_LIBRARY_PATH=.
@@ -39,6 +39,8 @@ CHECK='
   printf "45 120 750 0 300 65536 0 500 1300\nAMD Instinct MI210\n" > "$FAKE_GPU_STATE_DIR/smi/gpu2"
   HIP_VISIBLE_DEVICES=5,2 ./visibility 2 65536
   env -u HIP_VISIBLE_DEVICES FAKE_GPU_STATE_DIR=/nowhere ./visibility 0
+  printf "45 120 750 0 0 32 0 500 1300\nAMD test\n" > "$FAKE_GPU_STATE_DIR/smi/gpu0"
+  HIP_VISIBLE_DEVICES=0 ./shared
 '
 if [[ ${HIPSHIM_NATIVE:-0} == 1 ]]; then
   FAKE_GPU_STATE_DIR="$FIXTURE" sh -c "$CHECK" sh "$ROOT"
