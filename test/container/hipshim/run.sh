@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 FIXTURE="$(mktemp -d)"
 trap 'rm -rf "$FIXTURE"' EXIT
-mkdir -p "$FIXTURE/smi" && chmod 777 "$FIXTURE"
+mkdir -p "$FIXTURE/smi" "$FIXTURE/hip" && chmod 777 "$FIXTURE" "$FIXTURE/hip"
 printf '8\n' > "$FIXTURE/smi/count"
 for i in 0 1 2 3 4 5 6 7; do
   printf '45 120 750 0 300 196608 0 500 1300\nAMD Instinct MI300X\n00000000-0000-0000-0000-00000000000%d\n0000:05:00.0\nhealthy 0 0\n' "$i" > "$FIXTURE/smi/gpu$i"
