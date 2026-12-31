@@ -5,6 +5,13 @@ This program is free software: you can redistribute it and/or modify it under
 the terms of the GNU Affero General Public License, version 3, as published by
 the Free Software Foundation. See LICENSE.
 
+Portions of this software come from amd-gpu-mock,
+https://github.com/sub-mod/amd-gpu-mock, released under the Apache License,
+Version 2.0, and have been modified here. Those portions remain available
+under that license; its text is in LICENSES/Apache-2.0.txt. They are spread
+over the profiles, demos, charts, deployment files, docs, tests, scripts,
+workflows and Go and C sources.
+
 Third-party files kept under their own terms:
 - pkg/mocksmi/amdsmi.h: AMD, MIT license (notice in the file).
 - charts/fake-gpu/charts/k8s-gpu-dra-driver: AMD, Apache License 2.0

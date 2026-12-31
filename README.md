@@ -270,5 +270,7 @@ prerequisites and the CI workflow that runs it.
 
 ## License
 
-GNU Affero General Public License v3.0, see [LICENSE](LICENSE). Two AMD files
-keep their own licenses; [NOTICE](NOTICE) lists them.
+GNU Affero General Public License v3.0, see [LICENSE](LICENSE). fake-gpu started
+from [amd-gpu-mock](https://github.com/sub-mod/amd-gpu-mock), and the parts taken
+from it stay available under the Apache License 2.0; [NOTICE](NOTICE) has the
+details.

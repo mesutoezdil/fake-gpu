@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: Apache-2.0
 // Deliberate user-space ABI simulator. No DRM ioctl or compute implementation.
 #include <amdgpu.h>
 #include <amdgpu_drm.h>
