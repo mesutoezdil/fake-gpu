@@ -120,7 +120,8 @@ const page = `<!DOCTYPE html>
 
 <script>
 var API = window.location.origin;
-var profiles = [];
+var profiles = null;       // loaded with the first refresh that succeeds
+var pollFailed = false;    // the message on screen is about polling, not an action
 var trail = {};          // card index -> recent temperatures
 var HISTORY_POINTS = 60;   // one sample every 2 s
 
@@ -148,7 +149,7 @@ function spark(points) {
 }
 
 function act(name, label, index, on, cls) {
-  return '<button class="' + (on ? 'on ' : '') + (cls || '') + '" onclick="fire(\'' + name + '\',' + index + ')">' + label + '</button>';
+  return '<button id="' + name + '-' + index + '" class="' + (on ? 'on ' : '') + (cls || '') + '" onclick="fire(\'' + name + '\',' + index + ')">' + label + '</button>';
 }
 
 function card(g) {
@@ -200,6 +201,7 @@ function tray(t, gpus) {
 
 async function refresh() {
   try {
+    if (!profiles) profiles = await request('/api/profiles') || [];
     var data = await request('/api/gpus');
     var trays = data.trays;
     var gpus = data.gpus;
@@ -226,18 +228,24 @@ async function refresh() {
     document.getElementById('layout').textContent = trays.length + (trays.length === 1 ? ' tray' : ' trays');
 
     if (!document.querySelector('.tray-head select:focus')) {
+      var focused = document.activeElement.id;
       document.getElementById('rack').innerHTML = trays.map(function (t) {
         return tray(t, gpus.filter(function (g) { return g.index >= t.start_gpu && g.index <= t.end_gpu; }));
       }).join('');
+      var button = focused && document.getElementById(focused);
+      if (button) button.focus();   // the redraw replaced it
     }
     document.body.dataset.ready = '1';
-  } catch (e) { showError(e); }
+    if (pollFailed) document.getElementById('error').hidden = true;
+    pollFailed = false;
+  } catch (e) { showError(e); pollFailed = true; }
 }
 
 function showError(e) {
   var box = document.getElementById('error');
   box.textContent = e.message || String(e);
   box.hidden = false;
+  pollFailed = false;
 }
 async function request(path, options) {
   var response = await fetch(API + path, options);
@@ -253,13 +261,13 @@ async function post(path) {
 }
 function fire(name, index) { return post('/api/actions/' + name + '?gpu=' + index); }
 function switchFleet(slug) { if (slug) { trail = {}; return post('/api/profiles/switch?profile=' + encodeURIComponent(slug)); } }
-function switchTray(index, slug) { if (slug) { trail = {}; return post('/api/profiles/switch-tray?gpu=' + index + '&profile=' + encodeURIComponent(slug)); } }
+function switchTray(index, slug) {
+  document.activeElement.blur();   // an open selector holds back the redraw
+  if (slug) { trail = {}; return post('/api/profiles/switch-tray?gpu=' + index + '&profile=' + encodeURIComponent(slug)); }
+}
 
-(async function () {
-  try { profiles = await request('/api/profiles') || []; } catch (e) { profiles = []; showError(e); }
-  refresh();
-  setInterval(refresh, 2000);
-})();
+refresh();
+setInterval(refresh, 2000);
 </script>
 </body>
 </html>`

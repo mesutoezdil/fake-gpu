@@ -35,12 +35,16 @@ func runExec(client *http.Client, api string, index int, opts, command []string,
 		}
 		query.Set(k, v)
 	}
+	// Catch every signal that would end this process and leave the card busy.
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+	defer signal.Stop(signals)
 	var g gpu
 	if err := call(client, http.MethodPost, api+"/api/workloads/start?"+query.Encode(), &g); err != nil {
 		fmt.Fprintln(errOut, "fakegpuctl:", err)
 		return 1
 	}
-	// Whatever happens to the command, the card goes back to idle.
+	// Whatever happens to the command, its load ends with it.
 	defer func() {
 		if err := call(client, http.MethodPost, api+"/api/workloads/idle?"+query.Encode(), &g); err != nil {
 			fmt.Fprintln(errOut, "fakegpuctl: restoring idle:", err)
@@ -50,22 +54,30 @@ func runExec(client *http.Client, api string, index int, opts, command []string,
 		}
 	}()
 
+	select {
+	case s := <-signals: // before there was a command to pass it to
+		return 128 + int(s.(syscall.Signal))
+	default:
+	}
 	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintln(errOut, "fakegpuctl:", err)
+		if errors.Is(err, os.ErrPermission) {
+			return 126 // as a shell does
+		}
 		return 127
 	}
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(signals)
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
 		for {
 			select {
 			case s := <-signals:
-				cmd.Process.Signal(s)
+				// A terminal sends Ctrl-C and Ctrl-\ to the command itself.
+				if s != syscall.SIGINT && s != syscall.SIGQUIT || !onTerminal() {
+					cmd.Process.Signal(s)
+				}
 			case <-done:
 				return
 			}
@@ -85,4 +97,14 @@ func runExec(client *http.Client, api string, index int, opts, command []string,
 		return 1
 	}
 	return 0
+}
+
+// onTerminal reports whether this process has a controlling terminal.
+func onTerminal() bool {
+	tty, err := os.Open("/dev/tty")
+	if err != nil {
+		return false
+	}
+	tty.Close()
+	return true
 }

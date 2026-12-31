@@ -11,7 +11,6 @@ import (
 const (
 	ambientC       = 35.0 // inlet air
 	fullLoadRiseC  = 55.0 // rise above ambient at the power cap
-	idlePowerShare = 0.15 // share of the budget drawn at 0% utilization
 	thermalAlpha   = 0.15 // share of the gap to steady state closed per tick
 	throttleTempC  = 100  // junction limit that forces throttling
 	throttleFactor = 0.5  // power budget and clock multiplier while throttled
@@ -92,19 +91,25 @@ func (s *Simulator) step() {
 	f := s.fleet
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	all := make([]*GPU, 0, len(f.gpus)+len(f.hidden))
 	for i := range f.gpus {
-		g := &f.gpus[i]
+		all = append(all, &f.gpus[i])
+	}
+	for i := range f.hidden {
+		all = append(all, &f.hidden[i])
+	}
+	for _, g := range all {
 		if g.Status != Crashed {
 			s.hold(g, s.hip)
 			s.load(g)
 			if g.PowerCapW > 0 {
-				s.power(g)
+				s.power(g, f)
 			}
 		}
 	}
 	if s.OnTick != nil {
-		for i := range f.gpus {
-			s.OnTick(&f.gpus[i])
+		for _, g := range all {
+			s.OnTick(g)
 		}
 	}
 }
@@ -132,16 +137,32 @@ func (s *Simulator) load(g *GPU) {
 	}
 }
 
+// demand is the power draw and graphics clock of a GPU at its utilization:
+// from the profile's idle draw to the cap, and across its clock range.
+func (f *Fleet) demand(g *GPU) (watts, mhz float64) {
+	idle, low, high := 0.25, 500.0, 2100.0 // about an MI300X
+	if p, ok := f.profiles[g.Profile]; ok {
+		c := p.Card
+		if c.Power.MaxCap > 0 {
+			idle = float64(c.Power.Socket) / float64(c.Power.MaxCap)
+		}
+		low, high = float64(c.Clocks.GFXMin), float64(c.Clocks.GFXMax)
+	}
+	load := float64(g.Util) / 100
+	watts, mhz = float64(g.PowerCapW)*(idle+(1-idle)*load), low+(high-low)*load
+	if g.Throttled {
+		watts, mhz = watts*throttleFactor, mhz*throttleFactor
+	}
+	return watts, mhz
+}
+
 // power derives power, temperature and clock from utilization.
-func (s *Simulator) power(g *GPU) {
+func (s *Simulator) power(g *GPU, f *Fleet) {
 	// A GPU throttles on request, or by itself at the junction limit.
 	g.Throttled = g.Status == Throttling || g.TempC >= throttleTempC
-	budget := float64(g.PowerCapW)
-	if g.Throttled {
-		budget *= throttleFactor
-	}
-	draw := budget*(idlePowerShare+(1-idlePowerShare)*float64(g.Util)/100) + float64(s.Rand.Intn(11)-5)
-	g.PowerW = clamp(int(draw), min(50, g.PowerCapW), g.PowerCapW)
+	watts, mhz := f.demand(g)
+	g.PowerW = clamp(int(watts)+s.Rand.Intn(11)-5, 0, g.PowerCapW)
+	g.GFXClockMHz = int(mhz)
 
 	// Temperature chases the steady state of the current draw, so a load
 	// change shows up with thermal lag.
@@ -154,18 +175,6 @@ func (s *Simulator) power(g *GPU) {
 		}
 		g.TempC = clamp(int(math.Round(float64(g.TempC)+step))+s.Rand.Intn(3)-1, 30, 110)
 	}
-
-	clock := 400 + s.Rand.Intn(200)
-	if g.Util > 20 {
-		clock = 1800 + s.Rand.Intn(300)
-	}
-	if g.Throttled {
-		clock = int(float64(clock) * throttleFactor)
-	}
-	if g.GFXMaxMHz > 0 {
-		clock = min(clock, int(g.GFXMaxMHz))
-	}
-	g.GFXClockMHz = clock
 }
 
 func clamp(v, lo, hi int) int { return max(lo, min(v, hi)) }

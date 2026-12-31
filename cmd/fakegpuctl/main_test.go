@@ -5,8 +5,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -33,6 +38,105 @@ func TestExecReportsIdleFailure(t *testing.T) {
 			t.Fatalf("command exit %s: code %d, %s", exit, code, errOut.String())
 		}
 	}
+}
+
+// TestMain lets a test run this binary as fakegpuctl, or as a command that
+// counts the interrupts it gets.
+func TestMain(m *testing.M) {
+	switch out := os.Getenv("COUNT_INTERRUPTS"); {
+	case os.Getenv("RUN_FAKEGPUCTL") != "":
+		os.Unsetenv("RUN_FAKEGPUCTL")
+		main()
+	case out != "":
+		interrupts := make(chan os.Signal, 8)
+		signal.Notify(interrupts, os.Interrupt)
+		os.WriteFile(out, []byte("ready"), 0o644)
+		<-interrupts
+		time.Sleep(500 * time.Millisecond)
+		os.WriteFile(out, []byte(strconv.Itoa(1+len(interrupts))), 0o644)
+	default:
+		os.Exit(m.Run())
+	}
+}
+
+// leases serves the workload API and reports each released lease.
+func leases(t *testing.T) (url string, released chan string) {
+	released = make(chan string, 8)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/idle") {
+			released <- r.URL.Query().Get("lease")
+		}
+		w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(server.Close)
+	return server.URL, released
+}
+
+func waitFor(t *testing.T, path, want string) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		got, _ := os.ReadFile(path)
+		if string(got) == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s holds %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestExecReleasesTheCardWhenKilled(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGINT} {
+		url, released := leases(t)
+		marker := filepath.Join(t.TempDir(), "started")
+		cmd := exec.Command(os.Args[0], "-api", url, "exec", "-gpu", "0", "--", "sh", "-c", "printf up > "+marker+"; exec sleep 30")
+		cmd.Env = append(os.Environ(), "RUN_FAKEGPUCTL=1")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // no terminal
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, marker, "up")
+		cmd.Process.Signal(sig)
+		cmd.Wait()
+		if code := cmd.ProcessState.ExitCode(); code != 128+int(sig) {
+			t.Errorf("%v: exit code %d", sig, code)
+		}
+		if len(released) != 1 {
+			t.Errorf("%v left the card busy", sig)
+		}
+	}
+}
+
+func TestExecDeliversCtrlCOnce(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 provides the terminal")
+	}
+	url, _ := leases(t)
+	count := filepath.Join(t.TempDir(), "count")
+	const terminal = `
+import os, pty, sys, time
+count = sys.argv[1]
+pid, tty = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[2], sys.argv[2:])
+while not os.path.exists(count):
+    time.sleep(0.01)
+time.sleep(0.2)
+os.write(tty, b"\x03")
+try:
+    while os.read(tty, 1024):
+        pass
+except OSError:
+    pass  # the last user of the terminal is gone
+os.waitpid(pid, 0)
+`
+	cmd := exec.Command(python, "-c", terminal, count, os.Args[0], "-api", url, "exec", "-gpu", "0", "--", os.Args[0])
+	cmd.Env = append(os.Environ(), "RUN_FAKEGPUCTL=1", "COUNT_INTERRUPTS="+count)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	waitFor(t, count, "1")
 }
 
 func TestExecRejectsGPUOverride(t *testing.T) {
@@ -68,6 +172,14 @@ func TestCtlDrivesTheRealAPI(t *testing.T) {
 	}
 	if g, _ := state.Get(2); g.RetiredPages != 3 {
 		t.Fatalf("count=3 did not reach the API: %+v", g)
+	}
+	for _, args := range [][]string{{"throttle", "-gpu", "1"}, {"throttle", "-gpu", "1"}} {
+		if got := call(0, args...); !strings.Contains(got, "GPU 1: throttling") {
+			t.Fatalf("a repeated fault: %q", got)
+		}
+	}
+	if got := call(0, "throttle", "-gpu", "1", "set=0"); !strings.Contains(got, "GPU 1: healthy") {
+		t.Fatalf("set=0 toggles: %q", got)
 	}
 	call(0, "busy", "-gpu", "0", "util=77")
 	if g, _ := state.Get(0); g.TargetUtil != 77 {
@@ -145,15 +257,28 @@ steps:
 	run(1, "steps: []\n")
 	run(1, "steps:\n  - {at: 0s, gpu: 99, do: throttle}\n")
 
+	for body, want := range map[string]string{
+		"steps:\n  - {at: 0s, gpu: 0, do: busy, expects: {status: crashed}}\n":                    "expects not found",
+		"steps:\n  - {at: 0s, gpu: 0, exppect: {status: crashed}}\n":                              "exppect not found",
+		"steps:\n  - {at: 0s, gpu: 0}\n":                                                          "step 1 has no do",
+		"steps:\n  - {at: 0s, gpu: 0, args: {util: \"5\"}, expect: {status: healthy}}\n":          "args but no do",
+		"steps:\n  - {at: 0s, gpu: 0, do: recover}\n---\nsteps: []\n":                             "more than one",
+		"steps:\n  - {at: -5s, gpu: 0, do: recover}\n":                                            "negative",
+		"steps:\n  - {at: 0s, gpu: 0, expect: {status: healthy}, within: -5s}\n":                  "negative",
+		"steps:\n  - {at: 20ms, gpu: 0, do: recover}\n  - {at: 0s, gpu: 0, do: no-such-action}\n": "step 2 (no-such-action)",
+	} {
+		if got := run(1, body); !strings.Contains(got, want) {
+			t.Fatalf("%q: %s", body, got)
+		}
+	}
+
 	// The shipped examples must at least parse into steps.
 	examples, _ := filepath.Glob("../../examples/scenarios/*.yaml")
 	if len(examples) < 2 {
 		t.Fatal("example scenarios missing")
 	}
 	for _, file := range examples {
-		raw, _ := os.ReadFile(file)
-		var sc scenario
-		if err := yaml.Unmarshal(raw, &sc); err != nil || len(sc.Steps) == 0 || sc.Name == "" {
+		if sc, err := loadScenario(file); err != nil || sc.Name == "" {
 			t.Fatalf("%s: %v %+v", file, err, sc)
 		}
 	}
@@ -204,6 +329,9 @@ func TestExecHoldsTheCardBusyWhileTheCommandRuns(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := run([]string{"-api", server.URL, "exec", "-gpu", "3", "--", "/no/such/binary"}, &out, &errOut); code != 127 {
 		t.Fatalf("missing binary: exit %d", code)
+	}
+	if code := run([]string{"-api", server.URL, "exec", "-gpu", "3", "--", "./main_test.go"}, &out, &errOut); code != 126 {
+		t.Fatalf("file that is not executable: exit %d", code)
 	}
 	if g, _ := state.Get(3); g.TargetUtil != 0 {
 		t.Fatal("card left busy after a command that could not start")
@@ -258,4 +386,54 @@ func TestScenarioChecksRenderedFiles(t *testing.T) {
 	if code, _ := play(missing); code != 1 {
 		t.Fatal("a missing file passed")
 	}
+}
+
+func TestThermalRunawayFitsEveryProfile(t *testing.T) {
+	c, err := profile.LoadDir("../../profiles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, slug := range c.Slugs {
+		if code, got := playFast(t, fleet.New(c.Profiles[slug], slug), "thermal-runaway.yaml"); code != 0 {
+			t.Errorf("%s:\n%s", slug, got)
+		}
+	}
+}
+
+// The faults an earlier command left must not change what a scenario does.
+func TestLinkFlapRunsOnAFaultedFleet(t *testing.T) {
+	c, err := profile.LoadDir("../../profiles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := fleet.New(c.Profiles["mi300x"], "mi300x")
+	for range 2 {
+		state.Set(2, fleet.PageRetired, 2)
+		state.Set(3, fleet.XGMIDown, 0)
+		if code, got := playFast(t, state, "link-flap.yaml"); code != 0 {
+			t.Fatal(got)
+		}
+	}
+}
+
+// playFast runs a shipped scenario with milliseconds between its steps
+// instead of seconds.
+func playFast(t *testing.T, state *fleet.Fleet, file string) (int, string) {
+	t.Helper()
+	sim := fleet.NewSimulator(state)
+	sim.Start(5 * time.Millisecond)
+	defer sim.Stop()
+	server := httptest.NewServer(console.New(state, nil))
+	defer server.Close()
+	raw, err := os.ReadFile("../../examples/scenarios/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fast := filepath.Join(t.TempDir(), file)
+	if err := os.WriteFile(fast, regexp.MustCompile(`at: (\d+)s`).ReplaceAll(raw, []byte("at: ${1}ms")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := run([]string{"-api", server.URL, "run", fast}, &out, &errOut)
+	return code, out.String() + errOut.String()
 }
