@@ -339,6 +339,17 @@ func TestWorkloadLeasesPreserveOtherCommands(t *testing.T) {
 	}
 }
 
+func TestWorkloadLeaseKeepsFaults(t *testing.T) {
+	x := setup(t, "SPX", false)
+	x.do("POST", "/api/actions/retire-page?gpu=0&count=2", "", 200)
+	x.do("POST", "/api/workloads/start?gpu=0&lease=job", "", 200)
+	x.do("POST", "/api/actions/ecc-error?gpu=0&count=7", "", 200)
+	g := x.gpu("POST", "/api/workloads/idle?gpu=0&lease=job")
+	if g.Status != fleet.ECCError || g.ECCErrors != 7 || g.RetiredPages != 2 || g.TargetUtil != 0 {
+		t.Fatalf("the lease took the faults with it: %+v", g)
+	}
+}
+
 func TestProfileSwitchUpdatesCDI(t *testing.T) {
 	x := setup(t, "SPX", true)
 	path := filepath.Join(t.TempDir(), "amd.json")

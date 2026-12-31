@@ -118,6 +118,43 @@ func TestBusyUpdatesAndScales(t *testing.T) {
 	}
 }
 
+func TestLoadKeepsFaults(t *testing.T) {
+	f, _ := mi300x(t)
+	ok := must(t)
+	ok(f.Overheat(0, 105))
+	ok(f.XGMIDown(1))
+	ok(f.ECC(2, 7))
+	ok(f.RetirePages(3, 2))
+	sim := seeded(f)
+	for name, load := range map[string]func(int) (GPU, error){
+		"busy":   func(i int) (GPU, error) { return f.Busy(i, 60, 40) },
+		"unload": f.Unload,
+	} {
+		for i, want := range []GPU{
+			{Status: Overheating, TempC: 105},
+			{Status: XGMIDown},
+			{Status: ECCError, ECCErrors: 7},
+			{Status: PageRetired, RetiredPages: 2},
+		} {
+			g := ok(load(i))
+			if g.Status != want.Status || g.ECCErrors != want.ECCErrors || g.RetiredPages != want.RetiredPages {
+				t.Fatalf("%s lost the fault of GPU %d: %+v", name, i, g)
+			}
+			sim.Step()
+			if g, _ := f.Get(i); want.TempC != 0 && g.TempC != want.TempC {
+				t.Fatalf("%s unpinned the temperature: %+v", name, g)
+			}
+		}
+	}
+	if g := ok(f.Unload(2)); g.TargetUtil != 0 || g.MemUsedMB != 300 {
+		t.Fatalf("load left behind: %+v", g)
+	}
+	ok(f.Crash(4))
+	if g := ok(f.Unload(4)); g.Status != Crashed || g.PowerW != 0 {
+		t.Fatalf("unload woke a crashed GPU: %+v", g)
+	}
+}
+
 func TestBusyRejectsInvalidPercentages(t *testing.T) {
 	f, _ := mi300x(t)
 	before, _ := f.Get(0)

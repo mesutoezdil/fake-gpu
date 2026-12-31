@@ -96,7 +96,7 @@ func (s *Server) workload(w http.ResponseWriter, r *http.Request) {
 	var updateErr error
 	if g.Status != fleet.Crashed {
 		if len(loads) == 0 {
-			g, updateErr = s.fleet.Recover(i)
+			g, updateErr = s.fleet.Unload(i)
 		} else {
 			g, updateErr = s.fleet.Busy(i, util, mem)
 		}

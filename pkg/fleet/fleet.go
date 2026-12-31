@@ -173,22 +173,39 @@ func (f *Fleet) Patch(i int, patch json.RawMessage) (GPU, error) {
 // idle is the state recovery returns a GPU to: its profile's defaults, or
 // MI300X values for a GPU whose profile is unknown.
 func (f *Fleet) idle(g *GPU) {
-	temp, power, gfx, mem, used := 49, 183, 500, 1300, 300
+	f.unload(g)
+	g.Status, g.TempC, g.MemClockMHz = Healthy, 49, 1300
 	if p, ok := f.profiles[g.Profile]; ok {
-		c := p.Card
-		temp, power = int(c.Thermal.Edge), int(c.Power.Socket)
-		gfx, mem = int(c.Clocks.GFX), int(c.Clocks.Mem)
-		used = int(c.Memory.VRAMUsed / mib)
+		g.TempC, g.MemClockMHz = int(p.Card.Thermal.Edge), int(p.Card.Clocks.Mem)
 	}
-	g.Status, g.Util, g.TargetUtil = Healthy, 0, 0
-	g.TempC, g.PowerW, g.GFXClockMHz, g.MemClockMHz, g.MemUsedMB = temp, power, gfx, mem, used
-	g.memoryBase = used
 	g.ECCErrors, g.RetiredPages, g.Throttled = 0, 0, false
+}
+
+// unload takes the load off a GPU. Whatever fault it is in stays.
+func (f *Fleet) unload(g *GPU) {
+	power, gfx, used := 183, 500, 300
+	if p, ok := f.profiles[g.Profile]; ok {
+		power, gfx = int(p.Card.Power.Socket), int(p.Card.Clocks.GFX)
+		used = int(p.Card.Memory.VRAMUsed / mib)
+	}
+	g.Util, g.TargetUtil = 0, 0
+	g.PowerW, g.GFXClockMHz, g.MemUsedMB, g.memoryBase = power, gfx, used, used
 }
 
 // Recover clears any fault and load.
 func (f *Fleet) Recover(i int) (GPU, error) {
 	return f.update(i, func(g *GPU) error { f.idle(g); return nil })
+}
+
+// Unload ends the load on a GPU and keeps its fault and counters. A crashed
+// GPU carries no load.
+func (f *Fleet) Unload(i int) (GPU, error) {
+	return f.update(i, func(g *GPU) error {
+		if g.Status != Crashed {
+			f.unload(g)
+		}
+		return nil
+	})
 }
 
 // toggle sets a fault, or recovers the GPU when it is already in it.
@@ -227,7 +244,8 @@ func (f *Fleet) Crash(i int) (GPU, error) {
 	})
 }
 
-// Busy sets util percent of load with mem percent of VRAM in use.
+// Busy sets util percent of load with mem percent of VRAM in use. A faulted
+// GPU works on in its fault.
 func (f *Fleet) Busy(i, util, mem int) (GPU, error) {
 	return f.update(i, func(g *GPU) error {
 		if g.Status == Crashed {
@@ -236,7 +254,7 @@ func (f *Fleet) Busy(i, util, mem int) (GPU, error) {
 		if util < 0 || util > 100 || mem < 0 || mem > 100 {
 			return errors.New("util and mem must be between 0 and 100")
 		}
-		g.Status, g.Util, g.TargetUtil = Healthy, util, util
+		g.Util, g.TargetUtil = util, util
 		g.MemUsedMB = g.MemTotalMB * mem / 100
 		g.memoryBase = g.MemUsedMB
 		g.PowerW = g.PowerCapW * util / 100
