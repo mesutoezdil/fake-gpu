@@ -71,7 +71,7 @@ def crash(gpu, count):
     root = '/var/lib/fake-gpu'
     traces = [f'{root}/sys/module/amdgpu/drivers/pci:amdgpu/{gpu["pci_bdf"]}', f'{root}/sys/class/drm/card0']
     # The CUSE backend leaves a node in place that covers one of the host's own.
-    if '--device-backend=cuse' not in k.out('get', 'daemonset', 'fake-gpu', '-n', 'amd-mock', '-o', 'yaml'):
+    if '--device-backend=cuse' not in k.out('get', 'daemonset', 'fake-gpu', '-n', 'fake-gpu', '-o', 'yaml'):
         traces += ['/dev/dri/card0', '/dev/dri/renderD128']
 
     def present():
