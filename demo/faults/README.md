@@ -22,7 +22,7 @@ AMD's exporter tells the device plugin which GPUs are healthy, and the plugin
 takes the others out of `allocatable`. Nothing is restarted:
 
 ```text
-$ kubectl -n amd-mock exec ds/fake-gpu -c node-agent -- fakegpuctl ecc-error -gpu 0
+$ kubectl -n fake-gpu exec ds/fake-gpu -c node-agent -- fakegpuctl ecc-error -gpu 0
 GPU 0: ecc_error (47 C, 143 W, 3 %)
   after  12 s: Prometheus shows it in amd_gpu_ecc_uncorrect_total{gpu_id="0"}
   after  43 s: allocatable went from 8 to 7
@@ -45,8 +45,8 @@ ResourceSlice, where the scheduler can still pick it.
 ## Without the demo
 
 ```bash
-kubectl -n amd-mock exec ds/fake-gpu -- fakegpuctl throttle -gpu 1
-kubectl -n amd-mock exec ds/fake-gpu -- fakegpuctl run /usr/share/fake-gpu/scenarios/faults.yaml
+kubectl -n fake-gpu exec ds/fake-gpu -- fakegpuctl throttle -gpu 1
+kubectl -n fake-gpu exec ds/fake-gpu -- fakegpuctl run /usr/share/fake-gpu/scenarios/faults.yaml
 curl -X POST 'localhost:8080/api/actions/throttle?gpu=1'
 ```
 

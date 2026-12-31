@@ -40,7 +40,7 @@ func must(t *testing.T) func(GPU, error) GPU {
 func TestBootState(t *testing.T) {
 	f, p := mi300x(t)
 	gpus, sys := f.All()
-	if len(gpus) != 8 || sys.Profile != p.Card.Name || sys.Driver != p.Software.Driver || sys.Node != "mock-node" {
+	if len(gpus) != 8 || sys.Profile != p.Card.Name || sys.Driver != p.Software.Driver || sys.Node != "fake-gpu-node" {
 		t.Fatalf("%d GPUs, %+v", len(gpus), sys)
 	}
 	g := gpus[2]

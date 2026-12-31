@@ -15,11 +15,11 @@ demo/setup.sh                              # AMD's DRA driver
 demo/setup.sh --allocator device-plugin    # or AMD's device plugin
 ```
 
-This builds three images from the checkout, creates the kind cluster `amd-mock`
+This builds three images from the checkout, creates the kind cluster `fake-gpu`
 and installs the chart. The first build downloads AMD's 1.3 GB exporter image.
 On an existing cluster, `--skip-cluster --allocator ...` changes the allocator.
 The console is then on [localhost:8080](http://localhost:8080) and Grafana on
-[localhost:3000](http://localhost:3000), user `admin`, password `amdmock`.
+[localhost:3000](http://localhost:3000), user `admin`, password `fake-gpu`.
 [config.yaml](config.yaml) holds the ports; pass a copy with `--config`.
 
 `FAKE_GPU_CHART=oci://ghcr.io/mesutoezdil/fake-gpu demo/setup.sh` installs the

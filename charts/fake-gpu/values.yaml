@@ -93,7 +93,7 @@ monitoring:
     enabled: true
     image: docker.io/grafana/grafana:13.2.3-distroless
     nodePort: 30300
-    adminPassword: amdmock
+    adminPassword: fake-gpu
     resources:
       requests: {cpu: 100m, memory: 256Mi}
       limits: {memory: 1Gi}

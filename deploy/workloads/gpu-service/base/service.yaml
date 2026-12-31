@@ -25,7 +25,7 @@ spec:
           command: [python3, -u, /app/app.py]
           env:
             - name: FAKE_GPU_API
-              value: http://fake-gpu-metrics.amd-mock:8080
+              value: http://fake-gpu-metrics.fake-gpu:8080
             - name: MODEL_GIB
               value: "48"
           ports:

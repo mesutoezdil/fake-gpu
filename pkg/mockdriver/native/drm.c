@@ -32,7 +32,7 @@ struct gpu {
 };
 
 static FILE *open_state(const char *file) {
-  const char *root = getenv("AMD_DRIVER_MOCK_ROOT");
+  const char *root = getenv("FAKE_GPU_STATE_DIR");
   char path[PATH_MAX];
   int n = snprintf(path, sizeof(path), "%s/%s", root && *root ? root : "/var/lib/fake-gpu", file);
   return n < (int)sizeof(path) ? fopen(path, "re") : NULL;

@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'lib'))
 import e2e
 
 ROOT = Path(__file__).resolve().parents[3]
-CONTEXT = os.environ.get('DEMO_CONTEXT', 'kind-amd-mock')
+CONTEXT = os.environ.get('DEMO_CONTEXT', 'kind-fake-gpu')
 MODE = os.environ.get('ALLOCATOR', 'dra')
 NS = 'fake-gpu-demo'
 k = e2e.Kubectl(namespace=NS, context=CONTEXT)

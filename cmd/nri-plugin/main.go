@@ -43,7 +43,7 @@ func newPlugin(hostPath, mountPath string, excluded map[string]bool) *plugin {
 func main() {
 	host := flag.String("overlay-host", "/var/lib/fake-gpu", "state directory of the node agent, on the host and in this container")
 	mount := flag.String("overlay-mount", "/opt/fake-gpu", "where workload containers see the state directory")
-	release := flag.String("release-namespace", "amd-mock", "namespace of this release, never touched")
+	release := flag.String("release-namespace", "fake-gpu", "namespace of this release, never touched")
 	excluded := flag.String("excluded-namespaces", "kube-system", "comma-separated namespaces to leave alone as well")
 	flag.Parse()
 
@@ -110,8 +110,6 @@ func (p *plugin) addOverlay(adj *api.ContainerAdjustment, ctr *api.Container) {
 		}
 	}
 	adj.AddEnv("LD_LIBRARY_PATH", libraries)
-	adj.AddEnv("MOCK_AMDSMI_STATE_DIR", filepath.Join(p.overlayMountPath, "smi"))
-	adj.AddEnv("AMD_DRIVER_MOCK_ROOT", p.overlayMountPath)
 	adj.AddEnv("FAKE_GPU_STATE_DIR", p.overlayMountPath)
 	adj.AddEnv("FAKE_GPU", "1")
 }

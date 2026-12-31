@@ -19,7 +19,7 @@
 #   PUBLISHED=1                   test the published release, build nothing;
 #                                 needs a docker login to its registry
 #   KEEP_CLUSTER=1                leave the cluster running
-#   CLUSTER_NAME=amd-mock         the demo suite needs the default
+#   CLUSTER_NAME=fake-gpu         the demo suite needs the default
 #   IMAGE_REGISTRY=NAME           build and install images under another name,
 #                                 so two checkouts do not share tags
 #
@@ -34,7 +34,7 @@ allocator=${ALLOCATOR:-dra}
 backend=${BACKEND:-nodes}
 profile=${PROFILE:-mi300x}
 published=${PUBLISHED:-0}
-cluster=${CLUSTER_NAME:-amd-mock}
+cluster=${CLUSTER_NAME:-fake-gpu}
 export KUBECONFIG="$PWD/tmp/ci/kubeconfig" KIND_EXPERIMENTAL_PROVIDER=docker
 export FAKE_GPU_CHART=charts/fake-gpu CHART_VERSION
 if [ "$published" = 1 ]; then FAKE_GPU_CHART=oci://$IMAGE_REGISTRY/fake-gpu; fi
@@ -131,7 +131,7 @@ create_cluster() {
 install() {
     section "Install the chart"
     helm upgrade --install fake-gpu "$FAKE_GPU_CHART" --version "$CHART_VERSION" \
-        --namespace amd-mock --create-namespace ${values[@]+"${values[@]}"} --wait --timeout 8m
+        --namespace fake-gpu --create-namespace ${values[@]+"${values[@]}"} --wait --timeout 8m
 }
 
 check() {
@@ -166,8 +166,8 @@ telemetry_checks() {
         check PROMETHEUS_URL=http://localhost:19090 GRAFANA_URL="$1" python3 -u test/e2e/telemetry/pipeline.py
         check PROMETHEUS_URL=http://localhost:19090 ALLOCATOR="$allocator" python3 -u test/e2e/telemetry/attribution.py
         [ "$round" = "first start" ] || break
-        kubectl -n amd-mock rollout restart ds/fake-gpu-metrics-exporter
-        kubectl -n amd-mock rollout status ds/fake-gpu-metrics-exporter --timeout=300s
+        kubectl -n fake-gpu rollout restart ds/fake-gpu-metrics-exporter
+        kubectl -n fake-gpu rollout status ds/fake-gpu-metrics-exporter --timeout=300s
     done
 }
 
@@ -185,7 +185,7 @@ case $suite in
         check MODE="$allocator" python3 -u test/e2e/demo/workloads.py
         restart_checks
         if [ "$backend" = cuse ]; then
-            forward amd-mock fake-gpu-prometheus 19090:9090
+            forward fake-gpu fake-gpu-prometheus 19090:9090
             telemetry_checks http://localhost:3000
         fi
         ;;
@@ -238,7 +238,7 @@ case $suite in
         check python3 -u test/e2e/demo/grafana.py
         check ALLOCATOR="$allocator" DEMO_CONFIG="$config" python3 -u test/e2e/demo/presenter.py
         section "Turn both dashboards off and on again"
-        helm upgrade fake-gpu "$FAKE_GPU_CHART" --version "$CHART_VERSION" --namespace amd-mock --reuse-values \
+        helm upgrade fake-gpu "$FAKE_GPU_CHART" --version "$CHART_VERSION" --namespace fake-gpu --reuse-values \
             --set dashboard.enabled=false --set monitoring.grafana.enabled=false --wait --timeout 5m
         check python3 -u test/e2e/demo/dashboards_disabled.py
         demo/setup.sh --config "$config" --skip-cluster

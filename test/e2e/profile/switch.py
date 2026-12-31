@@ -25,7 +25,7 @@ k = e2e.Kubectl(namespace=NS)
 
 def upgrade(profile, partition):
     version = ['--version', os.environ['CHART_VERSION']] if 'CHART_VERSION' in os.environ else []
-    e2e.run(['helm', 'upgrade', 'fake-gpu', CHART, *version, '--namespace', 'amd-mock', '--reuse-values',
+    e2e.run(['helm', 'upgrade', 'fake-gpu', CHART, *version, '--namespace', 'fake-gpu', '--reuse-values',
              '--set', f'gpu.profile={profile},gpu.partition={partition}', '--wait', '--timeout', '5m'], timeout=330)
 
 

@@ -7,7 +7,7 @@ Only the `mi300x` profile has this mode.
 ## Start in DPX
 
 ```bash
-helm upgrade fake-gpu charts/fake-gpu -n amd-mock --reuse-values \
+helm upgrade fake-gpu charts/fake-gpu -n fake-gpu --reuse-values \
     --set gpu.partition=DPX --wait
 kubectl get resourceslices -o jsonpath='{range .items[*].spec.devices[*]}{.name}{"\t"}{.attributes.partitionProfile.string}{"\t"}{.capacity.memory.value}{"\t"}{.attributes.resource\.kubernetes\.io/pciBusID.string}{"\n"}{end}'
 ```

@@ -22,18 +22,18 @@ its pod loses the history.
 ## Look at it
 
 Grafana is on [localhost:3000](http://localhost:3000), user `admin`, password
-`amdmock`. The dashboard is called "AMD GPU Fleet: Device Metrics Exporter". Give
+`fake-gpu`. The dashboard is called "AMD GPU Fleet: Device Metrics Exporter". Give
 it something to show:
 
 ```bash
-kubectl -n amd-mock exec ds/fake-gpu -c node-agent -- fakegpuctl busy -gpu 0 util=95
-kubectl -n amd-mock exec ds/fake-gpu -c node-agent -- fakegpuctl ecc-error -gpu 2
+kubectl -n fake-gpu exec ds/fake-gpu -c node-agent -- fakegpuctl busy -gpu 0 util=95
+kubectl -n fake-gpu exec ds/fake-gpu -c node-agent -- fakegpuctl ecc-error -gpu 2
 ```
 
 Prometheus has no host port:
 
 ```bash
-kubectl -n amd-mock port-forward svc/fake-gpu-prometheus 9090:9090
+kubectl -n fake-gpu port-forward svc/fake-gpu-prometheus 9090:9090
 ```
 
 ## Metrics
@@ -80,7 +80,7 @@ Clusters with the Prometheus Operator can switch the bundled stack off and get
 ServiceMonitors:
 
 ```bash
-helm upgrade fake-gpu charts/fake-gpu -n amd-mock --reuse-values \
+helm upgrade fake-gpu charts/fake-gpu -n fake-gpu --reuse-values \
     --set monitoring.enabled=false \
     --set metricsExporter.serviceMonitor.enabled=true \
     --set prometheus.serviceMonitor.enabled=true

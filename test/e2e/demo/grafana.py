@@ -9,7 +9,7 @@ import e2e
 
 COUNT = int(os.environ.get('EXPECTED_GPU_COUNT', '8'))
 grafana = e2e.Grafana(os.environ.get('GRAFANA_URL', 'http://localhost:3000'),
-                      os.environ.get('GRAFANA_ADMIN_PASSWORD', 'amdmock'))
+                      os.environ.get('GRAFANA_ADMIN_PASSWORD', 'fake-gpu'))
 
 
 def check(check_, label):
@@ -20,7 +20,7 @@ def check(check_, label):
 
 def main():
     check(lambda: grafana.get('/api/health').get('database') == 'ok', 'Grafana host access without port-forward')
-    dashboard = check(lambda: grafana.get('/api/dashboards/uid/amd-real-exporter'),
+    dashboard = check(lambda: grafana.get('/api/dashboards/uid/fake-gpu-exporter'),
                       'AMD dashboard provisioned by default')['dashboard']
     assert dashboard.get('refresh') == '5s', 'GPU dashboard must refresh automatically'
     e2e.ok('automatic 5-second dashboard refresh')

@@ -13,7 +13,7 @@ import (
 )
 
 func testPlugin() *plugin {
-	return newPlugin("/var/lib/fake-gpu", "/opt/fake-gpu", excludedNamespaces("kube-system", "amd-mock"))
+	return newPlugin("/var/lib/fake-gpu", "/opt/fake-gpu", excludedNamespaces("kube-system", "fake-gpu"))
 }
 
 func gpuContainer() *api.Container {
@@ -21,12 +21,12 @@ func gpuContainer() *api.Container {
 }
 
 func TestExcludedNamespaces(t *testing.T) {
-	got := excludedNamespaces(" kube-system, ,monitoring ,", "amd-mock")
-	want := map[string]bool{"amd-mock": true, "kube-system": true, "monitoring": true}
+	got := excludedNamespaces(" kube-system, ,monitoring ,", "fake-gpu")
+	want := map[string]bool{"fake-gpu": true, "kube-system": true, "monitoring": true}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("excludedNamespaces = %v, want %v", got, want)
 	}
-	if got := excludedNamespaces("", "amd-mock"); !reflect.DeepEqual(got, map[string]bool{"amd-mock": true}) {
+	if got := excludedNamespaces("", "fake-gpu"); !reflect.DeepEqual(got, map[string]bool{"fake-gpu": true}) {
 		t.Fatalf("empty list must still exclude the release namespace, got %v", got)
 	}
 }
@@ -38,7 +38,7 @@ func TestCreateContainerSkips(t *testing.T) {
 		pod  *api.PodSandbox
 		ctr  *api.Container
 	}{
-		{"release namespace", &api.PodSandbox{Namespace: "amd-mock"}, gpuContainer()},
+		{"release namespace", &api.PodSandbox{Namespace: "fake-gpu"}, gpuContainer()},
 		{"excluded namespace", &api.PodSandbox{Namespace: "kube-system"}, gpuContainer()},
 		{"opt-out annotation", &api.PodSandbox{Namespace: "default", Annotations: map[string]string{"fake-gpu.amd.com/inject": "false"}}, gpuContainer()},
 		{"no GPU and no annotation", &api.PodSandbox{Namespace: "default"}, &api.Container{Name: "app"}},
@@ -94,11 +94,9 @@ func TestCreateContainerInjectsOverlayForAllocatedGPU(t *testing.T) {
 			t.Errorf("%s: mounts = %v, want %v", path, got, wantMounts)
 		}
 		wantEnv := map[string]string{
-			"LD_LIBRARY_PATH":       "/opt/fake-gpu/driver/usr/lib64",
-			"MOCK_AMDSMI_STATE_DIR": "/opt/fake-gpu/smi",
-			"FAKE_GPU_STATE_DIR":    "/opt/fake-gpu",
-			"AMD_DRIVER_MOCK_ROOT":  "/opt/fake-gpu",
-			"FAKE_GPU":              "1",
+			"LD_LIBRARY_PATH":    "/opt/fake-gpu/driver/usr/lib64",
+			"FAKE_GPU_STATE_DIR": "/opt/fake-gpu",
+			"FAKE_GPU":           "1",
 		}
 		if got := env(adj); !reflect.DeepEqual(got, wantEnv) {
 			t.Errorf("%s: env = %v, want %v", path, got, wantEnv)

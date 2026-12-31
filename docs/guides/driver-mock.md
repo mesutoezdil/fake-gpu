@@ -41,7 +41,7 @@ CONTAINER_RUNTIME=docker scripts/build-images.sh driver
 source scripts/release.env
 kind load docker-image --name fake-gpu "$DRIVER_IMAGE"
 
-helm upgrade fake-gpu charts/fake-gpu -n amd-mock --reuse-values \
+helm upgrade fake-gpu charts/fake-gpu -n fake-gpu --reuse-values \
     --set driverMock.enabled=true \
     --set image.repository="${DRIVER_IMAGE%:*}" --wait
 ```

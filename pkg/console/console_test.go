@@ -265,7 +265,7 @@ func TestGPUResource(t *testing.T) {
 		System fleet.System `json:"system"`
 		Trays  []fleet.Tray `json:"trays"`
 	}
-	if err := json.Unmarshal([]byte(x.do("GET", "/api/gpus", "", 200)), &all); err != nil || len(all.GPUs) != 8 || len(all.Trays) != 1 || all.System.Node != "mock-node" {
+	if err := json.Unmarshal([]byte(x.do("GET", "/api/gpus", "", 200)), &all); err != nil || len(all.GPUs) != 8 || len(all.Trays) != 1 || all.System.Node != "fake-gpu-node" {
 		t.Fatalf("%v %+v", err, all)
 	}
 }

@@ -25,14 +25,14 @@ trap 'rm -rf "$work"' EXIT
 check() { # name, compiler flags
     local dir="$work/$1"
     mkdir "$dir"
-    cp -R "$here/state" "$dir/state"
+    cp -R "$here/state" "$dir/smi"
     # shellcheck disable=SC2086
     gcc -Wall -Wextra -Werror -O1 -g $2 -shared -fPIC -Wl,-soname,libamd_smi.so.27 \
         -Wl,--version-script="$lib/version.map" -o "$dir/libamd_smi.so.27" "$lib/mock.c" "$lib/unsupported.c"
     # shellcheck disable=SC2086
     gcc -Wall -Wextra -Werror -O1 -g $2 -pthread -I"$lib" -o "$dir/contract" "$here/contract.c" "$dir/libamd_smi.so.27"
     echo "== $1"
-    MOCK_AMDSMI_STATE_DIR="$dir/state" LD_LIBRARY_PATH="$dir" "$dir/contract"
+    FAKE_GPU_STATE_DIR="$dir" LD_LIBRARY_PATH="$dir" "$dir/contract"
 }
 
 check release ""

@@ -21,7 +21,7 @@ k = e2e.Kubectl(namespace=NS)
 def start(name, **options):
     """Start a pod and return its GPU device nodes and whether it has the overlay."""
     # The mock's own image has amd-smi, but no GPU state for it to read.
-    plugin, = (c for c in k.get('daemonset', 'fake-gpu', 'amd-mock')['spec']['template']['spec']['containers']
+    plugin, = (c for c in k.get('daemonset', 'fake-gpu', 'fake-gpu')['spec']['template']['spec']['containers']
                if c['name'] == 'nri-plugin')
     k.apply(gpupod.pod(name, image=plugin['image'], **options))
     k.ready(name)

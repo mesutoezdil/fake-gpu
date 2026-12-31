@@ -2,7 +2,7 @@
 # chart.yaml: one namespace, a service account that may use the privileged SCC,
 # and the node's own /dev in the device plugin, because CRI-O does not start a
 # container whose /dev has no null device.
-namespace: amd-mock
+namespace: fake-gpu
 resources: [namespace.yaml, account.yaml, chart.yaml]
 patches:
   - target: {kind: DaemonSet}

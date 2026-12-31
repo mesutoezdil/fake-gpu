@@ -10,7 +10,7 @@ The console has a button for each fault. From a shell, use `fakegpuctl` inside
 the agent:
 
 ```bash
-alias fgpu='kubectl -n amd-mock exec ds/fake-gpu -c node-agent --'
+alias fgpu='kubectl -n fake-gpu exec ds/fake-gpu -c node-agent --'
 
 fgpu fakegpuctl ecc-error -gpu 2
 fgpu fakegpuctl retire-page -gpu 3 count=2

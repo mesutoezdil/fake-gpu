@@ -72,7 +72,7 @@ func New(p *profile.Profile, slug string) *Fleet {
 			ROCm:    p.Software.ROCm,
 			AMDSMI:  p.Software.AMDSMI,
 			Profile: p.Card.Name,
-			Node:    "mock-node",
+			Node:    "fake-gpu-node",
 		},
 		profiles: map[string]*profile.Profile{slug: p},
 		catalog:  []Summary{},

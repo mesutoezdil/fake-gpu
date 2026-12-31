@@ -30,8 +30,8 @@ The exporter image contains AMD's own and is about 1.3 GB.
 ## Install
 
 ```bash
-helm install fake-gpu charts/fake-gpu -n amd-mock --create-namespace --wait --timeout 10m
-kubectl -n amd-mock get pods
+helm install fake-gpu charts/fake-gpu -n fake-gpu --create-namespace --wait --timeout 10m
+kubectl -n fake-gpu get pods
 ```
 
 ```text
@@ -46,7 +46,7 @@ fake-gpu-prometheus-65bfdc7c78-b6flm   1/1     Running   0          4m33s
 The kind configuration maps two node ports to your machine. The console is on
 [localhost:8080](http://localhost:8080), Grafana on
 [localhost:3000](http://localhost:3000) with user `admin` and password
-`amdmock`. kind cannot add ports to an existing cluster. For other ports, change
+`fake-gpu`. kind cannot add ports to an existing cluster. For other ports, change
 `hostPort` in `deploy/kind-node/kind-config.yaml` before you create it.
 
 Install one release per cluster. The chart refuses a second one, because two
@@ -90,7 +90,7 @@ the nodes in `/dev/dri` that have the numbers of its cards.
 Delete the pods that hold a GPU, then upgrade:
 
 ```bash
-helm upgrade fake-gpu charts/fake-gpu -n amd-mock --reuse-values \
+helm upgrade fake-gpu charts/fake-gpu -n fake-gpu --reuse-values \
     --set gpu.profile=mi250x --wait
 ```
 
@@ -106,14 +106,14 @@ port leads to any one of the agents, a different one with each connection. Talk
 to a certain node through its pod:
 
 ```bash
-kubectl -n amd-mock get pods -o wide -l app.kubernetes.io/name=fake-gpu
-kubectl -n amd-mock exec <pod> -c node-agent -- fakegpuctl list
+kubectl -n fake-gpu get pods -o wide -l app.kubernetes.io/name=fake-gpu
+kubectl -n fake-gpu exec <pod> -c node-agent -- fakegpuctl list
 ```
 
 ## Remove it
 
 ```bash
-helm uninstall fake-gpu -n amd-mock
+helm uninstall fake-gpu -n fake-gpu
 kind delete cluster --name fake-gpu
 ```
 

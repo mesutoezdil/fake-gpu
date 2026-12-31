@@ -9,9 +9,9 @@ metadata:
   labels:
     grafana_dashboard: "1"
 data:
-  amd-real-exporter.json: |
+  fake-gpu-exporter.json: |
     {
-      "uid": "amd-real-exporter",
+      "uid": "fake-gpu-exporter",
       "title": "AMD GPU Fleet: Device Metrics Exporter",
       "tags": ["amd", "gpu"],
       "schemaVersion": 39,

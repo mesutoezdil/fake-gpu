@@ -14,7 +14,7 @@ CONTAINER_RUNTIME=docker scripts/build-images.sh mock dra
 | `driver` | `fake-gpu-driver` | The same with the CUSE helper and libdrm |
 | `dra` | `amd-gpu-dra-driver` | AMD's DRA driver, built from its release for amd64 and arm64 |
 | `exporter` | `amd-device-metrics-exporter` | AMD's exporter with the SMI library replaced |
-| `node` | `amd-mock-kind-node` | A kind node with AMD's container runtime. Only the test clusters use it |
+| `node` | `fake-gpu-node` | A kind node with AMD's container runtime. Only the test clusters use it |
 | `chart` | `fake-gpu`, a Helm chart | |
 
 Versions and image names are in `scripts/release.env`. `dra` and `node` compile Go

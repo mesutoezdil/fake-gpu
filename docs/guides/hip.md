@@ -23,7 +23,7 @@ sets the variables that point to it. The container runtime must have NRI on;
 containerd 2 has it by default, and so does kind.
 
 ```bash
-helm upgrade fake-gpu charts/fake-gpu -n amd-mock --reuse-values \
+helm upgrade fake-gpu charts/fake-gpu -n fake-gpu --reuse-values \
     --set nri.enabled=true --wait
 ```
 
@@ -58,7 +58,7 @@ spec:
 ```text
 $ kubectl logs hip
 devices 1 hipMalloc 0
-$ kubectl -n amd-mock exec ds/fake-gpu -c node-agent -- amd-smi process
+$ kubectl -n fake-gpu exec ds/fake-gpu -c node-agent -- amd-smi process
 GPU: 0
     PROCESS_INFO:
         NAME: N/A
@@ -79,8 +79,7 @@ What the NRI plugin adds to a container:
 
 - `/opt/fake-gpu` with the libraries and the state of the cards, read-only except
   for its `hip` directory.
-- `LD_LIBRARY_PATH`, `FAKE_GPU_STATE_DIR`, `MOCK_AMDSMI_STATE_DIR`,
-  `AMD_DRIVER_MOCK_ROOT` and `FAKE_GPU=1`.
+- `LD_LIBRARY_PATH`, `FAKE_GPU_STATE_DIR` and `FAKE_GPU=1`.
 
 The annotation `fake-gpu.amd.com/inject: "false"` keeps a pod out of it.
 `fake-gpu.amd.com/devices: "true"` does the opposite: a pod without an

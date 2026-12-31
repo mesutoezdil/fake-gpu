@@ -10,4 +10,4 @@ monitoring:
   grafana:
     enabled: true
     nodePort: 30300
-    adminPassword: amdmock
+    adminPassword: fake-gpu

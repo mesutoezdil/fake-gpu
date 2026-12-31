@@ -292,7 +292,7 @@ class MockAPI:
     Reaching it from inside the pod needs no port-forward or host mapping.
     """
 
-    def __init__(self, kubectl, namespace='amd-mock', target='ds/fake-gpu', container='node-agent'):
+    def __init__(self, kubectl, namespace='fake-gpu', target='ds/fake-gpu', container='node-agent'):
         self.kubectl, self.namespace, self.target, self.container = kubectl, namespace, target, container
 
     def sh(self, *command):

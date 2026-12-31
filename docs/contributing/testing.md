@@ -84,11 +84,11 @@ scripts/ci/cluster.sh allocation
 | `ALLOCATOR` | `dra`, the default, or `device-plugin` |
 | `BACKEND` | `nodes`, the default, or `cuse` |
 | `PROFILE` | A profile name, for the suite `profile` |
-| `KEEP_CLUSTER=1` | Leaves the cluster `amd-mock` for a look |
+| `KEEP_CLUSTER=1` | Leaves the cluster `fake-gpu` for a look |
 | `PUBLISHED=1` | Tests the published release and builds nothing. Needs a login to the registry |
 
 You need Docker, kind, kubectl, Helm, Go and Python 3, and the host ports 3000,
-8080, 13000 and 19090. The script stops if a cluster named `amd-mock` exists, and
+8080, 13000 and 19090. The script stops if a cluster named `fake-gpu` exists, and
 uses a kubeconfig of its own in `tmp/ci`. After a failure the logs are in
 `tmp/ci/logs`.
 

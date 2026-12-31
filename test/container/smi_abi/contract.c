@@ -29,8 +29,8 @@ static amdsmi_processor_handle gpu[4];
 // put replaces a state file the way the agent does.
 static void put(const char *name, const char *text) {
   char path[512], tmp[512];
-  snprintf(path, sizeof path, "%s/%s", getenv("MOCK_AMDSMI_STATE_DIR"), name);
-  snprintf(tmp, sizeof tmp, "%s/.%s", getenv("MOCK_AMDSMI_STATE_DIR"), name);
+  snprintf(path, sizeof path, "%s/smi/%s", getenv("FAKE_GPU_STATE_DIR"), name);
+  snprintf(tmp, sizeof tmp, "%s/smi/.%s", getenv("FAKE_GPU_STATE_DIR"), name);
   FILE *f = fopen(tmp, "w");
   if (!f || fputs(text, f) < 0 || fclose(f) || rename(tmp, path)) {
     perror(path);
@@ -41,7 +41,7 @@ static void put(const char *name, const char *text) {
 static char *get(const char *name) {
   static char text[4096];
   char path[512];
-  snprintf(path, sizeof path, "%s/%s", getenv("MOCK_AMDSMI_STATE_DIR"), name);
+  snprintf(path, sizeof path, "%s/smi/%s", getenv("FAKE_GPU_STATE_DIR"), name);
   FILE *f = fopen(path, "r");
   if (!f) {
     perror(path);
@@ -69,10 +69,10 @@ static void lifecycle(void) {
   EQ(amdsmi_get_power_info(gpu[0], &power), AMDSMI_STATUS_NOT_INIT);
   EQ(amdsmi_get_gpu_fan_speed(gpu[0], 0, &fan), AMDSMI_STATUS_NOT_INIT);
 
-  char *dir = strdup(getenv("MOCK_AMDSMI_STATE_DIR"));
-  setenv("MOCK_AMDSMI_STATE_DIR", "/nonexistent", 1);
+  char *dir = strdup(getenv("FAKE_GPU_STATE_DIR"));
+  setenv("FAKE_GPU_STATE_DIR", "/nonexistent", 1);
   EQ(amdsmi_init(AMDSMI_INIT_AMD_GPUS), AMDSMI_STATUS_NOT_FOUND);
-  setenv("MOCK_AMDSMI_STATE_DIR", dir, 1);
+  setenv("FAKE_GPU_STATE_DIR", dir, 1);
   free(dir);
 
   OK(amdsmi_init(AMDSMI_INIT_AMD_GPUS));

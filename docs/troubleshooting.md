@@ -3,9 +3,9 @@
 Start with the state of the pods and the log of the agent:
 
 ```bash
-kubectl -n amd-mock get pods -o wide
-kubectl -n amd-mock logs ds/fake-gpu -c node-agent
-kubectl -n amd-mock exec ds/fake-gpu -c node-agent -- fakegpuctl list
+kubectl -n fake-gpu get pods -o wide
+kubectl -n fake-gpu logs ds/fake-gpu -c node-agent
+kubectl -n fake-gpu exec ds/fake-gpu -c node-agent -- fakegpuctl list
 ```
 
 If the last command lists the cards, the mock works, and the problem is in the
@@ -19,7 +19,7 @@ The images are not public, so the node has to have them already.
 Compare what the pod wants with what is there:
 
 ```bash
-kubectl -n amd-mock get pods -o jsonpath='{..image}'
+kubectl -n fake-gpu get pods -o jsonpath='{..image}'
 docker exec fake-gpu-control-plane crictl images | grep -E 'fake|amd'
 ```
 
@@ -57,7 +57,7 @@ The API needs Kubernetes 1.34 for `resource.k8s.io/v1`. After an installation th
 slice appears within a minute. If it does not:
 
 ```bash
-kubectl -n amd-mock logs ds/fake-gpu-dra-kubeletplugin
+kubectl -n fake-gpu logs ds/fake-gpu-dra-kubeletplugin
 ```
 
 ### `amd.com/gpu` is missing or too low
@@ -103,7 +103,7 @@ The exporter needs up to a minute after a start, longer on arm64 where it is
 emulated. Then check that it sees cards:
 
 ```bash
-kubectl -n amd-mock port-forward svc/fake-gpu-metrics-exporter 5000:5000
+kubectl -n fake-gpu port-forward svc/fake-gpu-metrics-exporter 5000:5000
 curl -s localhost:5000/metrics | grep amd_gpu_health
 ```
 

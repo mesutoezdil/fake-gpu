@@ -59,7 +59,7 @@ func state(t *testing.T, mode string, change func(gpus []fleet.GPU)) node {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("MOCK_AMDSMI_STATE_DIR", smi)
+	t.Setenv("FAKE_GPU_STATE_DIR", root)
 	return node{p, root}
 }
 
@@ -178,7 +178,7 @@ func TestRefuses(t *testing.T) {
 			t.Errorf("rocm-smi %s: exit %d, printed %q", line, code, out)
 		}
 	}
-	t.Setenv("MOCK_AMDSMI_STATE_DIR", filepath.Join(root, "none"))
+	t.Setenv("FAKE_GPU_STATE_DIR", filepath.Join(root, "none"))
 	if _, _, code := cli("amd-smi list"); code == 0 {
 		t.Error("list without a state succeeded")
 	}

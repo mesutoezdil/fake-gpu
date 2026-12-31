@@ -6,6 +6,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"os"
@@ -31,10 +32,7 @@ func failf(code int, format string, args ...any) error {
 }
 
 func run(args []string, out, errOut io.Writer) int {
-	dir := os.Getenv("MOCK_AMDSMI_STATE_DIR")
-	if dir == "" {
-		dir = "/var/lib/fake-gpu/smi"
-	}
+	dir := filepath.Join(cmp.Or(os.Getenv("FAKE_GPU_STATE_DIR"), "/var/lib/fake-gpu"), "smi")
 	if filepath.Base(args[0]) == "rocm-smi" {
 		if err := rocmSMI(dir, args[1:], out); err != nil {
 			fmt.Fprintln(errOut, "rocm-smi: error:", err)

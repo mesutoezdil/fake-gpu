@@ -9,7 +9,7 @@
 #   --skip-cluster  the cluster and its images are already there: only (re)install
 #   --teardown      delete the cluster
 #
-#   CLUSTER_NAME    default amd-mock; the kubectl context is kind-CLUSTER_NAME
+#   CLUSTER_NAME    default fake-gpu; the kubectl context is kind-CLUSTER_NAME
 #   FAKE_GPU_CHART  default charts/fake-gpu, whose images are built from this
 #                   checkout. An oci:// chart uses the published images instead.
 #   KIND_NODE_REGISTRY_AUTH=1  hand the node your docker login for those images
@@ -22,7 +22,7 @@ source "$ROOT/scripts/release.env"
 die() { echo "setup.sh: $*" >&2; exit 1; }
 usage() { sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"; }
 
-cluster=${CLUSTER_NAME:-amd-mock}
+cluster=${CLUSTER_NAME:-fake-gpu}
 chart=${FAKE_GPU_CHART:-$ROOT/charts/fake-gpu}
 config=$ROOT/demo/config.yaml
 new_cluster=true
@@ -70,7 +70,7 @@ if $new_cluster; then
         parts=(mock dra)
         built=("$MOCK_IMAGE" "$DRA_IMAGE")
         # AMD's exporter is a large download that not every config uses.
-        rendered=$(helm template fake-gpu "$chart" --namespace amd-mock --kube-version 1.37.0 -f "$config" "${images[@]}")
+        rendered=$(helm template fake-gpu "$chart" --namespace fake-gpu --kube-version 1.37.0 -f "$config" "${images[@]}")
         if grep -Fq "$EXPORTER_IMAGE" <<< "$rendered"; then
             parts+=(exporter)
             built+=("$EXPORTER_IMAGE")
@@ -86,7 +86,7 @@ if $new_cluster; then
 fi
 
 helm upgrade --install fake-gpu "$chart" --version "$CHART_VERSION" --kube-context "kind-$cluster" \
-    --namespace amd-mock --create-namespace -f "$config" ${images[@]+"${images[@]}"} \
+    --namespace fake-gpu --create-namespace -f "$config" ${images[@]+"${images[@]}"} \
     ${allocator[@]+"${allocator[@]}"} --wait --timeout 10m
 
 from_config runtime.json | python3 -c '

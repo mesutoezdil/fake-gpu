@@ -19,7 +19,7 @@ func testProvider(t *testing.T) *Provider {
 	return &Provider{
 		root:      t.TempDir(),
 		hostDev:   t.TempDir(),
-		prefix:    "amd-mock-test",
+		prefix:    "fake-gpu-test",
 		major:     testMajor,
 		endpoints: map[uint32]*endpoint{},
 		Errors:    make(chan error, 1),

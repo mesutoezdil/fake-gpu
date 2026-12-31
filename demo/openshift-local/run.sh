@@ -22,7 +22,7 @@ k() { kubectl --context "$context" "$@"; }
 
 # The chart with the device plugin and without monitoring.
 render() {
-    helm template fake-gpu ../../charts/fake-gpu --namespace amd-mock --kube-version 1.37.0 -f ../spur/config.yaml \
+    helm template fake-gpu ../../charts/fake-gpu --namespace fake-gpu --kube-version 1.37.0 -f ../spur/config.yaml \
         --set "image.repository=${MOCK_IMAGE%:*}" --set "image.tag=${MOCK_IMAGE##*:}" > mock/chart.yaml
 }
 
@@ -36,8 +36,8 @@ case ${1:-} in
     install)
         render
         k apply -k mock
-        k -n amd-mock rollout status ds/fake-gpu --timeout=300s
-        k -n amd-mock rollout status ds/fake-gpu-device-plugin --timeout=300s
+        k -n fake-gpu rollout status ds/fake-gpu --timeout=300s
+        k -n fake-gpu rollout status ds/fake-gpu-device-plugin --timeout=300s
         k apply -k service
         k -n fake-gpu-demo rollout status deployment/gpu-service --timeout=300s
         ;;
@@ -49,7 +49,7 @@ case ${1:-} in
         echo "admitted under SCC: ${scc:-none}"
         [ "$scc" = restricted-v2 ] || { echo "expected restricted-v2" >&2; exit 1; }
         ;;
-    cleanup) k delete namespace fake-gpu-demo amd-mock --ignore-not-found ;;
+    cleanup) k delete namespace fake-gpu-demo fake-gpu --ignore-not-found ;;
     *)
         sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p;}' run.sh
         [ "${1:-}" = --help ] || exit 1

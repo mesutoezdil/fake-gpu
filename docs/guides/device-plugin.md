@@ -10,7 +10,7 @@ The chart runs one allocator, so the DRA driver goes off. On a new cluster with
 the images from the [install guide](install.md):
 
 ```bash
-helm install fake-gpu charts/fake-gpu -n amd-mock --create-namespace \
+helm install fake-gpu charts/fake-gpu -n fake-gpu --create-namespace \
     --set dra.enabled=false --set devicePlugin.enabled=true
 ```
 
@@ -67,9 +67,9 @@ error makes a card unhealthy. Overheating, throttling, retired pages and a lost
 xGMI link do not; AMD's exporter does not judge those.
 
 ```bash
-kubectl -n amd-mock exec ds/fake-gpu -c node-agent -- fakegpuctl ecc-error -gpu 0
+kubectl -n fake-gpu exec ds/fake-gpu -c node-agent -- fakegpuctl ecc-error -gpu 0
 kubectl get nodes -w -o custom-columns='GPUS:.status.allocatable.amd\.com/gpu'
-kubectl -n amd-mock exec ds/fake-gpu -c node-agent -- fakegpuctl recover -gpu 0
+kubectl -n fake-gpu exec ds/fake-gpu -c node-agent -- fakegpuctl recover -gpu 0
 ```
 
 The count drops to 7 and comes back after `recover`. The exporter checks every

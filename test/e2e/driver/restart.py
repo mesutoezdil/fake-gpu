@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'lib'))
 import e2e
 
-NS = 'amd-mock'
+NS = 'fake-gpu'
 MODE = os.environ.get('PROVIDER_RESTART_MODE', 'unclean')
 k = e2e.Kubectl(namespace=NS)
 # Terminate node-agent itself, not PID 1; no simulated successful restart.

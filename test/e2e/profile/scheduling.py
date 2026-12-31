@@ -73,7 +73,7 @@ def crash(gpu, count):
               '/dev/dri/card0', '/dev/dri/renderD128']
 
     def present():
-        return [path for path in traces if e2e.file_exists(gpupod.agent.kubectl, 'ds/fake-gpu', path, 'amd-mock', 'node-agent')]
+        return [path for path in traces if e2e.file_exists(gpupod.agent.kubectl, 'ds/fake-gpu', path, 'fake-gpu', 'node-agent')]
 
     assert present() == traces, present()
     gpupod.agent('/api/actions/crash?gpu=0', post=True)

@@ -118,7 +118,7 @@ crashed one hangs in `ContainerCreating` with the event
 driver to make it look again, and once more after `recover`:
 
 ```bash
-kubectl -n amd-mock rollout restart ds/fake-gpu-dra-kubeletplugin
+kubectl -n fake-gpu rollout restart ds/fake-gpu-dra-kubeletplugin
 ```
 
 The [device plugin](device-plugin.md#health) follows faults by itself.

@@ -36,9 +36,9 @@ struct gpu {
 };
 
 static FILE *open_state(const char *name) {
-  const char *dir = getenv("MOCK_AMDSMI_STATE_DIR");
+  const char *dir = getenv("FAKE_GPU_STATE_DIR");
   char path[4096];
-  snprintf(path, sizeof path, "%s/%s", dir && *dir ? dir : "/var/lib/fake-gpu/smi", name);
+  snprintf(path, sizeof path, "%s/smi/%s", dir && *dir ? dir : "/var/lib/fake-gpu", name);
   return fopen(path, "re");
 }
 

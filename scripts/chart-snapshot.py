@@ -52,7 +52,7 @@ REJECTED = {
 
 
 def render(chart, values, release='fake-gpu'):
-    command = ['helm', 'template', release, chart, '--namespace', 'amd-mock', '--kube-version', '1.37.0']
+    command = ['helm', 'template', release, chart, '--namespace', 'fake-gpu', '--kube-version', '1.37.0']
     for value in values:
         command += ['--set', value]
     return subprocess.run(command, capture_output=True, text=True, check=False)

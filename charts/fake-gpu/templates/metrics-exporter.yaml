@@ -72,8 +72,8 @@ spec:
             - name: NODE_NAME
               valueFrom:
                 fieldRef: {fieldPath: spec.nodeName}
-            - name: MOCK_AMDSMI_STATE_DIR
-              value: {{ $root }}/smi
+            - name: FAKE_GPU_STATE_DIR
+              value: {{ $root }}
           ports:
             - name: metrics
               containerPort: 5000

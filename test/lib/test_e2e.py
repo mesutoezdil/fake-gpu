@@ -143,9 +143,9 @@ class KubectlTest(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][-4:], ['-n', 'test-ns', '-f', '-'])
 
     def test_exec_places_container_before_command(self):
-        out = self.k.exec('ds/x', 'cat', '/f', namespace='amd-mock', container='agent').stdout
+        out = self.k.exec('ds/x', 'cat', '/f', namespace='fake-gpu', container='agent').stdout
         self.assertEqual(json.loads(out)['argv'],
-                         ['--context', 'kind-x', 'exec', '-n', 'amd-mock', 'ds/x', '-c', 'agent', '--', 'cat', '/f'])
+                         ['--context', 'kind-x', 'exec', '-n', 'fake-gpu', 'ds/x', '-c', 'agent', '--', 'cat', '/f'])
 
     def test_allocation_of_unallocated_claim_is_empty(self):
         with mock.patch.object(self.k, 'get', return_value={'status': {}}):
@@ -290,7 +290,7 @@ class GrafanaTest(unittest.TestCase):
                 grafana.query('expr')
 
     def test_basic_auth(self):
-        self.assertEqual(e2e.basic_auth('admin', 'amdmock'), 'Basic YWRtaW46YW1kbW9jaw==')
+        self.assertEqual(e2e.basic_auth('admin', 'fake-gpu'), 'Basic YWRtaW46ZmFrZS1ncHU=')
 
 
 class CommonShTest(unittest.TestCase):

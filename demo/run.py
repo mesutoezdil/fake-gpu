@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 WORKLOADS = 'deploy/workloads'
 NS = 'fake-gpu-demo'
-MOCK_NS = 'amd-mock'
+MOCK_NS = 'fake-gpu'
 AGENT = ['-n', MOCK_NS, 'exec', 'ds/fake-gpu', '-c', 'node-agent', '--']
 PROMETHEUS = f'/api/v1/namespaces/{MOCK_NS}/services/fake-gpu-prometheus:9090/proxy/api/v1/query?query='
 
@@ -289,7 +289,7 @@ def cleanup(k, _):
 
 def main():
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument('--context', default='kind-amd-mock', help='kubectl context (default: %(default)s)')
+    common.add_argument('--context', default='kind-fake-gpu', help='kubectl context (default: %(default)s)')
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True, metavar='DEMO')
 
