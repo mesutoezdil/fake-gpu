@@ -108,7 +108,7 @@ func TestCrashedGPURefusesFaults(t *testing.T) {
 func TestBusyUpdatesAndScales(t *testing.T) {
 	f, _ := mi300x(t)
 	g := must(t)(f.Busy(2, 40, 10))
-	if g.Util != 40 || g.TargetUtil != 40 || g.MemUsedMB != g.MemTotalMB/10 || g.PowerW != g.PowerCapW*40/100 || g.GFXClockMHz != 2100 {
+	if g.Util != 40 || g.TargetUtil != 40 || g.MemUsedMB != g.MemTotalMB/10 || g.PowerW != 183+(750-183)*40/100 || g.GFXClockMHz != 500+1600*40/100 {
 		t.Fatalf("busy: %+v", g)
 	}
 	for _, util := range []int{60, 60, 95, 20, 0} {

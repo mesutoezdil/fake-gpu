@@ -281,11 +281,8 @@ func (f *Fleet) Busy(i, util, mem int) (GPU, error) {
 		g.Util, g.TargetUtil = util, util
 		g.MemUsedMB = g.MemTotalMB * mem / 100
 		g.memoryBase = g.MemUsedMB
-		g.PowerW = g.PowerCapW * util / 100
-		g.GFXClockMHz = 2100
-		if g.GFXMaxMHz > 0 {
-			g.GFXClockMHz = min(g.GFXClockMHz, int(g.GFXMaxMHz))
-		}
+		watts, mhz := f.demand(g)
+		g.PowerW, g.GFXClockMHz = int(watts), int(mhz)
 		return nil
 	})
 }

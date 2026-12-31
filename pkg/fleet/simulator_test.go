@@ -58,6 +58,29 @@ func TestTelemetryFollowsLoad(t *testing.T) {
 	}
 }
 
+func TestTelemetrySpansTheProfileRange(t *testing.T) {
+	c := profiles(t)
+	for _, slug := range c.Slugs {
+		p := c.Profiles[slug]
+		f := New(p, slug)
+		s := seeded(f)
+		must(t)(f.Busy(0, 100, 50))
+		lo, hi, idlest := 1<<30, 0, 1<<30
+		for range 300 {
+			s.Step()
+			busy, _ := f.Get(0)
+			idle, _ := f.Get(1)
+			lo, hi, idlest = min(lo, idle.GFXClockMHz), max(hi, busy.GFXClockMHz), min(idlest, idle.PowerW)
+		}
+		if clocks := p.Card.Clocks; lo < int(clocks.GFXMin) || hi != int(clocks.GFXMax) {
+			t.Errorf("%s: clock runs from %d to %d MHz, want %d to %d", slug, lo, hi, clocks.GFXMin, clocks.GFXMax)
+		}
+		if socket := int(p.Card.Power.Socket); idlest < socket-6 {
+			t.Errorf("%s: idle draw fell to %d W from %d W", slug, idlest, socket)
+		}
+	}
+}
+
 func TestBusyHoldsRequestedLoad(t *testing.T) {
 	f, _ := mi300x(t)
 	s := seeded(f)
