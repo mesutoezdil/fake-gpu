@@ -81,6 +81,19 @@ CHECK='
   ROCR_VISIBLE_DEVICES=3, ./visibility 1
   ROCR_VISIBLE_DEVICES= ./visibility 0
   ROCR_VISIBLE_DEVICES=all ./visibility 0
+  # A pod sees the cards whose render nodes it was given, numbered from 0.
+  mkdir pod pod/dri
+  gcc -O2 -Wall -Wextra -Werror -fPIC -shared -DDRI_DIR="\"pod/dri\"" -o pod/libfakehip.so "$src/pkg/hipshim/fakehip.c" -lpthread
+  export LD_LIBRARY_PATH=pod
+  FAKE_GPU=1 ./visibility 0
+  : > pod/dri/renderD130
+  FAKE_GPU=1 ./visibility 1 65536
+  FAKE_GPU=1 ROCR_VISIBLE_DEVICES=0 ./visibility 1 65536
+  FAKE_GPU=1 ROCR_VISIBLE_DEVICES=2 ./visibility 0
+  : > pod/dri/renderD133
+  FAKE_GPU=1 ./visibility 2
+  ./visibility 8
+  export LD_LIBRARY_PATH=.
   ./busy 196608
   echo "other_vram 157286" >> "$FAKE_GPU_STATE_DIR/smi/gpu0" # in use, but by no HIP client
   ./busy 39322

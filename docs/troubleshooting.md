@@ -90,11 +90,6 @@ The library is in a pod only with [`nri.enabled=true`](guides/hip.md#in-a-pod),
 and only if the pod started after that and has a GPU. Alpine images cannot load
 it.
 
-### HIP usage appears on card 0, not on the allocated card
-
-The library sees every card of the node. Set
-[`ROCR_VISIBLE_DEVICES`](guides/hip.md#in-a-pod).
-
 ### `AMD_VISIBLE_DEVICES` has no effect
 
 That variable belongs to AMD's container runtime, which cannot read the mock

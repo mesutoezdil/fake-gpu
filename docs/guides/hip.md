@@ -57,7 +57,7 @@ spec:
 
 ```text
 $ kubectl logs hip
-devices 8 hipMalloc 0
+devices 1 hipMalloc 0
 $ kubectl -n amd-mock exec ds/fake-gpu -c node-agent -- amd-smi process
 GPU: 0
     PROCESS_INFO:
@@ -69,10 +69,9 @@ GPU: 0
             VRAM_MEM: 32.0 GB
 ```
 
-The library sees all cards of the node, not only the one in the container's
-`/dev/dri`, and starts with card 0. AMD's allocators set no visibility variable,
-so set `ROCR_VISIBLE_DEVICES` in the pod if the usage must land on a certain
-card.
+As with ROCm, the program sees only the cards whose render nodes are in the
+container's `/dev/dri`, numbered from 0. Which card of the node that is shows in
+`amd-smi process` on the agent.
 
 The images must use glibc; Alpine images cannot load the library.
 

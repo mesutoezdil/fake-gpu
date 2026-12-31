@@ -25,6 +25,9 @@
 #include <unistd.h>
 
 #define MAX_GPUS 64
+#ifndef DRI_DIR
+#define DRI_DIR "/dev/dri"
+#endif
 
 typedef struct {
   int card;           // index in the state directory
@@ -339,6 +342,22 @@ static int hip_filter(const gpu_t *all, int *cards, int count) {
   return n;
 }
 
+// reachable drops the cards whose render node the container was not given, as
+// ROCr does with a node it cannot open. FAKE_GPU marks a container the NRI plugin
+// prepared; elsewhere /dev/dri may be missing or belong to real GPUs.
+static int reachable(gpu_t *all, int count) {
+  if (!getenv("FAKE_GPU"))
+    return count;
+  int n = 0;
+  for (int i = 0; i < count; i++) {
+    char path[64];
+    snprintf(path, sizeof(path), DRI_DIR "/renderD%d", all[i].render_minor);
+    if (!access(path, F_OK))
+      all[n++] = all[i];
+  }
+  return n;
+}
+
 // load reads the device list once. Called with the lock held.
 static hipError_t load(void) {
   if (ready)
@@ -362,6 +381,7 @@ static hipError_t load(void) {
     if (all[i].render_minor)
       kfd_node(&all[i]);
   }
+  count = reachable(all, count);
   int cards[MAX_GPUS];
   gpu_count = hip_filter(all, cards, rocr_filter(all, count, cards));
   for (int i = 0; i < gpu_count; i++)
