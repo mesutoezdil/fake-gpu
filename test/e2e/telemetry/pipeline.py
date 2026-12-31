@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'lib'))
 import e2e
 
+k = e2e.Kubectl(namespace='fake-gpu')
 MOCK = os.environ.get('MOCK_URL', 'http://localhost:8080')
 prometheus = e2e.Prometheus(os.environ.get('PROMETHEUS_URL', 'http://localhost:9090'))
 grafana = e2e.Grafana(os.environ.get('GRAFANA_URL', 'http://localhost:3000'),
@@ -30,16 +31,20 @@ def by_gpu(query):
     return found
 
 
-def scraped():
-    """The operator found the exporter by its ServiceMonitor, and it answers."""
+def settled(count):
+    """Prometheus scrapes the exporter pod that runs now, and has count GPUs
+    from it. For a while after a restart it also has those of the old pod."""
+    running = {p['metadata']['name'] for p in k.items('pods', selector='app.kubernetes.io/name=fake-gpu-metrics-exporter')}
     state = e2e.http_json(prometheus.base + '/api/v1/targets')['data']['activeTargets']
-    health = [t['health'] for t in state if 'metrics-exporter' in t['labels'].get('service', '')]
-    return health and set(health) == {'up'}
+    targets = [t for t in state if 'metrics-exporter' in t['labels'].get('service', '')]
+    if {t['labels']['pod'] for t in targets} != running or any(t['health'] != 'up' for t in targets):
+        return False
+    series = [s['metric']['instance'] for s in prometheus.query('amd_gpu_health')]
+    return len(series) == count and set(series) == {t['labels']['instance'] for t in targets}
 
 
 def idle(gpus):
-    e2e.wait_for(lambda: len(by_gpu('amd_gpu_health')) == len(gpus), 'the exporter reports every GPU', timeout=120, interval=2)
-    e2e.wait_for(scraped, 'Prometheus scrapes the exporter', timeout=120, interval=2)
+    e2e.wait_for(lambda: settled(len(gpus)), 'Prometheus has every GPU from the running exporter', timeout=180, interval=2)
     same = {'amd_gpu_total_vram': 'memory_total_mb', 'amd_gpu_ecc_uncorrect_total': 'ecc_errors'}
     for metric, field in same.items():
         assert by_gpu(metric) == {g['index']: g[field] for g in gpus}, (metric, by_gpu(metric))
