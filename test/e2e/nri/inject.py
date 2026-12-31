@@ -15,6 +15,7 @@ import e2e
 
 NS = 'amd-nri-test'
 OVERLAY = '/opt/fake-gpu'
+PYTHON = 'public.ecr.aws/docker/library/python:3.13-slim'  # glibc, which libfakehip needs
 k = e2e.Kubectl(namespace=NS)
 
 
@@ -31,6 +32,12 @@ def start(name, **options):
 def amd_smi(name):
     """PCI addresses amd-smi lists inside a pod."""
     return [gpu['bdf'] for gpu in json.loads(k.exec(name, 'amd-smi', 'list', '--json').stdout)]
+
+
+def hip_devices(name):
+    """How many GPUs a HIP program finds inside a pod with Python."""
+    count = "import ctypes; n = ctypes.c_int(); ctypes.CDLL('libfakehip.so').hipGetDeviceCount(ctypes.byref(n)); print(n.value)"
+    return int(k.exec(name, 'python3', '-c', count).stdout)
 
 
 def main():
@@ -51,6 +58,14 @@ def main():
         assert nodes == gpupod.nodes_of(gpupod.held(k, 'one')) and len(nodes) == 3 and overlay, (nodes, overlay)
         assert amd_smi('allocated') == addresses, amd_smi('allocated')
         e2e.ok('a pod with an allocated GPU keeps to that one, and amd-smi works there too')
+
+        k.delete('pod', 'allocated')
+        for name, options, want in (('hip-one', {'claim': 'one'}, 1),
+                                    ('hip-all', {'annotations': {'fake-gpu.amd.com/devices': 'true'}}, len(fleet))):
+            k.apply(gpupod.pod(name, image=PYTHON, **options))
+            k.ready(name)
+            assert hip_devices(name) == want, (name, hip_devices(name))
+        e2e.ok('a HIP program finds the GPUs its pod was given, one or all')
 
         nodes, overlay = start('refusing', annotations={'fake-gpu.amd.com/devices': 'true', 'fake-gpu.amd.com/inject': 'false'})
         assert (nodes, overlay) == (set(), False), (nodes, overlay)
