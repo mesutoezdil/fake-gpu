@@ -71,7 +71,10 @@ func runExec(client *http.Client, api string, index int, opts, command []string,
 		for {
 			select {
 			case s := <-signals:
-				cmd.Process.Signal(s)
+				// A terminal sends Ctrl-C and Ctrl-\ to the command itself.
+				if s != syscall.SIGINT && s != syscall.SIGQUIT || !onTerminal() {
+					cmd.Process.Signal(s)
+				}
 			case <-done:
 				return
 			}
@@ -91,4 +94,14 @@ func runExec(client *http.Client, api string, index int, opts, command []string,
 		return 1
 	}
 	return 0
+}
+
+// onTerminal reports whether this process has a controlling terminal.
+func onTerminal() bool {
+	tty, err := os.Open("/dev/tty")
+	if err != nil {
+		return false
+	}
+	tty.Close()
+	return true
 }

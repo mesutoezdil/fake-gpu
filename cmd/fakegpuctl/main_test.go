@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -37,12 +39,23 @@ func TestExecReportsIdleFailure(t *testing.T) {
 	}
 }
 
-// TestMain lets a test run this binary as fakegpuctl.
+// TestMain lets a test run this binary as fakegpuctl, or as a command that
+// counts the interrupts it gets.
 func TestMain(m *testing.M) {
-	if os.Getenv("RUN_FAKEGPUCTL") != "" {
+	switch out := os.Getenv("COUNT_INTERRUPTS"); {
+	case os.Getenv("RUN_FAKEGPUCTL") != "":
+		os.Unsetenv("RUN_FAKEGPUCTL")
 		main()
+	case out != "":
+		interrupts := make(chan os.Signal, 8)
+		signal.Notify(interrupts, os.Interrupt)
+		os.WriteFile(out, []byte("ready"), 0o644)
+		<-interrupts
+		time.Sleep(500 * time.Millisecond)
+		os.WriteFile(out, []byte(strconv.Itoa(1+len(interrupts))), 0o644)
+	default:
+		os.Exit(m.Run())
 	}
-	os.Exit(m.Run())
 }
 
 // leases serves the workload API and reports each released lease.
@@ -91,6 +104,38 @@ func TestExecReleasesTheCardWhenKilled(t *testing.T) {
 			t.Errorf("%v left the card busy", sig)
 		}
 	}
+}
+
+func TestExecDeliversCtrlCOnce(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 provides the terminal")
+	}
+	url, _ := leases(t)
+	count := filepath.Join(t.TempDir(), "count")
+	const terminal = `
+import os, pty, sys, time
+count = sys.argv[1]
+pid, tty = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[2], sys.argv[2:])
+while not os.path.exists(count):
+    time.sleep(0.01)
+time.sleep(0.2)
+os.write(tty, b"\x03")
+try:
+    while os.read(tty, 1024):
+        pass
+except OSError:
+    pass  # the last user of the terminal is gone
+os.waitpid(pid, 0)
+`
+	cmd := exec.Command(python, "-c", terminal, count, os.Args[0], "-api", url, "exec", "-gpu", "0", "--", os.Args[0])
+	cmd.Env = append(os.Environ(), "RUN_FAKEGPUCTL=1", "COUNT_INTERRUPTS="+count)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	waitFor(t, count, "1")
 }
 
 func TestExecRejectsGPUOverride(t *testing.T) {
