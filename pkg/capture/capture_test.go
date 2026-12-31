@@ -31,7 +31,7 @@ func TestCaptureRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(notes) != 0 {
+			if len(notes) != 1 || !strings.Contains(notes[0], "VRAM type") {
 				t.Fatalf("a rendered tree left values unreadable: %v", notes)
 			}
 			w, g := want.Card, got.Card
@@ -162,7 +162,7 @@ func TestCaptureDesktop(t *testing.T) {
 	if strings.Contains(p.Devices[0].UniqueID, "f03cdc17723f279a") {
 		t.Fatal("the real unique ID leaked without --keep-ids")
 	}
-	if d.Name != "Radeon RX 9070 XT" || d.Device != 0x7550 || d.SubsystemVendor != 0x1849 || d.Compute.CUs != 64 || d.Compute.StreamProcessors != 4096 || d.Memory.VRAM != 17095983104 || d.Memory.Type != "samsung" {
+	if d.Name != "Radeon RX 9070 XT" || d.Device != 0x7550 || d.SubsystemVendor != 0x1849 || d.Compute.CUs != 64 || d.Compute.StreamProcessors != 4096 || d.Memory.VRAM != 17095983104 || d.Memory.Type != "" {
 		t.Fatalf("card %+v", d)
 	}
 	if d.PCIe.Gen != 5 || d.PCIe.Width != 16 || d.Thermal.Slowdown != 110 || d.Thermal.Shutdown != 115 || p.Software.Driver != "7.0.0-43-generic" {

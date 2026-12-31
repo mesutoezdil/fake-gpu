@@ -1,5 +1,6 @@
 # Captured from 1 x AMD Radeon RX 9070 XT
 # NOTE: left out 0000:0f:00.0 (device 0x13c0): another model, capture it with --gpu 0000:0f:00.0
+# NOTE: VRAM type unknown: sysfs has only its vendor, set vram_type by hand
 version: "1.0"
 system:
     amdgpu_version: 7.0.0-43-generic
@@ -30,7 +31,7 @@ device_defaults:
         num_sdma_xgmi_engines: 0
         num_cp_queues: 4
     memory:
-        vram_type: samsung
+        vram_type: ""
         vram_size_bytes: 17095983104
         vram_used_bytes: 59912192
         vram_bus_width: 256

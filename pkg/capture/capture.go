@@ -265,7 +265,7 @@ func (c *capturer) card(d *profile.Card, o Options) {
 	}
 
 	m := &d.Memory
-	m.Type, _ = g.attr("mem_info_vram_vendor")
+	c.notef("VRAM type unknown: sysfs has only its vendor, set vram_type by hand")
 	m.VRAM, m.BusWidth, m.MaxClockMHz = g.bank["size_in_bytes"], uint32(g.bank["width"]), uint32(g.bank["mem_clk_max"])
 	if v, ok := g.num("mem_info_vram_total"); ok {
 		m.VRAM = v
