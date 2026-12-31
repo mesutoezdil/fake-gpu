@@ -84,10 +84,6 @@ func build(p *profile.Profile) (*layout, error) {
 
 // kfd writes the topology KFD exposes: node 0 is the CPU, GPU nodes follow.
 func kfd(l *layout, p *profile.Profile) error {
-	hive, err := profile.ParseID(p.XGMI.Hive)
-	if err != nil {
-		return fmt.Errorf("invalid xgmi.hive_id: %w", err)
-	}
 	l.line(topology+"/generation_id", "1")
 	l.lines(topology+"/system_properties", "platform_oem 0", "platform_id 0", "platform_rev 0")
 	l.line(node(0)+"/gpu_id", "0")
@@ -103,7 +99,7 @@ func kfd(l *layout, p *profile.Profile) error {
 		}
 	}
 	for pos, d := range p.Devices {
-		if err := gpuNode(l, p, pos+1, d, hive); err != nil {
+		if err := gpuNode(l, p, pos+1, d); err != nil {
 			return fmt.Errorf("gpu node %d: %w", pos, err)
 		}
 	}
@@ -128,7 +124,7 @@ var cpuProperties = func() []string {
 	return props
 }()
 
-func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device, hive uint64) error {
+func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device) error {
 	// KFD prints unique_id and hive_id in decimal, even where a profile
 	// holds hex; a decimal-only reader would take 0x... for zero.
 	unique, err := profile.ParseID(d.UniqueID)
@@ -139,6 +135,10 @@ func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device, hive uint
 	bdf := profile.ParseBDF(d.BDF)
 	dir := node(pos)
 	links := peers(p, d)
+	hive, err := hiveOf(p, d)
+	if err != nil {
+		return err
+	}
 	l.line(dir+"/gpu_id", fmt.Sprint(d.Index+1))
 	l.line(dir+"/name", c.Name)
 	l.lines(dir+"/properties",
@@ -193,6 +193,15 @@ func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device, hive uint
 		l.file(fmt.Sprintf("%s/io_links/%d/properties", dir, i+1), xgmiLink(p, d, peer, true))
 	}
 	return nil
+}
+
+// hiveOf is the xGMI hive d belongs to, 0 for none.
+func hiveOf(p *profile.Profile, _ profile.Device) (uint64, error) {
+	id, err := profile.ParseID(p.XGMI.Hive)
+	if err != nil {
+		return 0, fmt.Errorf("invalid xgmi.hive_id: %w", err)
+	}
+	return id, nil
 }
 
 // peers are the devices d has an xGMI link to: every other one of the hive,
@@ -250,6 +259,10 @@ func drm(l *layout, p *profile.Profile, d profile.Device) error {
 	if err != nil {
 		return fmt.Errorf("invalid unique_id for GPU %d: %w", d.Index, err)
 	}
+	hive, err := hiveOf(p, d)
+	if err != nil {
+		return err
+	}
 	dir := home(p, d)
 	if d.Slice == 0 {
 		l.link("sys/bus/pci/devices/"+d.BDF, dir)
@@ -260,7 +273,7 @@ func drm(l *layout, p *profile.Profile, d profile.Device) error {
 	l.line(dir+"/numa_node", fmt.Sprint(p.NUMA(d.BDF)))
 	// AMD's DRA driver (productName) and node labeller (product-name) read it.
 	l.line(dir+"/product_name", c.ProductName())
-	l.file(dir+"/uevent", uevent(c, d.BDF, "38000"))
+	l.file(dir+"/uevent", uevent(c, d.BDF))
 	const uW, mC, Hz = 1_000_000, 1000, 1_000_000
 	for name, v := range map[string]string{
 		"subsystem_vendor":                  hex4(c.SubsystemVendor),
@@ -308,8 +321,8 @@ func drm(l *layout, p *profile.Profile, d profile.Device) error {
 	} {
 		l.line(dir+"/"+name, v)
 	}
-	if p.XGMI.Hive != "" {
-		l.line(dir+"/xgmi_hive_info/xgmi_hive_id", p.XGMI.Hive)
+	if hive != 0 {
+		l.line(dir+"/xgmi_hive_info/xgmi_hive_id", fmt.Sprint(hive))
 		l.line(dir+"/xgmi_device_id", d.XGMIID)
 		l.line(dir+"/xgmi_error", "0")
 	}
@@ -352,9 +365,9 @@ func partitions(l *layout, dir string, c profile.Card) {
 // deferred errors.
 func errCount(ue, ce uint64) string { return fmt.Sprintf("ue: %d\nce: %d\nde: 0\n", ue, ce) }
 
-func uevent(c profile.Card, bdf, class string) string {
-	return fmt.Sprintf("DRIVER=amdgpu\nPCI_CLASS=%s\nPCI_ID=1002:%04X\nPCI_SUBSYS_ID=1002:%04X\nPCI_SLOT_NAME=%s\n",
-		class, c.Device, c.SubsystemDevice, bdf)
+func uevent(c profile.Card, bdf string) string {
+	return fmt.Sprintf("DRIVER=amdgpu\nPCI_CLASS=38000\nPCI_ID=1002:%04X\nPCI_SUBSYS_ID=%04X:%04X\nPCI_SLOT_NAME=%s\n",
+		c.Device, c.SubsystemVendor, c.SubsystemDevice, bdf)
 }
 
 // driver writes the amdgpu module. amd-smi needs initstate "live", and AMD's
@@ -396,7 +409,7 @@ func bind(l *layout, p *profile.Profile, d profile.Device) {
 	}
 	l.line(dir+"/vendor", hex4(c.Vendor))
 	l.line(dir+"/device", hex4(c.Device))
-	l.file(dir+"/uevent", uevent(c, d.BDF, "038000"))
+	l.file(dir+"/uevent", uevent(c, d.BDF))
 	for _, name := range drmNames(d) {
 		l.line(dir+"/drm/"+name+"/device/vendor", hex4(c.Vendor))
 	}

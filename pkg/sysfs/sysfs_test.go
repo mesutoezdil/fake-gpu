@@ -740,6 +740,22 @@ func TestTelemetry(t *testing.T) {
 	}
 }
 
+func TestKernelFormats(t *testing.T) {
+	p := *catalog(t).Profiles["mi300x"]
+	p.Card.SubsystemVendor = 0x1028
+	_, read := rendered(t, &p)
+	const event = "DRIVER=amdgpu\nPCI_CLASS=38000\nPCI_ID=1002:74A1\nPCI_SUBSYS_ID=1028:74A1\nPCI_SLOT_NAME=0000:05:00.0\n"
+	for rel, want := range map[string]string{
+		card(0) + "/uevent":                      event,
+		bound + "/0000:05:00.0/uevent":           event,
+		card(0) + "/xgmi_hive_info/xgmi_hive_id": "1311768467294899695\n", // 0x1234567890abcdef
+	} {
+		if got := read(rel); got != want {
+			t.Errorf("%s = %q, want %q", rel, got, want)
+		}
+	}
+}
+
 func TestFormatting(t *testing.T) {
 	for gen, want := range map[uint32]string{0: "Unknown", 1: "2.5 GT/s PCIe", 5: "32.0 GT/s PCIe", 6: "64.0 GT/s PCIe", 7: "Unknown"} {
 		if linkSpeed(gen) != want {
