@@ -1,47 +1,20 @@
 #!/bin/sh
-# Point the /sys hostPath of AMD's DRA kubelet plugin at the mock sysfs tree.
+# Point the "sys" volume of a rendered manifest at the mock sysfs.
 #
-# Reads rendered manifests of AMD's k8s-gpu-dra-driver chart on stdin and
-# writes them to stdout, changing only the "sys" volume:
+#   helm template ... | deploy/dra/sys-remap.sh | kubectl apply -f -
 #
-#   - name: sys              - name: sys
-#     hostPath:        ->      hostPath:
-#       path: /sys               path: /var/lib/fake-gpu/sys
-#
-# Everything else in AMD's chart is left alone, so AMD's driver runs
-# unmodified. Exits non-zero if no such volume is found (the chart changed).
-#
-#   helm template amd-dra <chart> --kube-version 1.34.0 \
-#       --api-versions resource.k8s.io/v1 \
-#       -f deploy/dra/values-mock.yaml \
-#     | deploy/dra/sys-remap.sh | kubectl apply -f -
-#
-# Works as a Helm 3 --post-renderer too. Set MOCK_SYS if the mock chart's
-# mockRootDir is not /var/lib/fake-gpu.
-#
-# This is a stop-gap until AMD's chart makes the path configurable.
-set -eu
-MOCK_SYS="${MOCK_SYS:-/var/lib/fake-gpu/sys}"
-
-exec awk -v mock_sys="$MOCK_SYS" '
-    state == 2 {
-        state = 0
-        if ($0 ~ /^[[:space:]]*path:[[:space:]]*"?\/sys"?[[:space:]]*$/) {
-            sub(/path:.*/, "path: " mock_sys)
-            replaced++
-            print
-            next
-        }
+# MOCK_SYS is the mock's sysfs on the node. Fails if there is no such volume,
+# because the driver would then read the node's real /sys.
+exec awk -v mock="${MOCK_SYS:-/var/lib/fake-gpu/sys}" '
+    # Lines expected in order: the volume name, "hostPath:", "path: /sys".
+    { text = $0; gsub(/["\047]/, "", text); gsub(/^ +| +$/, "", text) }
+    text == "- name: sys"                  { next_is = "hostPath:"; print; next }
+    next_is != "" && text == next_is {
+        if (text == "hostPath:") { next_is = "path: /sys"; print; next }
+        $0 = substr($0, 1, index($0, "path:") - 1) "path: " mock
+        found = 1
     }
-    state == 1 {
-        state = ($0 ~ /^[[:space:]]*hostPath:[[:space:]]*$/) ? 2 : 0
-    }
-    /^[[:space:]]*-[[:space:]]+name:[[:space:]]*"?sys"?[[:space:]]*$/ { state = 1 }
-    { print }
+    { next_is = ""; print }
     END {
-        if (!replaced) {
-            print "sys-remap: no \"sys\" hostPath volume found; did AMD change the chart?" > "/dev/stderr"
-            exit 1
-        }
-    }
-'
+        if (!found) { print "sys-remap: no \"sys\" hostPath volume found" > "/dev/stderr"; exit 1 }
+    }'

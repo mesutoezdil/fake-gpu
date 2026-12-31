@@ -1,0 +1,61 @@
+{{- if .Values.devicePlugin.enabled }}
+{{- $root := .Values.mockRootDir }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "fake-gpu.fullname" . }}-device-plugin
+  namespace: kube-system
+  labels:
+    {{- include "fake-gpu.labels" . | nindent 4 }}
+    app.kubernetes.io/component: device-plugin
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: amd-gpu-device-plugin
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: amd-gpu-device-plugin
+    spec:
+      priorityClassName: system-node-critical
+      {{- include "fake-gpu.placement" . | nindent 6 }}
+      initContainers:
+        {{- include "fake-gpu.waitForAgent" . | nindent 8 }}
+      containers:
+        - name: device-plugin
+          image: {{ .Values.devicePlugin.image }}
+          imagePullPolicy: {{ .Values.devicePlugin.imagePullPolicy }}
+          command: [./k8s-device-plugin]
+          args:
+            - -logtostderr=true
+            - -stderrthreshold=INFO
+            # Seconds between health updates to kubelet.
+            - -pulse=10
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - name: kubelet
+              mountPath: /var/lib/kubelet/device-plugins
+            - name: sys
+              mountPath: /sys
+              readOnly: true
+            - name: dev
+              mountPath: /dev
+            {{- if .Values.metricsExporter.enabled }}
+            - name: health
+              mountPath: /var/lib/amd-metrics-exporter
+            {{- end }}
+      volumes:
+        - name: kubelet
+          hostPath: {path: /var/lib/kubelet/device-plugins}
+        - name: sys
+          hostPath: {path: {{ $root }}/sys}
+        - name: dev
+          hostPath: {path: {{ $root }}/dev}
+        {{- if .Values.metricsExporter.enabled }}
+        # The exporter's health socket. Without it the plugin falls back to
+        # "some GPU is in the topology" for all of them.
+        - name: health
+          hostPath: {path: {{ $root }}/health, type: DirectoryOrCreate}
+        {{- end }}
+{{- end }}

@@ -1,11 +1,13 @@
 apiVersion: v2
 name: fake-gpu
-description: Mock AMD GPU infrastructure for Kubernetes testing
-type: application
 version: 0.1.0
-appVersion: "v0.1.0"
+appVersion: v0.1.0
+type: application
+description: AMD Instinct GPUs on nodes that have none, for AMD's own Kubernetes components
+home: https://github.com/mesutoezdil/fake-gpu
+kubeVersion: ">=1.32.0-0"
 dependencies:
   - name: k8s-gpu-dra-driver
-    alias: dra
     version: 0.2.0
+    alias: dra
     condition: dra.enabled

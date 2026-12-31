@@ -1,0 +1,27 @@
+{{- $svc := printf "%s.svc.cluster.local" .Release.Namespace -}}
+{{- $name := include "fake-gpu.fullname" . -}}
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: {{ $name }}-metrics-exporter
+    # The exporter's pod and namespace labels name the GPU's consumer.
+    honor_labels: true
+    dns_sd_configs:
+      - names: [{{ $name }}-metrics-exporter-headless.{{ $svc }}]
+        type: A
+        port: 5000
+        refresh_interval: 15s
+    relabel_configs:
+      - target_label: service
+        replacement: {{ $name }}-metrics-exporter
+  - job_name: {{ $name }}-agent
+    dns_sd_configs:
+      - names: [{{ $name }}-agent-headless.{{ $svc }}]
+        type: A
+        port: {{ .Values.api.port }}
+        refresh_interval: 15s
+    # Only what AMD's exporter has no metric for.
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: gpu_(retired_pages|xgmi_link_up|throttled)
+        action: keep

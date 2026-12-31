@@ -1,59 +1,53 @@
-{{/*
-Names. Every object is named from fake-gpu.fullname, so a release called
-fake-gpu yields fake-gpu, fake-gpu-metrics, fake-gpu-metrics-exporter and so on.
-*/}}
-{{- define "fake-gpu.name" -}}
-{{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
-{{- end }}
-
 {{- define "fake-gpu.fullname" -}}
-{{- if .Values.fullnameOverride }}
-{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" }}
-{{- else }}
-{{- $name := default .Chart.Name .Values.nameOverride }}
-{{- if contains $name .Release.Name }}
-{{- .Release.Name | trunc 63 | trimSuffix "-" }}
-{{- else }}
-{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" }}
-{{- end }}
-{{- end }}
+{{- $name := .Values.nameOverride | default .Chart.Name -}}
+{{- $full := ternary .Release.Name (printf "%s-%s" .Release.Name $name) (contains $name .Release.Name) -}}
+{{- .Values.fullnameOverride | default $full | trunc 37 | trimSuffix "-" -}}
 {{- end }}
 
-{{- define "fake-gpu.exporterName" -}}
-{{- include "fake-gpu.fullname" . }}-metrics-exporter
-{{- end }}
-
-{{/* Labels. */}}
-{{- define "fake-gpu.labels" -}}
-app.kubernetes.io/name: {{ include "fake-gpu.name" . }}
+{{- define "fake-gpu.selector" -}}
+app.kubernetes.io/name: {{ .Values.nameOverride | default .Chart.Name }}
 app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+{{- end }}
+
+{{- define "fake-gpu.labels" -}}
+{{ include "fake-gpu.selector" . }}
+app.kubernetes.io/version: {{ .Chart.AppVersion }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
-{{- define "fake-gpu.selectorLabels" -}}
-app.kubernetes.io/name: {{ include "fake-gpu.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
-{{- end }}
-
-{{- define "fake-gpu.exporterSelectorLabels" -}}
-app.kubernetes.io/name: {{ include "fake-gpu.exporterName" . }}
-{{- end }}
-
-{{/* The agent image; the NRI plugin ships in the same image. */}}
-{{- define "fake-gpu.image" -}}
-"{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
-{{- end }}
-
-{{/* Pod nodeSelector block, indented for a pod spec; empty when unset. */}}
-{{- define "fake-gpu.nodeSelector" -}}
-{{- with .Values.nodeSelector }}
-nodeSelector:
-  {{- toYaml . | nindent 2 }}
-{{- end }}
-{{- end }}
-
-{{/* Fixed startup partition mode; older releases may carry an empty value. */}}
 {{- define "fake-gpu.partition" -}}
-{{- .Values.gpu.partition | default "SPX" }}
+{{ .Values.gpu.partition | default "SPX" }}
+{{- end }}
+
+{{/* Changes exactly when the GPUs on the node do. */}}
+{{- define "fake-gpu.configHash" -}}
+{{- $profile := .Files.Get (printf "profiles/%s.yaml" .Values.gpu.profile) -}}
+{{- list $profile (include "fake-gpu.partition" .) .Values.mockRootDir | join "\n" | sha256sum | trunc 10 -}}
+{{- end }}
+
+{{/*
+AMD's device plugin and GPU Agent look for GPUs once, at startup. Hold them
+back until this node's agent has rendered the current configuration. The
+Service name carries the configuration hash, so an agent that still serves the
+previous profile does not count, and a new profile restarts the pod.
+*/}}
+{{- define "fake-gpu.waitForAgent" -}}
+- name: wait-for-agent
+  image: docker.io/busybox:1.36
+  command:
+    - sh
+    - -c
+    - until wget -qO /dev/null -T 2 "$AGENT"; do sleep 1; done
+  env:
+    - name: AGENT
+      value: http://{{ include "fake-gpu.fullname" . }}-agent-{{ include "fake-gpu.configHash" . }}.{{ .Release.Namespace }}.svc:{{ .Values.api.port }}/healthz
+{{- end }}
+
+{{- define "fake-gpu.placement" -}}
+{{- with .Values.nodeSelector }}
+nodeSelector: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.tolerations }}
+tolerations: {{- toYaml . | nindent 2 }}
+{{- end }}
 {{- end }}
