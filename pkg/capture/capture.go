@@ -32,7 +32,8 @@ const (
 type gpu struct {
 	props, bank map[string]uint64
 	bdf         string
-	xgmi        uint32
+	xgmi        uint32   // links to other cards
+	linkMBps    uint64   // bandwidth of the first of them
 	dirs        []string // PCI device, DRM cards, their hwmon devices
 }
 
@@ -91,7 +92,10 @@ func scan(sys string) []*gpu {
 		}
 		links, _ := filepath.Glob(filepath.Join(dir, "io_links/*/properties"))
 		for _, link := range links {
-			if readProps(link)["type"] == xgmiType {
+			if l := readProps(link); l["type"] == xgmiType {
+				if g.xgmi == 0 {
+					g.linkMBps = l["max_bandwidth"]
+				}
 				g.xgmi++
 			}
 		}
@@ -157,7 +161,7 @@ func Capture(root string, o Options) (*profile.Profile, []string, error) {
 	}
 	c.card(&p.Card, o)
 	if hive := ref.props["hive_id"]; hive != 0 || ref.xgmi > 0 {
-		p.XGMI = profile.XGMI{LinksPerGPU: ref.xgmi, LinkType: xgmiType}
+		p.XGMI = profile.XGMI{LinksPerGPU: ref.xgmi, LinkType: xgmiType, LinkGBps: uint32(ref.linkMBps / 1000)}
 		switch {
 		case hive != 0 && o.KeepIDs:
 			p.XGMI.Hive = fmt.Sprintf("0x%016x", hive)

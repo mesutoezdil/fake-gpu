@@ -51,6 +51,7 @@ func TestCaptureRoundTrip(t *testing.T) {
 				"mem clock":  {w.Clocks.MemMax, g.Clocks.MemMax},
 				"driver":     {want.Software.Driver, got.Software.Driver},
 				"topology":   {want.Topology, got.Topology},
+				"xgmi speed": {want.XGMI.LinkGBps, got.XGMI.LinkGBps},
 			} {
 				if !reflect.DeepEqual(pair[0], pair[1]) {
 					t.Errorf("%s: got %+v, want %+v", name, pair[1], pair[0])
