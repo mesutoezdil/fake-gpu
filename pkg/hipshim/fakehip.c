@@ -339,6 +339,8 @@ static hipError_t load(void) {
   return hipSuccess;
 }
 
+// ENTER comes before any argument check: without a device HIP answers every call
+// with hipErrorNoDevice.
 #define ENTER()                                                                                              \
   pthread_mutex_lock(&lock);                                                                                 \
   hipError_t init_status = load();                                                                           \
@@ -353,19 +355,17 @@ static hipError_t load(void) {
   } while (0)
 
 hipError_t hipInit(unsigned int flags) {
-  (void)flags;
   ENTER();
-  LEAVE(hipSuccess);
+  LEAVE(flags ? hipErrorInvalidValue : hipSuccess);
 }
 
 hipError_t hipGetDeviceCount(int *count) {
   if (!count)
     return fail(hipErrorInvalidValue);
   pthread_mutex_lock(&lock);
-  load();
-  *count = gpu_count; // zero devices is an answer, not an error
-  pthread_mutex_unlock(&lock);
-  return hipSuccess;
+  hipError_t status = load();
+  *count = gpu_count;
+  LEAVE(status);
 }
 
 hipError_t hipSetDevice(int id) {
@@ -377,17 +377,17 @@ hipError_t hipSetDevice(int id) {
 }
 
 hipError_t hipGetDevice(int *id) {
-  if (!id)
-    return fail(hipErrorInvalidValue);
   ENTER();
+  if (!id)
+    LEAVE(hipErrorInvalidValue);
   *id = current;
   LEAVE(hipSuccess);
 }
 
 hipError_t hipDeviceGet(hipDevice_t *device, int ordinal) {
-  if (!device)
-    return fail(hipErrorInvalidValue);
   ENTER();
+  if (!device)
+    LEAVE(hipErrorInvalidValue);
   if (ordinal < 0 || ordinal >= gpu_count)
     LEAVE(hipErrorInvalidDevice);
   *device = ordinal;
@@ -395,21 +395,21 @@ hipError_t hipDeviceGet(hipDevice_t *device, int ordinal) {
 }
 
 hipError_t hipDeviceGetName(char *name, int len, hipDevice_t device) {
-  if (!name || len <= 0)
-    return fail(hipErrorInvalidValue);
   ENTER();
   if (device < 0 || device >= gpu_count)
     LEAVE(hipErrorInvalidDevice);
+  if (!name || len <= 0)
+    LEAVE(hipErrorInvalidValue);
   snprintf(name, (size_t)len, "%s", gpus[device].name);
   LEAVE(hipSuccess);
 }
 
 hipError_t hipDeviceTotalMem(size_t *bytes, hipDevice_t device) {
-  if (!bytes)
-    return fail(hipErrorInvalidValue);
   ENTER();
   if (device < 0 || device >= gpu_count)
     LEAVE(hipErrorInvalidDevice);
+  if (!bytes)
+    LEAVE(hipErrorInvalidValue);
   *bytes = gpus[device].total;
   LEAVE(hipSuccess);
 }
@@ -431,10 +431,10 @@ hipError_t hipMemGetInfo(size_t *free_bytes, size_t *total) {
 }
 
 hipError_t hipMalloc(void **ptr, size_t size) {
-  if (!ptr)
-    return fail(hipErrorInvalidValue);
-  *ptr = NULL;
   ENTER();
+  if (!ptr)
+    LEAVE(hipErrorInvalidValue);
+  *ptr = NULL;
   if (size == 0)
     LEAVE(hipSuccess); // HIP hands back a null pointer for an empty request
   shared_lock(LOCK_EX);
@@ -462,9 +462,9 @@ hipError_t hipMalloc(void **ptr, size_t size) {
 
 // Both frees take either kind of memory, as in HIP.
 hipError_t hipFree(void *ptr) {
-  if (!ptr)
-    return hipSuccess;
   ENTER();
+  if (!ptr)
+    LEAVE(hipSuccess);
   for (block_t **at = &blocks; *at; at = &(*at)->next) {
     block_t *b = *at;
     if (b->ptr != ptr)
@@ -488,10 +488,10 @@ hipError_t hipFree(void *ptr) {
 hipError_t hipHostFree(void *ptr) { return hipFree(ptr); }
 
 hipError_t hipHostMalloc(void **ptr, size_t size, unsigned int flags) {
-  if (!ptr)
-    return fail(hipErrorInvalidValue);
-  *ptr = NULL;
   ENTER();
+  if (!ptr)
+    LEAVE(hipErrorInvalidValue);
+  *ptr = NULL;
   if (size == 0)
     LEAVE(hipSuccess);
   if ((flags & hipHostMallocCoherent) && (flags & hipHostMallocNonCoherent))
@@ -521,11 +521,13 @@ static size_t room(const void *ptr) {
 }
 
 hipError_t hipMemcpy(void *dst, const void *src, size_t n, hipMemcpyKind kind) {
-  if (n && (!dst || !src))
-    return fail(hipErrorInvalidValue);
-  if (kind < hipMemcpyHostToHost || kind > hipMemcpyDefault)
-    return fail(hipErrorInvalidValue);
   ENTER();
+  if (n == 0)
+    LEAVE(hipSuccess);
+  if (!dst || !src)
+    LEAVE(hipErrorInvalidValue);
+  if ((unsigned)kind > hipMemcpyDefault && kind != hipMemcpyDeviceToDeviceNoCU)
+    LEAVE(hipErrorInvalidMemcpyDirection);
   size_t to = room(dst), from = room(src);
   if ((to && n > to) || (from && n > from))
     LEAVE(hipErrorInvalidValue);
@@ -539,8 +541,6 @@ hipError_t hipMemcpy(void *dst, const void *src, size_t n, hipMemcpyKind kind) {
 }
 
 hipError_t hipMemset(void *dst, int value, size_t n) {
-  if (n == 0)
-    return hipSuccess;
   ENTER();
   if (n > room(dst)) // plain host memory has no room either
     LEAVE(hipErrorInvalidValue);
@@ -557,17 +557,30 @@ hipError_t hipGetLastError(void) {
 
 hipError_t hipPeekAtLastError(void) { return last; }
 
+static const struct {
+  hipError_t code;
+  const char *name, *text;
+} errors[] = {
+    {hipSuccess, "hipSuccess", "no error"},
+    {hipErrorInvalidValue, "hipErrorInvalidValue", "invalid argument"},
+    {hipErrorOutOfMemory, "hipErrorOutOfMemory", "out of memory"},
+    {hipErrorNotInitialized, "hipErrorNotInitialized", "initialization error"},
+    {hipErrorInvalidMemcpyDirection, "hipErrorInvalidMemcpyDirection", "invalid copy direction for memcpy"},
+    {hipErrorNoDevice, "hipErrorNoDevice", "no ROCm-capable device is detected"},
+    {hipErrorInvalidDevice, "hipErrorInvalidDevice", "invalid device ordinal"},
+    {hipErrorNotSupported, "hipErrorNotSupported", "operation not supported"},
+};
+
 const char *hipGetErrorName(hipError_t e) {
-  switch (e) {
-  case hipSuccess: return "hipSuccess";
-  case hipErrorInvalidValue: return "hipErrorInvalidValue";
-  case hipErrorOutOfMemory: return "hipErrorOutOfMemory";
-  case hipErrorNotInitialized: return "hipErrorNotInitialized";
-  case hipErrorNoDevice: return "hipErrorNoDevice";
-  case hipErrorInvalidDevice: return "hipErrorInvalidDevice";
-  case hipErrorNotSupported: return "hipErrorNotSupported";
-  default: return "hipErrorUnknown";
-  }
+  for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); i++)
+    if (errors[i].code == e)
+      return errors[i].name;
+  return "hipErrorUnknown";
 }
 
-const char *hipGetErrorString(hipError_t e) { return hipGetErrorName(e); }
+const char *hipGetErrorString(hipError_t e) {
+  for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); i++)
+    if (errors[i].code == e)
+      return errors[i].text;
+  return "unknown error";
+}

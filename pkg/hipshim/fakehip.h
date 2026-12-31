@@ -18,6 +18,7 @@ typedef enum hipError_t {
   hipErrorInvalidValue = 1,
   hipErrorOutOfMemory = 2,
   hipErrorNotInitialized = 3,
+  hipErrorInvalidMemcpyDirection = 21,
   hipErrorNoDevice = 100,
   hipErrorInvalidDevice = 101,
   hipErrorNotSupported = 801,
@@ -29,7 +30,8 @@ typedef enum hipMemcpyKind {
   hipMemcpyHostToDevice = 1,
   hipMemcpyDeviceToHost = 2,
   hipMemcpyDeviceToDevice = 3,
-  hipMemcpyDefault = 4
+  hipMemcpyDefault = 4,
+  hipMemcpyDeviceToDeviceNoCU = 1024
 } hipMemcpyKind;
 
 // Flags of hipHostMalloc. All host memory is alike here, but HIP refuses
