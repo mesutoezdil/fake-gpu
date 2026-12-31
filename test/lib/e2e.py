@@ -57,7 +57,7 @@ def run(args, *, input=None, check=True, timeout=COMMAND_TIMEOUT):
 def wait_for(check, label, timeout=120, interval=1):
     """Call check() until it returns a truthy value, and return that value.
 
-    Transient errors count as "not yet"; the last one is part of the timeout
+    Transient errors count as "not yet"; one on the last try is part of the timeout
     message, so a failure says why rather than only that it took too long.
     """
     deadline = time.monotonic() + timeout
@@ -67,6 +67,7 @@ def wait_for(check, label, timeout=120, interval=1):
             value = check()
             if value:
                 return value
+            last = None
         except TRANSIENT as error:
             last = error
         if time.monotonic() >= deadline:

@@ -95,6 +95,17 @@ class WaitForTest(unittest.TestCase):
             e2e.wait_for(check, 'x', timeout=5, interval=0)
         self.assertEqual(len(calls), 1)
 
+    def test_an_error_that_is_over_is_not_blamed(self):
+        answers = iter([ConnectionRefusedError('starting')])
+
+        def check():
+            for error in answers:
+                raise error
+
+        with self.assertRaises(AssertionError) as caught:
+            e2e.wait_for(check, 'eight GPUs', timeout=0.05, interval=0.01)
+        self.assertNotIn('starting', str(caught.exception))
+
     def test_checks_at_least_once_after_deadline(self):
         start = time.monotonic()
         self.assertEqual(e2e.wait_for(lambda: 'now', 'x', timeout=0), 'now')
