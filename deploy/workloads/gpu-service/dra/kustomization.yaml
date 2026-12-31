@@ -1,0 +1,16 @@
+# kubectl apply -k deploy/workloads/gpu-service/dra
+resources: [../base, claim.yaml]
+patches:
+  - patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: gpu-service}
+      spec:
+        template:
+          spec:
+            resourceClaims:
+              - {name: gpu, resourceClaimTemplateName: gpu-service}
+            containers:
+              - name: app
+                resources:
+                  claims: [{name: gpu}]

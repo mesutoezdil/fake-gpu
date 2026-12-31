@@ -1,0 +1,59 @@
+# Half of an eight-GPU node, then all of it. While half-node runs, whole-node
+# stays Pending. DRA; several-gpus-device-plugin.yaml is the same with amd.com/gpu.
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: four-gpus
+  labels: {step: first}
+spec:
+  spec:
+    devices:
+      requests:
+        - name: gpus
+          exactly: {deviceClassName: gpu.amd.com, count: 4}
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: eight-gpus
+  labels: {step: second}
+spec:
+  spec:
+    devices:
+      requests:
+        - name: gpus
+          exactly: {deviceClassName: gpu.amd.com, count: 8}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: half-node
+  labels: {step: first}
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 1
+  resourceClaims:
+    - {name: gpus, resourceClaimTemplateName: four-gpus}
+  containers:
+    - name: app
+      image: public.ecr.aws/docker/library/busybox:1.37.0
+      command: [sleep, infinity]
+      resources:
+        claims: [{name: gpus}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: whole-node
+  labels: {step: second}
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 1
+  resourceClaims:
+    - {name: gpus, resourceClaimTemplateName: eight-gpus}
+  containers:
+    - name: app
+      image: public.ecr.aws/docker/library/busybox:1.37.0
+      command: [sleep, infinity]
+      resources:
+        claims: [{name: gpus}]
