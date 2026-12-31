@@ -184,7 +184,7 @@ func (t *Tree) devices() error {
 	return nil
 }
 
-// placeholder leaves an existing character device alone: one survives an
+// placeholder keeps what is there, character devices included: one survives an
 // unclean agent shutdown, and opening it without a driver fails with ENXIO.
 func placeholder(path string) error {
 	info, err := os.Lstat(path)
@@ -192,9 +192,9 @@ func placeholder(path string) error {
 	case os.IsNotExist(err):
 	case err != nil:
 		return err
-	case info.Mode()&os.ModeCharDevice != 0:
+	case info.Mode()&os.ModeCharDevice != 0, info.Mode().IsRegular():
 		return nil
-	case !info.Mode().IsRegular():
+	default:
 		return fmt.Errorf("unexpected device placeholder type at %s: %s", path, info.Mode())
 	}
 	return writeFile(path, "")

@@ -146,24 +146,37 @@ func (t *Tree) attached(d profile.Device) []string {
 	for _, name := range drmNames(d) {
 		paths = append(paths, drmClass+"/"+name)
 	}
+	switch {
+	case d.Slice > 0:
+		paths = append(paths, dev+"/driver")
+	case t.prof.Card.Partition.Compute != "DPX": // else the siblings need them
+		paths = append(paths, dev+"/driver", pciDrv+"/"+d.BDF)
+	}
 	return paths
 }
 
-func (t *Tree) nodes(d profile.Device) (render, cardNode string) {
-	return fmt.Sprintf("%s/dri/renderD%d", t.hostDev, d.RenderMinor), fmt.Sprintf("%s/dri/card%d", t.hostDev, d.Index)
+// devDirs are the /dev directories holding the card's nodes: the staged one,
+// which CDI and the device plugin hand out, and the host's.
+func (t *Tree) devDirs() []string {
+	dirs := []string{t.path("dev")}
+	if t.hostDev != "" {
+		dirs = append(dirs, t.hostDev)
+	}
+	return dirs
 }
 
 // unplug makes a crashed device disappear from discovery and from /dev.
 func (t *Tree) unplug(d profile.Device) error {
-	switch {
-	case t.backend != nil:
+	if t.backend != nil {
 		if err := t.backend.RemoveDevice(d.Index); err != nil {
 			return err
 		}
-	case t.hostDev != "":
-		render, cardNode := t.nodes(d)
-		os.Remove(render)
-		os.Remove(cardNode)
+	} else {
+		for _, dev := range t.devDirs() {
+			for _, name := range drmNames(d) {
+				os.Remove(dev + "/dri/" + name)
+			}
+		}
 	}
 	for _, rel := range t.attached(d) {
 		if err := os.RemoveAll(t.path(rel)); err != nil {
@@ -181,9 +194,14 @@ func (t *Tree) replug(d profile.Device) error {
 			return err
 		}
 	case t.hostDev != "":
-		render, cardNode := t.nodes(d)
-		mknod(render, d.RenderMinor)
-		mknod(cardNode, d.Index)
+		for _, dev := range t.devDirs() {
+			mknod(fmt.Sprintf("%s/dri/renderD%d", dev, d.RenderMinor), d.RenderMinor)
+			mknod(fmt.Sprintf("%s/dri/card%d", dev, d.Index), d.Index)
+		}
+	default:
+		if err := placeholder(t.path(fmt.Sprintf("dev/dri/renderD%d", d.RenderMinor))); err != nil {
+			return err
+		}
 	}
 	for _, rel := range t.attached(d) {
 		if _, err := os.Lstat(t.path(rel)); os.IsNotExist(err) {

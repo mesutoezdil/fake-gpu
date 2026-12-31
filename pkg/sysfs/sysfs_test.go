@@ -430,6 +430,49 @@ func TestFaultsReachTheTree(t *testing.T) {
 	}
 }
 
+// A crashed card is off the driver and has no DRM node anywhere, while its
+// PCI device stays on the bus. Partitions share the PCI function, so one of
+// them going away must not unbind the other.
+func TestCrashUnbindsTheDriver(t *testing.T) {
+	spx := catalog(t).Profiles["mi300x"]
+	dpx, err := profile.Partition(spx, "DPX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		p            *profile.Profile
+		index        int
+		gone, remain []string
+	}{
+		{spx, 1, []string{"sys/bus/pci/drivers/amdgpu/0000:26:00.0", "sys/devices/pci0000:00/0000:26:00.0/driver",
+			"sys/devices/pci0000:00/0000:26:00.0/drm", "sys/class/drm/card1", "sys/class/drm/renderD129", "dev/dri/renderD129"},
+			[]string{"sys/bus/pci/devices/0000:26:00.0/vendor", "sys/class/drm/card0", "dev/dri/renderD128"}},
+		{dpx, 0, []string{"sys/class/drm/card0", "dev/dri/renderD128"},
+			[]string{"sys/bus/pci/drivers/amdgpu/0000:05:00.0", card(1) + "/driver/module/version", "dev/dri/renderD129"}},
+		{dpx, 1, []string{"sys/class/drm/card1", "sys/devices/platform/amdgpu_xcp_1/driver", "dev/dri/renderD129"},
+			[]string{"sys/bus/pci/drivers/amdgpu/0000:05:00.0", card(0) + "/driver/module/version", "dev/dri/renderD128"}},
+	} {
+		tree, _ := rendered(t, c.p)
+		g := apply(t, tree, fleet.FromProfile(c.p, "mi300x")[c.index], func(g *fleet.GPU) { g.Status = fleet.Crashed })
+		for _, rel := range c.gone {
+			if exists(t, tree, rel) {
+				t.Errorf("%s GPU %d: %s survived the crash", c.p.Card.Partition.Compute, c.index, rel)
+			}
+		}
+		for _, rel := range c.remain {
+			if !exists(t, tree, rel) {
+				t.Errorf("%s GPU %d: the crash took %s", c.p.Card.Partition.Compute, c.index, rel)
+			}
+		}
+		apply(t, tree, g, func(g *fleet.GPU) { g.Status = fleet.Healthy })
+		for _, rel := range append(c.gone, c.remain...) {
+			if !exists(t, tree, rel) {
+				t.Errorf("%s GPU %d: recovery did not restore %s", c.p.Card.Partition.Compute, c.index, rel)
+			}
+		}
+	}
+}
+
 func TestXGMILinksNeedBothEnds(t *testing.T) {
 	p := catalog(t).Profiles["mi300x"]
 	tree, read := rendered(t, p)
