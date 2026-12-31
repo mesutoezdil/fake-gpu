@@ -29,18 +29,18 @@ fgpu fakegpuctl list
 
 ```text
 GPU  NAME                 STATUS          TEMP  POWER  UTIL  ECC  RETIRED
-0    AMD Instinct MI300X  healthy         86 C  695 W  92 %  0    0
-1    AMD Instinct MI300X  throttling      40 C  75 W   4 %   0    0
-2    AMD Instinct MI300X  page_retired    46 C  163 W  7 %   0    2
-3    AMD Instinct MI300X  healthy         46 C  123 W  0 %   0    0
-4    AMD Instinct MI300X  healthy         76 C  577 W  73 %  0    0
-5    AMD Instinct MI300X  xgmi_link_down  44 C  135 W  2 %   0    0
-6    AMD Instinct MI300X  healthy         48 C  166 W  7 %   0    0
-7    AMD Instinct MI300X  healthy         46 C  168 W  7 %   0    0
+0    AMD Instinct MI300X  healthy         89 C  729 W  97 %  0    0
+1    AMD Instinct MI300X  throttling      39 C  71 W   3 %   0    0
+2    AMD Instinct MI300X  page_retired    44 C  122 W  1 %   0    2
+3    AMD Instinct MI300X  healthy         45 C  147 W  5 %   0    0
+4    AMD Instinct MI300X  healthy         77 C  566 W  70 %  0    0
+5    AMD Instinct MI300X  xgmi_link_down  46 C  151 W  5 %   0    0
+6    AMD Instinct MI300X  healthy         45 C  161 W  7 %   0    0
+7    AMD Instinct MI300X  healthy         46 C  132 W  2 %   0    0
 ```
 
 That listing was taken 45 seconds after the commands. GPU 0 needs about that
-long to reach 86 C, because the lag is modelled; see [telemetry](#telemetry).
+long to reach 89 C, because the lag is modelled; see [telemetry](#telemetry).
 The console above is on [localhost:8080](http://localhost:8080): a fader is the
 load of a card, a key a fault. And
 `fgpu amd-smi monitor` prints the same state the way AMD's tool lays it out.

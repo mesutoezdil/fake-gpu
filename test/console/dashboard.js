@@ -26,7 +26,7 @@ async function fetch(url, options) {
   };
   return { ok: true, json: async () => structuredClone(answers[path] ?? {}) };
 }
-const page = vm.createContext({ document: { getElementById: el }, window: { location: { origin: 'http://desk' } }, fetch, setInterval() {} });
+const page = vm.createContext({ document: { getElementById: el, body: { style: { setProperty(name, value) { page[name] = value; } } } }, window: { location: { origin: 'http://desk' } }, fetch, setInterval() {} });
 
 async function main() {
   vm.runInContext(script, page);
@@ -42,6 +42,7 @@ async function main() {
   await page.refresh();
   assert.match(el('desk').innerHTML, /strip-0[^]*strip-1/);
   assert.match(el('mode').innerHTML, /"SPX" selected/);
+  assert.equal(page['--cards'], 2, 'the desk is not as wide as its cards');
 
   // A refresh moves needle, keys and fader, but leaves the elements alone.
   el('desk').innerHTML = 'untouched';

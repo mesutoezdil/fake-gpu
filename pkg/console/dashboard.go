@@ -12,20 +12,21 @@ const page = `<!DOCTYPE html>
 <title>fake-gpu console</title>
 <style>
   :root { --desk: #52646c; --strip: #5f727b; --groove: #35434a; --edge: #7e919a; --tape: #f3f0e4; --pen: #1d2429;
-          --red: #c8321f; --yellow: #f2c230; --white: #eceeea; --blue: #2f6fb3; --green: #3f8f4f; }
+          --red: #c8321f; --yellow: #f2c230; --white: #eceeea; --key: #43545c; }
   * { box-sizing: border-box; margin: 0; }
   body { background: var(--desk); color: #fff; font: 14px/1.35 "Helvetica Neue", Helvetica, Arial, sans-serif;
-         font-variant-numeric: tabular-nums; padding: 20px max(16px, 2.5vw) 32px; }
-  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; }
+         font-variant-numeric: tabular-nums; padding: 20px 16px;
+         max-width: calc(max(4, var(--cards, 8)) * 184px + 32px); margin: 0 auto; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; }
   h1 { font-size: 22px; background: var(--tape); color: var(--pen); padding: 3px 14px 4px; transform: rotate(-1deg); }
-  #totals { font-size: 17px; flex: 1 1 340px; }
+  #totals { font-size: 15px; flex: 1 1 300px; }
   label { display: inline-flex; align-items: center; gap: 8px; }
   select { font: inherit; color: var(--pen); background: var(--white); border: 0; border-radius: 3px; padding: 6px 8px; max-width: 100%; }
   #error { background: var(--red); padding: 9px 14px; margin-top: 16px; border-radius: 3px; white-space: pre-wrap; }
-  .tray { margin-top: 24px; }
+  .tray { margin-top: 18px; }
   .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
   h2 { font-size: 16px; }
-  .strips { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 3px; background: var(--groove);
+  .strips { display: grid; grid-template-columns: repeat(var(--cards), minmax(0, 1fr)); gap: 3px; background: var(--groove);
             padding: 3px; border-radius: 5px; }
   .strip { background: var(--strip); padding: 10px; display: grid; gap: 10px; align-content: start; border-top: 1px solid var(--edge); }
   .tape { background: var(--tape); color: var(--pen); padding: 4px 8px 5px; display: flex; align-items: baseline; gap: 8px; min-height: 34px; }
@@ -41,17 +42,17 @@ const page = `<!DOCTYPE html>
   dl { display: grid; grid-template-columns: auto 1fr; gap: 1px 8px; font-size: 13px; }
   dd { text-align: right; margin: 0; }
   .keys { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
-  button { font: inherit; font-size: 13px; color: var(--pen); background: var(--white); border: 0; border-radius: 3px; height: 30px; padding: 0 2px;
+  button { font: inherit; font-size: 13px; color: #fff; background: var(--key); border: 0; border-radius: 3px; height: 30px; padding: 0 2px;
            box-shadow: 0 3px 0 var(--groove); cursor: pointer; }
-  button[aria-pressed=true] { background: var(--yellow); box-shadow: none; transform: translateY(3px); }
+  button[aria-pressed=true] { background: var(--yellow); color: var(--pen); box-shadow: none; transform: translateY(3px); }
   button.crash[aria-pressed=true] { background: var(--red); color: #fff; }
-  button.reset { grid-column: span 2; background: var(--blue); color: #fff; }
+  button.reset { grid-column: span 2; }
   button:active { box-shadow: none; transform: translateY(3px); }
-  .fader { display: grid; grid-template-columns: 26px 44px 10px; justify-content: center; gap: 8px; height: 190px; }
+  .fader { --tall: clamp(170px, 100vh - 522px, 380px); display: grid; grid-template-columns: 1fr 44px 1fr; gap: 8px; height: var(--tall); }
   .scale { display: flex; flex-direction: column; justify-content: space-between; text-align: right; font-size: 12px; padding: 5px 0; }
-  .load { background: var(--groove); position: relative; margin: 13px 0; }
+  .load { background: var(--groove); position: relative; margin: 13px 0; width: 14px; }
   .load i { position: absolute; inset: auto 0 0; background: #b9e08a; transition: height .6s; }
-  input { writing-mode: vertical-lr; direction: rtl; appearance: none; -webkit-appearance: none; width: 44px; height: 190px; margin: 0; cursor: grab; touch-action: none;
+  input { writing-mode: vertical-lr; direction: rtl; appearance: none; -webkit-appearance: none; width: 44px; height: var(--tall); margin: 0; cursor: grab; touch-action: none;
           background: linear-gradient(var(--groove), var(--groove)) center / 5px calc(100% - 20px) no-repeat; }
   input::-webkit-slider-thumb { -webkit-appearance: none; width: 40px; height: 26px; border-radius: 3px;
     background: linear-gradient(#fff 0 42%, var(--pen) 42% 58%, #d3d7d3 58%); box-shadow: 0 3px 4px rgb(0 0 0 / .45); }
@@ -59,7 +60,9 @@ const page = `<!DOCTYPE html>
     background: linear-gradient(#fff 0 42%, var(--pen) 42% 58%, #d3d7d3 58%); box-shadow: 0 3px 4px rgb(0 0 0 / .45); }
   input:disabled { opacity: .4; cursor: not-allowed; }
   :focus-visible { outline: 3px solid var(--yellow); outline-offset: 2px; }
-  footer { margin-top: 20px; max-width: 75ch; }
+  footer { margin-top: 14px; font-size: 13px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 24px; }
+  @media (max-width: 1080px) { .many { grid-template-columns: repeat(4, minmax(0, 1fr)); } .fader { --tall: 170px; } }
+  @media (max-width: 600px) { .strips { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
@@ -73,9 +76,8 @@ const page = `<!DOCTYPE html>
 <p id="error" role="alert" hidden></p>
 <main id="desk"></main>
 <footer>
-  Push a fader up to put a load on a card. A key pushes in a fault, the same key or Reset takes it out.
-  fakegpuctl drives the same cards. A new model for one tray and a split change this page and the API,
-  not what Kubernetes can allocate. <span id="versions"></span>
+  <span>Push a fader to load a card. A key sets a fault, the same key or Reset clears it. Changing one tray or the split does not change what Kubernetes allocates.</span>
+  <span id="versions"></span>
 </footer>
 
 <script>
@@ -151,11 +153,12 @@ function build(data) {
   el('mode').innerHTML = modes.available.map(function (m) {
     return '<option value="' + esc(m.mode) + '"' + (m.mode === modes.current ? ' selected' : '') + '>' + m.partitions + ' (' + esc(m.mode) + ')</option>';
   }).join('');
+  document.body.style.setProperty('--cards', Math.min(8, Math.max.apply(null, data.trays.map(function (t) { return t.end_gpu - t.start_gpu + 1; }).concat(1))));
   el('desk').innerHTML = data.trays.map(function (t) {
     var cards = data.gpus.filter(function (g) { return g.index >= t.start_gpu && g.index <= t.end_gpu; });
-    return '<section class="tray"><div class="head"><h2>' + esc(cards[0].name) + '</h2><label>Cards ' + t.start_gpu + ' to ' + t.end_gpu +
-      ' <select onchange="switchTray(' + t.start_gpu + ', this.value)">' + models(t.profile_slug) + '</select></label></div>' +
-      '<div class="strips">' + cards.map(strip).join('') + '</div></section>';
+    return '<section class="tray">' + (data.trays.length < 2 ? '' : '<div class="head"><h2>' + esc(cards[0].name) + '</h2><label>Cards ' + t.start_gpu + ' to ' + t.end_gpu +
+      ' <select onchange="switchTray(' + t.start_gpu + ', this.value)">' + models(t.profile_slug) + '</select></label></div>') +
+      '<div class="strips' + (cards.length > 4 ? ' many' : '') + '">' + cards.map(strip).join('') + '</div></section>';
   }).join('');
 }
 
@@ -181,7 +184,7 @@ async function refresh() {
     }
     data.gpus.forEach(update);
     el('totals').textContent = totals(data.gpus);
-    el('versions').textContent = 'amdgpu ' + data.system.amdgpu_version + ', ROCm ' + data.system.rocm_version + '.';
+    el('versions').textContent = 'amdgpu ' + data.system.amdgpu_version + ', ROCm ' + data.system.rocm_version;
     if (pollFailed) el('error').hidden = true;
     pollFailed = false;
   } catch (e) { showError(e); pollFailed = true; }
