@@ -172,7 +172,7 @@ func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device) error {
 		fmt.Sprintf("hive_id %d", hive),
 		fmt.Sprintf("num_sdma_engines %d", k.SDMAEngines),
 		fmt.Sprintf("num_sdma_xgmi_engines %d", k.SDMAXGMIEngines),
-		"num_sdma_queues_per_engine 4",
+		"num_sdma_queues_per_engine 8",
 		fmt.Sprintf("num_cp_queues %d", k.CPQueues),
 		fmt.Sprintf("max_engine_clk_fcompute %d", c.Clocks.GFXMax),
 		fmt.Sprintf("local_mem_size %d", c.Memory.VRAM),
@@ -199,10 +199,10 @@ func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device) error {
 }
 
 // hiveOf is the xGMI hive d belongs to, 0 for none.
-func hiveOf(p *profile.Profile, _ profile.Device) (uint64, error) {
-	id, err := profile.ParseID(p.XGMI.Hive)
+func hiveOf(p *profile.Profile, d profile.Device) (uint64, error) {
+	id, err := profile.ParseID(p.HiveID(d))
 	if err != nil {
-		return 0, fmt.Errorf("invalid xgmi.hive_id: %w", err)
+		return 0, fmt.Errorf("invalid hive ID of GPU %d: %w", d.Index, err)
 	}
 	return id, nil
 }
@@ -212,7 +212,7 @@ func hiveOf(p *profile.Profile, _ profile.Device) (uint64, error) {
 func peers(p *profile.Profile, d profile.Device) []profile.Device {
 	var out []profile.Device
 	for _, peer := range p.Devices {
-		if peer.Index != d.Index {
+		if peer.Index != d.Index && (peer.BDF == d.BDF || p.HiveID(d) != "" && p.HiveID(peer) == p.HiveID(d)) {
 			out = append(out, peer)
 		}
 	}
