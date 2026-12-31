@@ -79,7 +79,13 @@ func (s *Server) workload(w http.ResponseWriter, r *http.Request) {
 		loads[id] = [2]int{query{r}.percent("util", 85), query{r}.percent("mem", 70)}
 	} else {
 		if _, present := loads[id]; !present {
-			http.Error(w, "unknown workload lease", http.StatusNotFound)
+			// A recovery, crash or switch already ended this workload,
+			// perhaps along with its GPU.
+			if g, ok := s.fleet.Get(i); ok {
+				writeJSON(w, g)
+			} else {
+				writeJSON(w, struct{}{})
+			}
 			return
 		}
 		delete(loads, id)
@@ -198,6 +204,11 @@ func (s *Server) act(do func(int, query) (fleet.GPU, error)) http.HandlerFunc {
 			fail(w, err)
 			return
 		}
+		// Crashing or idling the GPU also ended its workloads, whether or
+		// not their commands live to release them.
+		if g.Status == fleet.Crashed || g.Status == fleet.Healthy && r.URL.Path != "/api/actions/busy" {
+			delete(s.workloads, i)
+		}
 		log.Printf("GPU %d %s via %s", i, g.Status, r.URL.Path)
 		if err := s.apply(&g); err != nil {
 			http.Error(w, "state sync failed: "+err.Error(), http.StatusInternalServerError)
@@ -296,6 +307,7 @@ func (s *Server) switchProfile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "profile not found: "+slug, http.StatusNotFound)
 		return
 	}
+	clear(s.workloads)
 	if s.tree != nil {
 		if err := s.tree.Switch(p); err != nil {
 			http.Error(w, "profile sync failed: "+err.Error(), http.StatusInternalServerError)
@@ -323,6 +335,9 @@ func (s *Server) switchTray(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		http.Error(w, "gpu or profile not found", http.StatusNotFound)
 		return
+	}
+	for _, g := range gpus {
+		delete(s.workloads, g.Index)
 	}
 	log.Printf("tray of GPUs %d-%d switched to profile %s", gpus[0].Index, gpus[len(gpus)-1].Index, slug)
 	writeJSON(w, gpus)
@@ -367,6 +382,7 @@ func (s *Server) setPartition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.fleet.SetMode(m)
+	clear(s.workloads)
 	log.Printf("compute partition set to %s (%d per GPU)", m.Name, m.Slices)
 	gpus, sys := s.fleet.All()
 	writeJSON(w, map[string]any{"mode": m.Name, "partitions": m.Slices, "total_gpus": len(gpus), "system": sys})

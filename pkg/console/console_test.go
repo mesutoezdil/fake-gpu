@@ -350,6 +350,30 @@ func TestWorkloadLeaseKeepsFaults(t *testing.T) {
 	}
 }
 
+// A client that was killed never releases its lease.
+func TestLostLeasesEndWithTheirLoad(t *testing.T) {
+	for _, reset := range []string{
+		"/api/actions/recover?gpu=3", "/api/actions/idle?gpu=3", "/api/actions/crash?gpu=3",
+		"/api/profiles/switch?profile=mi210", "/api/profiles/switch-tray?gpu=0&profile=mi210", "/api/partitions/set?mode=SPX",
+	} {
+		x := setup(t, "SPX", false)
+		x.do("POST", "/api/workloads/start?gpu=3&lease=dead&util=90", "", 200)
+		x.do("POST", reset, "", 200)
+		if strings.Contains(reset, "crash") {
+			x.do("POST", "/api/actions/crash?gpu=3", "", 200)
+		}
+		x.do("POST", "/api/workloads/start?gpu=3&lease=new&util=20", "", 200)
+		if g := x.gpu("POST", "/api/workloads/idle?gpu=3&lease=dead"); g.TargetUtil != 20 {
+			t.Fatalf("after %s the dead lease still counts: %+v", reset, g)
+		}
+	}
+	x := setup(t, "SPX", false)
+	x.do("POST", "/api/profiles/switch?profile=mi250x", "", 200)
+	x.do("POST", "/api/workloads/start?gpu=12&lease=job", "", 200)
+	x.do("POST", "/api/profiles/switch?profile=mi210", "", 200)
+	x.do("POST", "/api/workloads/idle?gpu=12&lease=job", "", 200)
+}
+
 func TestProfileSwitchUpdatesCDI(t *testing.T) {
 	x := setup(t, "SPX", true)
 	path := filepath.Join(t.TempDir(), "amd.json")
