@@ -199,23 +199,35 @@ func (c *capturer) notef(format string, args ...any) {
 	c.notes = append(c.notes, fmt.Sprintf(format, args...))
 }
 
-// need reads an attribute the profile cannot do without.
-func (c *capturer) need(what, name string, unit uint64) uint32 {
-	v, ok := c.ref.scaled(name, unit)
+// read is the first of the attributes that is there, divided by unit. A
+// value none of them has is noted and left 0.
+func (c *capturer) read(what string, unit uint64, names ...string) uint32 {
+	for _, name := range names {
+		if v, ok := c.ref.scaled(name, unit); ok {
+			return v
+		}
+	}
+	c.notef("%s unknown: %s not readable", what, strings.Join(names, ", "))
+	return 0
+}
+
+// bytes reads a memory size, noting it when it is not there.
+func (c *capturer) bytes(what, name string) uint64 {
+	v, ok := c.ref.num(name)
 	if !ok {
 		c.notef("%s unknown: %s not readable", what, name)
 	}
 	return v
 }
 
-// either reads the first attribute that is there.
-func (c *capturer) either(unit uint64, names ...string) uint32 {
-	for _, n := range names {
-		if v, ok := c.ref.scaled(n, unit); ok {
-			return v
-		}
+// linkGen reads a link speed such as "32.0 GT/s PCIe" as its generation.
+func (c *capturer) linkGen(what, name string) uint32 {
+	speed, _ := c.ref.attr(name)
+	gen := PCIeGen(speed)
+	if gen == 0 {
+		c.notef("%s unknown: %s not readable", what, name)
 	}
-	return 0
+	return gen
 }
 
 func (c *capturer) card(d *profile.Card, o Options) {
@@ -234,8 +246,8 @@ func (c *capturer) card(d *profile.Card, o Options) {
 		d.Architecture = "unknown"
 	}
 	d.Vendor, d.Device = amd, uint32(k["device_id"])
-	d.SubsystemVendor = c.need("subsystem vendor", "subsystem_vendor", 1)
-	d.SubsystemDevice = c.need("subsystem device", "subsystem_device", 1)
+	d.SubsystemVendor = c.read("subsystem vendor", 1, "subsystem_vendor")
+	d.SubsystemDevice = c.read("subsystem device", 1, "subsystem_device")
 	d.GFXTarget = uint32(k["gfx_target_version"])
 
 	d.Compute = profile.Compute{
@@ -258,40 +270,44 @@ func (c *capturer) card(d *profile.Card, o Options) {
 	if v, ok := g.num("mem_info_vram_total"); ok {
 		m.VRAM = v
 	}
-	m.VRAMUsed, _ = g.num("mem_info_vram_used")
+	m.VRAMUsed = c.bytes("VRAM in use", "mem_info_vram_used")
 	if m.VisibleVRAM, _ = g.num("mem_info_vis_vram_total"); m.VisibleVRAM == 0 {
 		m.VisibleVRAM = m.VRAM
 	}
-	m.GTT, _ = g.num("mem_info_gtt_total")
+	m.GTT = c.bytes("GTT size", "mem_info_gtt_total")
 
-	d.Power.MaxCap = c.need("power cap", "power1_cap_max", uW)
+	d.Power.MaxCap = c.read("power cap", uW, "power1_cap_max")
 	if d.Power.MaxCap == 0 {
 		c.notef("max_power_cap_w is 0, so the mock cannot derive power or temperature: set it by hand. A suspended GPU hides its sensors until it is active again; an integrated GPU has no power cap at all")
 	}
-	d.Power.DefaultCap = c.either(uW, "power1_cap_default", "power1_cap")
-	d.Power.MinCap = c.either(uW, "power1_cap_min")
-	d.Power.Socket = c.either(uW, "power1_average", "power1_input")
+	d.Power.DefaultCap = c.read("default power cap", uW, "power1_cap_default", "power1_cap")
+	d.Power.MinCap = c.read("lowest power cap", uW, "power1_cap_min")
+	d.Power.Socket = c.read("power", uW, "power1_average", "power1_input")
 
-	d.Thermal.Edge = c.need("edge temperature", "temp1_input", mC)
-	d.Thermal.Hotspot = c.either(mC, "temp2_input")
-	d.Thermal.Mem = c.either(mC, "temp3_input")
-	d.Thermal.Slowdown = c.either(mC, "temp1_crit")
-	d.Thermal.Shutdown = c.either(mC, "temp1_emergency")
+	// GC 9.4.3 and later have no edge sensor, so amdgpu hides temp1_* there.
+	d.Thermal.Edge = c.read("edge temperature", mC, "temp1_input", "temp2_input")
+	if _, ok := g.attr("temp1_input"); !ok && d.Thermal.Edge > 0 {
+		c.notef("edge temperature is the hotspot's: the card has no edge sensor")
+	}
+	d.Thermal.Hotspot = c.read("hotspot temperature", mC, "temp2_input")
+	d.Thermal.Mem = c.read("memory temperature", mC, "temp3_input")
+	d.Thermal.Slowdown = c.read("slowdown temperature", mC, "temp1_crit", "temp2_crit")
+	d.Thermal.Shutdown = c.read("shutdown temperature", mC, "temp1_emergency", "temp2_emergency")
 
 	clk := &d.Clocks
 	var ok bool
 	if clk.GFXMin, clk.GFXMax, clk.GFX, ok = levels(g, "pp_dpm_sclk"); !ok {
 		c.notef("GFX clock range unknown: pp_dpm_sclk not readable")
 	}
-	clk.MemMin, clk.MemMax, clk.Mem, _ = levels(g, "pp_dpm_mclk")
-	if clk.MemMax == 0 {
+	if clk.MemMin, clk.MemMax, clk.Mem, ok = levels(g, "pp_dpm_mclk"); !ok {
+		c.notef("memory clock range unknown: pp_dpm_mclk not readable")
 		clk.MemMax, clk.Mem = m.MaxClockMHz, m.MaxClockMHz
 	}
 
-	d.PCIe.Gen = linkGen(g, "current_link_speed")
-	d.PCIe.Width = c.need("PCIe width", "current_link_width", 1)
-	d.PCIe.MaxGen = linkGen(g, "max_link_speed")
-	d.PCIe.MaxWidth = c.either(1, "max_link_width")
+	d.PCIe.Gen = c.linkGen("PCIe speed", "current_link_speed")
+	d.PCIe.Width = c.read("PCIe width", 1, "current_link_width")
+	d.PCIe.MaxGen = c.linkGen("highest PCIe speed", "max_link_speed")
+	d.PCIe.MaxWidth = c.read("highest PCIe width", 1, "max_link_width")
 
 	if _, err := os.Stat(filepath.Join(g.dirs[0], "ras")); err == nil {
 		d.ECC.Enabled = true
@@ -383,9 +399,9 @@ func levels(g *gpu, name string) (lo, hi, current uint32, ok bool) {
 	return
 }
 
-// linkGen maps a link speed such as "32.0 GT/s PCIe" to its generation.
-func linkGen(g *gpu, name string) uint32 {
-	speed, _ := g.attr(name)
+// PCIeGen is the generation of a link speed such as "32.0 GT/s PCIe", 0 when
+// it is none.
+func PCIeGen(speed string) uint32 {
 	for gen, prefix := range []string{"2.5 ", "5.0 ", "8.0 ", "16.0 ", "32.0 ", "64.0 "} {
 		if strings.HasPrefix(speed, prefix) {
 			return uint32(gen + 1)

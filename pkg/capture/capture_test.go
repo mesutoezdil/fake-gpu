@@ -252,3 +252,29 @@ func TestCaptureHidesIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestCaptureWithoutEdgeSensor(t *testing.T) {
+	files := map[string]string{kfdNode + "1/properties": mi300x + "location_id 1280\n"}
+	for name, v := range map[string]string{
+		"temp2_input": "45000", "temp2_crit": "100000", "temp2_emergency": "105000", "temp3_input": "41000",
+	} {
+		files[pciCard+"hwmon/hwmon2/"+name] = v + "\n"
+	}
+	p, notes, err := Capture(tree(t, files), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (profile.Thermal{Edge: 45, Hotspot: 45, Mem: 41, Slowdown: 100, Shutdown: 105}); p.Card.Thermal != want {
+		t.Errorf("thermal %+v, want %+v", p.Card.Thermal, want)
+	}
+	joined := strings.Join(notes, "\n")
+	if strings.Contains(joined, "temperature unknown") || !strings.Contains(joined, "no edge sensor") {
+		t.Errorf("temperature notes:\n%s", joined)
+	}
+	for _, want := range []string{"VRAM in use", "GTT size", "default power cap", "lowest power cap", "power unknown", "memory clock",
+		"PCIe speed", "highest PCIe speed", "highest PCIe width"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("no note about %s in:\n%s", want, joined)
+		}
+	}
+}
