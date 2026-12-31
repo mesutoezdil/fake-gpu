@@ -1,17 +1,14 @@
-# AMD SMI ABI provenance
+# amdsmi.h
 
-`amdsmi.h` is copied without modification from ROCm/gpu-agent release-v1.5.2, commit `4ce653089c09ae9be2503425d63d3e4452992813`, path `sw/nic/third-party/rocm/amd_smi_lib/include/amd_smi/amdsmi.h`. Its MIT notice remains intact. It defines AMD SMI ABI 27.0.
+`amdsmi.h` is AMD's file, unmodified, under the MIT license in its first lines.
+It comes from https://github.com/ROCm/gpu-agent, tag `v1.5.2`, commit
+`4ce653089c09ae9be2503425d63d3e4452992813`, path
+`sw/nic/third-party/rocm/amd_smi_lib/include/amd_smi/amdsmi.h`, and has the
+SHA-256 `6179a07d1fd4a9aa709ed06241f76bb8f8835565e4ad5ef81b57917e1232b714`.
 
-The real collector binaries come unchanged from `docker.io/rocm/device-metrics-exporter:v1.5.2`, pinned to digest `sha256:d4f2706cc42a526aeba36da082f07bbdd74be9b4d6988ae16d914fb474de9f75`. GPU Agent requires `libamd_smi.so.27` with GNU symbol version `AMDSMI_1`; both are supplied by the replacement.
-
-`unsupported.c` is generated from the GPU-only preprocessed header. To refresh it:
-
-```bash
-cc -E -P amdsmi.h > /tmp/amdsmi-preprocessed.h
-python3 generate-stubs.py /tmp/amdsmi-preprocessed.h
-clang-format -i unsupported.c
-```
-
-The mock implements the telemetry and identity calls needed by the pinned collector. Unsupported control, event, profiler and other device capabilities return `AMDSMI_STATUS_NOT_SUPPORTED` rather than succeeding without doing work.
-
-AMD exporter v1.4.1 was tested during development, but its bundled GPU Agent does not read ECC counters. It cannot validate the dashboard ECC pathway and is not the supported telemetry image.
+The tag has to match the GPU Agent in `deploy/metrics-exporter/Dockerfile`: the
+agent is built against this header, and the structures change between releases.
+To update, replace the file and run `test/container/smi_abi/run.sh`. Calls that
+are new in the header need no edit, `unsupported.c` picks them up when it is
+compiled. The header is used without `ENABLE_ESMI_LIB`, so the CPU calls are
+not part of the library.
