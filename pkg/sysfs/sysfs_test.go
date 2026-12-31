@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
@@ -471,6 +472,42 @@ func TestCrashUnbindsTheDriver(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Exporters poll these files while the simulator rewrites them every second.
+func TestReadersNeverSeeAnEmptyFile(t *testing.T) {
+	p := catalog(t).Profiles["mi300x"]
+	tree, _ := rendered(t, p)
+	g := apply(t, tree, fleet.FromProfile(p, "mi300x")[0], func(*fleet.GPU) {}) // creates the ras files
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	for _, rel := range []string{node(1) + "/ras/fatal_error", node(1) + "/ras/ecc_uncorrectable",
+		node(2) + "/io_links/1/properties", card(0) + "/xgmi_error", card(0) + "/gpu_busy_percent"} {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for reads := 0; ; reads++ {
+				if b, err := os.ReadFile(tree.path(rel)); err != nil || len(b) == 0 {
+					t.Errorf("%s: read %d: %q, %v", rel, reads, b, err)
+					return
+				}
+				select {
+				case <-stop:
+					return
+				default:
+				}
+			}
+		}()
+	}
+	for i := range 100 {
+		g.Status = []fleet.Status{fleet.Healthy, fleet.XGMIDown}[i%2]
+		if err := tree.Apply(&g); err != nil {
+			t.Error(err)
+			break
+		}
+	}
+	close(stop)
+	readers.Wait()
 }
 
 func TestXGMILinksNeedBothEnds(t *testing.T) {

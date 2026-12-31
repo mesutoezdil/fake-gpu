@@ -200,21 +200,21 @@ func placeholder(path string) error {
 	return writeFile(path, "")
 }
 
+// writeFile goes through a temporary file and a rename, so a reader never
+// sees an empty file or half a value.
 func writeFile(path, content string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(content), 0o644)
-}
-
-// replace writes through a temporary file and a rename, so a reader never
-// sees half a value.
-func replace(path, content string) error {
 	tmp := path + ".tmp"
-	if err := writeFile(tmp, content); err != nil {
+	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // clear empties dir and keeps its inode.

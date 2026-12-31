@@ -67,7 +67,7 @@ func (t *Tree) telemetry(g *fleet.GPU, d profile.Device) error {
 		"hwmon/hwmon0/freq1_input":    fmt.Sprint(uint64(g.GFXClockMHz) * 1_000_000),
 		"hwmon/hwmon0/freq2_input":    fmt.Sprint(uint64(g.MemClockMHz) * 1_000_000),
 	} {
-		if err := replace(dir+"/"+name, v+"\n"); err != nil {
+		if err := writeFile(dir+"/"+name, v+"\n"); err != nil {
 			return err
 		}
 	}
