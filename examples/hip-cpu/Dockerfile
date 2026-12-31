@@ -12,7 +12,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends libtbb-dev \
 RUN git clone -q https://github.com/ROCm/HIP-CPU.git /opt/hip-cpu \
     && git -C /opt/hip-cpu checkout -q e112c935057434897bb12d9ab3910380a8bd5f58
 COPY saxpy.cpp /src/saxpy.cpp
-RUN g++ -std=c++17 -O2 -I/opt/hip-cpu/include /src/saxpy.cpp -ltbb -pthread -o /usr/local/bin/saxpy
+# Its arm64 context switch uses this Valgrind macro without including Valgrind.
+RUN g++ -std=c++17 -O2 '-DVALGRIND_STACK_REGISTER(a,b)=' -I/opt/hip-cpu/include /src/saxpy.cpp \
+    -ltbb -pthread -o /usr/local/bin/saxpy
 COPY --from=tools /usr/local/bin/fakegpuctl /usr/local/bin/fakegpuctl
 ENV FAKE_GPU_API=http://fake-gpu:8080
 ENTRYPOINT ["fakegpuctl", "exec", "-gpu", "0", "util=90", "--", "saxpy"]
