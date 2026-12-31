@@ -38,7 +38,7 @@ class Profile:
         self.name = field(text, 'name')
         self.cus = field(text, 'cu_count')
         self.vram = field(text, 'vram_size_bytes')
-        self.gpus = len(re.findall(r'^\s*(?:- )?drm_render_minor:', text, re.M))
+        self.gpus = len(set(re.findall(r'\b[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]\b', text)))
 
     def nodes(self):
         return sorted([f'card{i}' for i in range(self.gpus)] + [f'renderD{128 + i}' for i in range(self.gpus)])
