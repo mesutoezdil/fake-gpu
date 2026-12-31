@@ -1,5 +1,7 @@
-# Drop-in for kind's containerd. The runtime wraps runc and adds the GPUs named
-# in AMD_VISIBLE_DEVICES; CDI and NRI are on by default in containerd 2.
+# Drop-in for kind's containerd: start every container through AMD's wrapper
+# around runc. GPUs still have to come from CDI, an allocator or NRI, all on by
+# default in containerd 2. AMD_VISIBLE_DEVICES does not work here, because the
+# wrapper looks for the amdgpu driver in the node's real /sys.
 version = 2
 
 [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]

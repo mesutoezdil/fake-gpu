@@ -59,8 +59,6 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: {{ $name }}
-      annotations:
-        checksum/config: {{ sha256sum $config }}
     spec:
       serviceAccountName: {{ $name }}
       {{- include "fake-gpu.placement" . | nindent 6 }}
@@ -99,13 +97,15 @@ spec:
               mountPath: /var/lib/kubelet/pod-resources
               readOnly: true
       volumes:
+        # This pod's volumes are mounted before the agent has run, so kubelet
+        # creates what is missing. The agent fills the same directories.
         - name: config
           configMap:
             name: {{ $name }}
         - name: sys
-          hostPath: {path: {{ $root }}/sys, type: Directory}
+          hostPath: {path: {{ $root }}/sys, type: DirectoryOrCreate}
         - name: smi
-          hostPath: {path: {{ $root }}/smi, type: Directory}
+          hostPath: {path: {{ $root }}/smi, type: DirectoryOrCreate}
         # The device plugin reads GPU health from a socket in here.
         - name: health
           hostPath: {path: {{ $root }}/health, type: DirectoryOrCreate}

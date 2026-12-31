@@ -49,9 +49,9 @@ spec:
         - name: kubelet
           hostPath: {path: /var/lib/kubelet/device-plugins}
         - name: sys
-          hostPath: {path: {{ $root }}/sys}
+          hostPath: {path: {{ $root }}/sys, type: DirectoryOrCreate}
         - name: dev
-          hostPath: {path: {{ $root }}/dev}
+          hostPath: {path: {{ $root }}/dev, type: DirectoryOrCreate}
         {{- if .Values.metricsExporter.enabled }}
         # The exporter's health socket. Without it the plugin falls back to
         # "some GPU is in the topology" for all of them.

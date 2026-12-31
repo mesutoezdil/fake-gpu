@@ -280,7 +280,7 @@ data:
             {
               "refId": "A",
               "datasource": {"type": "prometheus", "uid": "prometheus"},
-              "expr": "amd_gpu_clock{clock_type=\"system\"}",
+              "expr": "max by (hostname, gpu_id) (amd_gpu_clock{clock_type=\"system\"})",
               "legendFormat": "GPU {{gpu_id}}"
             }
           ],
