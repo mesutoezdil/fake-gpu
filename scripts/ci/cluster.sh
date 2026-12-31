@@ -140,8 +140,16 @@ check() {
 }
 
 # forward NAMESPACE SERVICE LOCAL:REMOTE, kept up until this script ends.
+# kubectl gives up when the pod is not running yet, as after helm --wait for
+# what an operator starts, and when it is replaced.
 forward() {
-    kubectl -n "$1" port-forward "svc/$2" "$3" >/dev/null &
+    (
+        trap 'kill $!; exit' TERM
+        while :; do
+            kubectl -n "$1" port-forward "svc/$2" "$3" >/dev/null &
+            wait $! || sleep 1
+        done
+    ) &
     forwards+=($!)
 }
 
