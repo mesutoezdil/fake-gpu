@@ -48,12 +48,10 @@ sudo "$(command -v go)" test -count=1 ./cmd/node-agent ./pkg/mockdriver ./pkg/sy
 | `test/container/hipcpu/run.sh` | A HIP kernel on the CPU while a card reports load |
 | `test/container/dra_discovery/run.sh` | The discovery code of AMD's DRA driver on the tree of every profile, or of the one you name |
 
-The scripts need Docker with Compose. `smi_abi` and `dra_discovery` take Podman
-by default; set `CONTAINER_RUNTIME=docker` for Docker. `SMI_NATIVE=1` and
-`HIPSHIM_NATIVE=1` compile on a Linux machine without a container.
+The scripts need Docker with Compose. `smi_abi` takes Podman by default; set
+`CONTAINER_RUNTIME=docker` for Docker. `SMI_NATIVE=1` and `HIPSHIM_NATIVE=1` compile on a Linux machine without a container.
 
-`dra_discovery` mounts the tree over `/sys`. On Linux it needs git, Go, and user
-namespaces or sudo; on macOS it uses a container.
+`dra_discovery` also needs git and Go, for AMD's code.
 `PARTITION_MODE=DPX test/container/dra_discovery/run.sh mi300x` checks the
 partitioned card.
 
@@ -76,6 +74,8 @@ scripts/ci/cluster.sh allocation
 | `upstream-dra` | AMD's own chart and image of the DRA driver. Its image is for amd64 |
 | `partition` | MI300X in DPX: two containers on one card, reuse of a released half |
 | `profile` | Count, scheduling, crash and recovery with the device plugin, for one `PROFILE` |
+| `switch` | `helm upgrade` to other GPUs; with the device plugin also that a faulty card leaves `allocatable` and returns |
+| `nri` | Pods the NRI plugin changes, pods it leaves alone, and HIP in them |
 | `telemetry` | A fault through AMD's exporter, Prometheus Operator and Grafana, and pod labels |
 | `demo` | The scripts in `demo/` |
 
@@ -84,6 +84,8 @@ scripts/ci/cluster.sh allocation
 | `ALLOCATOR` | `dra`, the default, or `device-plugin` |
 | `BACKEND` | `nodes`, the default, or `cuse` |
 | `PROFILE` | A profile name, for the suite `profile` |
+| `CLUSTER_NAME` | Another name than `fake-gpu`, except for the suite `demo` |
+| `IMAGE_REGISTRY` | Another name for the images, so that two checkouts do not share tags |
 | `KEEP_CLUSTER=1` | Leaves the cluster `fake-gpu` for a look |
 | `PUBLISHED=1` | Tests the published release and builds nothing. Needs a login to the registry |
 
@@ -117,8 +119,8 @@ they show. The files in `demo/` have to keep working with it.
 | `lint` | Linters, chart, helpers, console, links |
 | `unit-and-docker` | Go and both libraries on amd64 and arm64, then the container scripts |
 | `dra-discovery` | AMD's discovery code on all profiles |
-| `dra-e2e` | Suites `allocation` with DRA and `upstream-dra` |
-| `profile-e2e` | Suite `profile` for each of the seven profiles |
+| `dra-e2e` | Suites `allocation` and `switch` with DRA, `upstream-dra` and `nri` |
+| `profile-e2e` | Suite `profile` for each of the seven profiles, and `switch` with the device plugin |
 | `same-gpu-partition-allocation` | Suite `partition` |
 | `telemetry-e2e` | Suite `telemetry`, both allocators, amd64 and arm64 |
 | `demo-e2e` | Suite `demo` with both allocators |

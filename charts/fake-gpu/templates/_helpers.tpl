@@ -33,7 +33,7 @@ previous profile does not count, and a new profile restarts the pod.
 */}}
 {{- define "fake-gpu.waitForAgent" -}}
 - name: wait-for-agent
-  image: docker.io/busybox:1.36
+  image: public.ecr.aws/docker/library/busybox:1.36
   command:
     - sh
     - -c
