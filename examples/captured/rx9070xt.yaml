@@ -17,7 +17,7 @@ device_defaults:
         cu_count: 64
         simd_per_cu: 2
         simd_count: 128
-        stream_processors: 2048
+        stream_processors: 4096
         wave_front_size: 32
         array_count: 8
         simd_arrays_per_engine: 2

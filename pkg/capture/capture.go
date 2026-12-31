@@ -261,7 +261,7 @@ func (c *capturer) card(d *profile.Card, o Options) {
 	}
 	if d.Compute.SIMDPerCU > 0 {
 		d.Compute.CUs = d.Compute.SIMDs / d.Compute.SIMDPerCU
-		d.Compute.StreamProcessors = d.Compute.CUs * d.Compute.Wavefront
+		d.Compute.StreamProcessors = d.Compute.CUs * 64 // also where shaders run in waves of 32
 	}
 
 	m := &d.Memory
