@@ -7,6 +7,9 @@
 #   scripts/ci/cluster.sh upstream-dra   AMD's DRA driver from AMD's own chart
 #   scripts/ci/cluster.sh partition      fixed MI300X DPX partitions
 #   scripts/ci/cluster.sh profile        scheduling and faults for one PROFILE
+#   scripts/ci/cluster.sh switch         helm upgrade to other GPUs; with the
+#                                        plugin also GPU health
+#   scripts/ci/cluster.sh nri            pods the NRI plugin changes, and others
 #   scripts/ci/cluster.sh telemetry      AMD's exporter with Prometheus Operator
 #   scripts/ci/cluster.sh demo           the presenter demos
 #
@@ -16,6 +19,9 @@
 #   PUBLISHED=1                   test the published release, build nothing;
 #                                 needs a docker login to its registry
 #   KEEP_CLUSTER=1                leave the cluster running
+#   CLUSTER_NAME=amd-mock         the demo suite needs the default
+#   IMAGE_REGISTRY=NAME           build and install images under another name,
+#                                 so two checkouts do not share tags
 #
 # Needs docker, kind, kubectl, helm, Python 3 and, to build, Go. Host ports
 # 3000, 8080, 13000 and 19090 must be free. Logs of a failure go to tmp/ci/logs.
@@ -28,9 +34,9 @@ allocator=${ALLOCATOR:-dra}
 backend=${BACKEND:-nodes}
 profile=${PROFILE:-mi300x}
 published=${PUBLISHED:-0}
-cluster=amd-mock # the demos expect this name
+cluster=${CLUSTER_NAME:-amd-mock}
 export KUBECONFIG="$PWD/tmp/ci/kubeconfig" KIND_EXPERIMENTAL_PROVIDER=docker
-export FAKE_GPU_CHART=charts/fake-gpu
+export FAKE_GPU_CHART=charts/fake-gpu CHART_VERSION
 if [ "$published" = 1 ]; then FAKE_GPU_CHART=oci://$IMAGE_REGISTRY/fake-gpu; fi
 
 # What the suite installs, and the images that takes.
@@ -41,6 +47,8 @@ case $suite in
     allocation | demo) ;;
     partition) values+=(--set gpu.partition=DPX) ;;
     upstream-dra) values+=(--set dra.enabled=false) exporter=false ;;
+    switch) if [ "$allocator" = dra ]; then exporter=false; else values+=(--set monitoring.enabled=false); fi ;;
+    nri) values+=(--set nri.enabled=true) exporter=false ;;
     profile) allocator=device-plugin values+=(--set "gpu.profile=$profile") exporter=false ;;
     telemetry) values+=(--set monitoring.enabled=false) ;;
     *) echo "unknown suite $suite" >&2; exit 1 ;;
@@ -64,6 +72,11 @@ case $backend in
         ;;
     *) echo "BACKEND must be nodes or cuse" >&2; exit 1 ;;
 esac
+if [ "$IMAGE_REGISTRY" != ghcr.io/mesutoezdil ]; then
+    # Before the others, so the cuse backend's image still wins.
+    values=(--set "image.repository=${MOCK_IMAGE%:*},dra.image.repository=${DRA_IMAGE%:*},metricsExporter.image=$EXPORTER_IMAGE"
+        ${values[@]+"${values[@]}"})
+fi
 
 section() { printf '\n=== %s\n' "$*"; }
 
@@ -165,9 +178,9 @@ case $suite in
         check python3 -u test/e2e/demo/dashboard.py
         check python3 -u test/e2e/demo/grafana.py
         if [ "$allocator" = dra ]; then
-            check INSTALL_DRIVER=0 DRA_NS=amd-mock test/e2e/dra/run.sh
+            check INSTALL_DRIVER=0 test/e2e/dra/run.sh
             check python3 -u test/e2e/dra/constraints.py
-            check DRA_NS=amd-mock python3 -u test/e2e/dra/lifecycle.py
+            check python3 -u test/e2e/dra/lifecycle.py
         fi
         check MODE="$allocator" python3 -u test/e2e/demo/workloads.py
         restart_checks
@@ -184,6 +197,15 @@ case $suite in
         install
         check python3 -u test/e2e/dra/partitions.py
         if [ "$backend" = cuse ]; then driver_checks PARTITION_MODE=DPX; fi
+        ;;
+    switch)
+        install
+        if [ "$allocator" = device-plugin ]; then check python3 -u test/e2e/profile/health.py; fi
+        check python3 -u test/e2e/profile/switch.py
+        ;;
+    nri)
+        install
+        check python3 -u test/e2e/nri/inject.py
         ;;
     profile)
         install

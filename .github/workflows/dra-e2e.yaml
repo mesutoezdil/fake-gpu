@@ -1,4 +1,5 @@
-# The default installation: DRA with the bundled driver, and with AMD's own chart.
+# The default installation: DRA with the bundled driver, and with AMD's own chart,
+# through upgrades to other GPUs, and next to the NRI plugin.
 name: dra-e2e
 on:
   pull_request:
@@ -39,5 +40,7 @@ jobs:
       jobs: |
         [
           {"suite": "allocation", "allocator": "dra"},
-          {"suite": "upstream-dra"}
+          {"suite": "upstream-dra"},
+          {"suite": "switch", "allocator": "dra"},
+          {"suite": "nri"}
         ]
