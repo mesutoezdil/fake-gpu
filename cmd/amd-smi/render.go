@@ -151,8 +151,8 @@ func human(b *strings.Builder, depth int, o obj) {
 		case []any:
 			b.WriteString(key + "\n")
 			for _, e := range v {
-				if e, ok := e.(obj); ok {
-					human(b, depth+1, e)
+				if o, ok := e.(obj); ok {
+					human(b, depth+1, o)
 				} else {
 					fmt.Fprintf(b, "%s    - %v\n", pad, e)
 				}

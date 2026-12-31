@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
@@ -143,6 +142,10 @@ func (s *Server) workload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, g)
 }
 
+// sameOrigin refuses changes another site's page asks for. Programs send none of
+// the headers it looks at.
+var sameOrigin = http.NewCrossOriginProtection()
+
 // ServeHTTP runs requests one at a time under the lock the simulator ticks
 // with. The client is read before and written to after, so a slow one holds
 // up nobody else.
@@ -151,8 +154,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.healthz(w, r)
 		return
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead && crossOrigin(r) {
-		http.Error(w, "cross-origin changes are refused", http.StatusForbidden)
+	if err := sameOrigin.Check(r); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
@@ -179,21 +182,6 @@ func postOnly(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// crossOrigin reports a request another site's page sent. Programs send
-// neither header. With go 1.25 in go.mod, http.CrossOriginProtection can
-// take this over.
-func crossOrigin(r *http.Request) bool {
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
-		return site != "same-origin" && site != "none"
-	}
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return false
-	}
-	u, err := url.Parse(origin)
-	return err != nil || u.Host != r.Host
-}
-
 // heldResponse keeps a reply in memory until the lock is released.
 type heldResponse struct {
 	http.ResponseWriter
@@ -203,13 +191,6 @@ type heldResponse struct {
 
 func (h *heldResponse) WriteHeader(code int)        { h.code = code }
 func (h *heldResponse) Write(b []byte) (int, error) { return h.body.Write(b) }
-
-// ListenAndServe serves on addr until it fails.
-func (s *Server) ListenAndServe(addr string) error {
-	log.Printf("API server listening on %s", addr)
-	server := &http.Server{Addr: addr, Handler: s, ReadHeaderTimeout: 5 * time.Second}
-	return server.ListenAndServe()
-}
 
 // option is an integer parameter an action or workload takes besides its GPU.
 type option struct {

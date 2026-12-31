@@ -469,3 +469,11 @@ func TestROCmSMI(t *testing.T) {
 		}
 	}
 }
+
+func TestHumanListsPlainValues(t *testing.T) {
+	var b strings.Builder
+	human(&b, 0, obj{{"modes", []any{"SPX", 2, obj{{"name", "x"}}}}})
+	if want := "MODES:\n    - SPX\n    - 2\n    NAME: x\n"; b.String() != want {
+		t.Errorf("got\n%swant\n%s", b.String(), want)
+	}
+}

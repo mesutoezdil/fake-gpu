@@ -98,8 +98,8 @@ func Sync(dir string, gpus []fleet.GPU) error {
 	return replace(dir, "count", fmt.Sprintf("%d\n", len(gpus)))
 }
 
-// Read loads the snapshots of every GPU dir counts, without the key lines:
-// the CLI has no use for them.
+// Read loads the snapshots of every GPU dir counts. Of the key lines it takes
+// only vram_type, the one the CLI prints.
 func Read(dir string) ([]fleet.GPU, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, "count"))
 	if err != nil {
