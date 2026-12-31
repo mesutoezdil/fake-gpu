@@ -11,7 +11,7 @@ metrics exporter then run against it unmodified, so you can test scheduling,
 monitoring and failure handling on a laptop or in CI. Nothing is computed:
 no GPU code runs, there is no VRAM behind the numbers, no ioctl that does anything.
 
-![the fake-gpu console: two cards under load, one throttling, one with retired pages, one with its xGMI link down](docs/img/console.png)
+![the fake-gpu console, a mixing desk with a strip per card: two faders pushed up, one card throttling, one with retired pages, one with its xGMI link down](docs/img/console.png)
 
 ## One minute, no cluster
 
@@ -29,19 +29,20 @@ fgpu fakegpuctl list
 
 ```text
 GPU  NAME                 STATUS          TEMP  POWER  UTIL  ECC  RETIRED
-0    AMD Instinct MI300X  healthy         84 C  737 W  98 %  0    0
-1    AMD Instinct MI300X  throttling      40 C  78 W   7 %   0    0
-2    AMD Instinct MI300X  page_retired    45 C  112 W  0 %   0    2
-3    AMD Instinct MI300X  healthy         44 C  110 W  0 %   0    0
-4    AMD Instinct MI300X  healthy         78 C  540 W  67 %  0    0
-5    AMD Instinct MI300X  xgmi_link_down  45 C  146 W  5 %   0    0
-6    AMD Instinct MI300X  healthy         46 C  148 W  6 %   0    0
-7    AMD Instinct MI300X  healthy         43 C  119 W  1 %   0    0
+0    AMD Instinct MI300X  healthy         86 C  695 W  92 %  0    0
+1    AMD Instinct MI300X  throttling      40 C  75 W   4 %   0    0
+2    AMD Instinct MI300X  page_retired    46 C  163 W  7 %   0    2
+3    AMD Instinct MI300X  healthy         46 C  123 W  0 %   0    0
+4    AMD Instinct MI300X  healthy         76 C  577 W  73 %  0    0
+5    AMD Instinct MI300X  xgmi_link_down  44 C  135 W  2 %   0    0
+6    AMD Instinct MI300X  healthy         48 C  166 W  7 %   0    0
+7    AMD Instinct MI300X  healthy         46 C  168 W  7 %   0    0
 ```
 
 That listing was taken 45 seconds after the commands. GPU 0 needs about that
-long to reach 84 C, because the lag is modelled; see [telemetry](#telemetry).
-The console above is on [localhost:8080](http://localhost:8080) and
+long to reach 86 C, because the lag is modelled; see [telemetry](#telemetry).
+The console above is on [localhost:8080](http://localhost:8080): a fader is the
+load of a card, a key a fault. And
 `fgpu amd-smi monitor` prints the same state the way AMD's tool lays it out.
 The container is unprivileged and leaves the host alone. Other containers read
 the same cards by mounting the `state` volume at `/var/lib/fake-gpu`.
@@ -74,7 +75,7 @@ Prometheus and Grafana fed by AMD's real exporter, follow the
 
 ## Faults
 
-Each fault is a POST to the agent. The dashboard buttons and
+Each fault is a POST to the agent. The console keys and
 `curl -X POST 'localhost:8080/api/actions/throttle?gpu=1'` toggle it: the same
 call again recovers the card. `fakegpuctl` and scenarios add `set=1`, which puts
 the card into the fault whatever state it was in, with exactly the `count` or

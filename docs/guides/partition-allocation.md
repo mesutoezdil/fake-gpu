@@ -83,7 +83,7 @@ separates the halves.
 
 - The mode is fixed when the agent starts. The API refuses to change it with
   status 409.
-- The partition buttons of the console, available on whole cards, change what
+- The selector "Split into" of the console, available on whole cards, changes what
   the console and the API list. Sysfs, SMI and the allocators keep the whole
   cards.
 - AMD SMI counts ECC errors per card, on its first half. An error injected into

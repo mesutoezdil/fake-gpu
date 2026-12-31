@@ -1,10 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 170" role="img" aria-label="F@k£ @₥Đ">
-  <rect width="760" height="170" rx="14" fill="#0c0d0b"/>
-  <rect x="1" y="1" width="758" height="168" rx="13" fill="none" stroke="#262a22" stroke-width="2"/>
-  <text x="380" y="112" text-anchor="middle" font-size="92" font-weight="700" letter-spacing="6"
-        font-family="'JetBrains Mono','SF Mono','DejaVu Sans Mono',Menlo,Consolas,monospace">
-    <tspan fill="#c8f135">F</tspan><tspan fill="#ffb224">@</tspan><tspan fill="#e9ecdf">k</tspan><tspan fill="#5fd3c9">£</tspan><tspan fill="#0c0d0b">_</tspan><tspan fill="#ffb224">@</tspan><tspan fill="#ff5a47">₥</tspan><tspan fill="#c8f135">Đ</tspan>
-  </text>
-  <text x="380" y="146" text-anchor="middle" font-size="15" letter-spacing="5" fill="#8a917c"
-        font-family="'JetBrains Mono','SF Mono','DejaVu Sans Mono',Menlo,Consolas,monospace">AMD INSTINCT, WITHOUT THE HARDWARE</text>
+  <rect width="760" height="170" rx="6" fill="#52646c"/>
+  <g transform="rotate(-1.2 300 85)">
+    <rect x="34" y="26" width="500" height="116" fill="#f3f0e4"/>
+    <text x="284" y="113" text-anchor="middle" font-size="84" font-weight="700" fill="#1d2429"
+          font-family="'Helvetica Neue',Helvetica,Arial,sans-serif">F@k£ @₥Đ</text>
+  </g>
+  <g fill="#35434a"><rect x="590" y="18" width="6" height="134"/><rect x="650" y="18" width="6" height="134"/><rect x="710" y="18" width="6" height="134"/></g>
+  <g fill="#fff"><rect x="571" y="30" width="44" height="28" rx="3"/><rect x="631" y="104" width="44" height="28" rx="3"/><rect x="691" y="62" width="44" height="28" rx="3"/></g>
+  <g fill="#c8321f"><rect x="571" y="42" width="44" height="4"/><rect x="631" y="116" width="44" height="4"/><rect x="691" y="74" width="44" height="4"/></g>
 </svg>
