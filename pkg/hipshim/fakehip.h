@@ -9,6 +9,13 @@
 
 #include <stddef.h>
 
+// For a host compiler HIP defines these to nothing, so shared helper functions
+// compile.
+#ifndef __host__
+#define __host__
+#define __device__
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
