@@ -30,7 +30,10 @@ typedef struct {
   int card;           // index in the state directory
   uint64_t unique_id; // from the KFD topology, 0 when it has none
   size_t total;       // VRAM in bytes
+  size_t other;       // VRAM in use that no HIP client holds
   size_t used;        // held by this process
+  int crashed;
+  int render_minor;   // 0 when the snapshot has none
   char name[128];
 } gpu_t;
 
@@ -129,7 +132,29 @@ static void shared_lock(int operation) {
     while (flock(shared_fd, operation) && errno == EINTR) {}
 }
 
-// Count only live clients while holding the shared directory lock.
+// read_card loads one snapshot; pkg/smistate documents its rows. A seventh row
+// holds the VRAM in use that no HIP client holds, in MiB. The used figure of
+// the first row includes HIP clients as of the last tick, so it cannot serve.
+static int read_card(int card, gpu_t *g) {
+  char path[512], status[32] = "";
+  snprintf(path, sizeof(path), "%s/smi/gpu%d", state_dir(), card);
+  FILE *f = fopen(path, "r");
+  if (!f)
+    return 0;
+  *g = (gpu_t){.card = card};
+  size_t total = 0, other = 0;
+  int ok = fscanf(f, "%*d %*d %*d %*d %*d %zu %*d %*d %*d\n%127[^\n]", &total, g->name) == 2;
+  int rest = fscanf(f, "%*s %*s %31s %*d %*d %*d %*d %*d %d %*d %*d %zu", status, &g->render_minor, &other);
+  (void)rest; // older snapshots end earlier
+  fclose(f);
+  g->total = total << 20;
+  g->other = other > total ? g->total : other << 20;
+  g->crashed = !strcmp(status, "crashed");
+  return ok;
+}
+
+// allocated sums what live clients hold on a card, this one included. Called
+// with the shared lock held.
 static size_t allocated(int gpu) {
   if (shared_fd < 0)
     return gpus[gpu].used;
@@ -171,7 +196,7 @@ static size_t allocated(int gpu) {
 }
 
 // kfd_node finds the topology node of a render device and its unique ID.
-static void kfd_node(gpu_t *g, int render_minor) {
+static void kfd_node(gpu_t *g) {
   for (int node = 0; node <= MAX_GPUS; node++) {
     char path[512], key[64], value[64];
     unsigned long long unique_id = 0, minor = 0;
@@ -186,29 +211,11 @@ static void kfd_node(gpu_t *g, int render_minor) {
         unique_id = strtoull(value, NULL, 0);
     }
     fclose(f);
-    if (minor == (unsigned long long)render_minor) {
+    if (minor == (unsigned long long)g->render_minor) {
       g->unique_id = unique_id;
       return;
     }
   }
-}
-
-// read_card loads one snapshot; pkg/smistate documents its rows.
-static int read_card(int card, gpu_t *g) {
-  char path[512];
-  snprintf(path, sizeof(path), "%s/smi/gpu%d", state_dir(), card);
-  FILE *f = fopen(path, "r");
-  if (!f)
-    return 0;
-  *g = (gpu_t){.card = card};
-  size_t mib;
-  int ok = fscanf(f, "%*d %*d %*d %*d %*d %zu %*d %*d %*d\n%127[^\n]", &mib, g->name) == 2;
-  g->total = mib << 20;
-  int minor;
-  if (ok && fscanf(f, "%*s %*s %*s %*d %*d %*d %*d %*d %d", &minor) == 1)
-    kfd_node(g, minor);
-  fclose(f);
-  return ok;
 }
 
 // next_token copies the text up to the next comma and steps over it. A token
@@ -330,9 +337,14 @@ static hipError_t load(void) {
     fclose(f);
   }
   static gpu_t all[MAX_GPUS];
-  for (int i = 0; i < count; i++)
-    if (!read_card(i, &all[i]))
+  for (int i = 0; i < count; i++) {
+    if (!read_card(i, &all[i])) {
       count = i; // the agent is switching to a profile with fewer cards
+      break;
+    }
+    if (all[i].render_minor)
+      kfd_node(&all[i]);
+  }
   int cards[MAX_GPUS];
   gpu_count = hip_filter(all, cards, rocr_filter(all, count, cards));
   for (int i = 0; i < gpu_count; i++)
@@ -359,6 +371,16 @@ static hipError_t load(void) {
   } // without a writable state directory the calls still work, unreported
   shared_lock(LOCK_UN);
   return hipSuccess;
+}
+
+// available re-reads the current card and returns its free VRAM. Called with the
+// shared lock held.
+static size_t available(gpu_t *now) {
+  const gpu_t *g = &gpus[current];
+  if (!read_card(g->card, now))
+    *now = *g;
+  size_t left = g->total - allocated(current);
+  return now->other < left ? left - now->other : 0;
 }
 
 // ENTER comes before any argument check: without a device HIP answers every call
@@ -443,11 +465,12 @@ hipError_t hipDeviceSynchronize(void) {
 
 hipError_t hipMemGetInfo(size_t *free_bytes, size_t *total) {
   ENTER();
+  gpu_t now;
   shared_lock(LOCK_EX);
   if (total)
     *total = gpus[current].total;
   if (free_bytes)
-    *free_bytes = gpus[current].total - allocated(current);
+    *free_bytes = available(&now);
   shared_lock(LOCK_UN);
   LEAVE(hipSuccess);
 }
@@ -460,7 +483,10 @@ hipError_t hipMalloc(void **ptr, size_t size) {
   if (size == 0)
     LEAVE(hipSuccess); // HIP hands back a null pointer for an empty request
   shared_lock(LOCK_EX);
-  if (size > gpus[current].total - allocated(current)) {
+  gpu_t now;
+  // Out of memory is the one error HIP has for a failed allocation, so a
+  // crashed card gives it too.
+  if (size > available(&now) || now.crashed) {
     shared_lock(LOCK_UN);
     LEAVE(hipErrorOutOfMemory);
   }

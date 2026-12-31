@@ -27,7 +27,7 @@ CHECK='
   trap '\''rm -rf "$build"'\'' EXIT
   cd "$build"
   gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o libfakehip.so "$src/pkg/hipshim/fakehip.c" -lpthread
-  for test in alloc bounds visibility shared fork sticky unlisted; do
+  for test in alloc bounds visibility shared fork sticky unlisted busy; do
     gcc -Wall -Wextra -Werror -I"$src/pkg/hipshim" "$src/test/container/hipshim/$test.c" -L. -lfakehip -o "$test"
   done
   g++ -Wall -Wextra -Werror -I"$src/pkg/hipshim" "$src/test/container/hipshim/typed.cpp" -L. -lfakehip -o typed
@@ -77,6 +77,11 @@ CHECK='
   ROCR_VISIBLE_DEVICES=3, ./visibility 1
   ROCR_VISIBLE_DEVICES= ./visibility 0
   ROCR_VISIBLE_DEVICES=all ./visibility 0
+  ./busy 196608
+  echo 157286 >> "$FAKE_GPU_STATE_DIR/smi/gpu0" # in use, but by no HIP client
+  ./busy 39322
+  sed "s/^healthy/crashed/" "$FAKE_GPU_STATE_DIR/smi/gpu0" > gpu0 && cat gpu0 > "$FAKE_GPU_STATE_DIR/smi/gpu0"
+  ./busy 0
   env -u HIP_VISIBLE_DEVICES FAKE_GPU_STATE_DIR=/nowhere ./visibility 0
   printf "45 120 750 0 0 32 0 500 1300\nAMD test\n" > "$FAKE_GPU_STATE_DIR/smi/gpu0"
   HIP_VISIBLE_DEVICES=0 ./shared
