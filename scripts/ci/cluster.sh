@@ -218,6 +218,9 @@ case $suite in
         install
         section "Replace the bundled monitoring"
         scripts/setup-monitoring.sh
+        # Helm does not wait for what the operator starts, and a port-forward
+        # to a pod that is not running ends at once.
+        kubectl -n monitoring wait prometheus/monitoring-kube-prometheus-prometheus --for condition=Available --timeout 5m
         forward monitoring monitoring-kube-prometheus-prometheus 19090:9090
         forward monitoring monitoring-grafana 13000:80
         telemetry_checks http://localhost:13000
