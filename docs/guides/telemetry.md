@@ -167,9 +167,9 @@ ALLOCATOR=dra python3 test/e2e/telemetry/attribution.py
 # Or ALLOCATOR=device-plugin on that installation.
 ```
 
-`test/container/smi_abi/run.sh` checks structure compatibility, units,
-enumeration, buffer bounds, ECC, graphics clocks, unsupported APIs and
-concurrent calls. `test/e2e/telemetry/pipeline.py` checks GPU identities and
+`test/container/smi_abi/run.sh` checks that the library exports every call of
+AMD's header, then units, enumeration, partitions, buffer bounds, ECC, clocks,
+unsupported APIs and concurrent calls, also under gcc's sanitizers. `test/e2e/telemetry/pipeline.py` checks GPU identities and
 values, VRAM units, target health, every per-GPU dashboard action including
 ECC injection and recovery, Grafana provisioning and every dashboard query.
 `test/e2e/telemetry/attribution.py` checks pod, namespace and container labels
@@ -197,10 +197,17 @@ is installed for every consumer. Header provenance is recorded in
 `pkg/mocksmi/UPSTREAM.md`; unsupported capabilities return AMD's
 `AMDSMI_STATUS_NOT_SUPPORTED`.
 
-Temperature APIs return millidegrees Celsius; the exporter presents Celsius.
-Memory-total/usage APIs return bytes, while AMD VRAM-info/usage structures use
-MiB. Power information uses watts; power-cap information uses microwatts. The
-dashboard converts the exporter's MiB VRAM values to bytes for display.
+Temperatures are in degrees Celsius. Memory-total/usage APIs return bytes, while
+AMD VRAM-info/usage structures use MiB. Power information uses watts, except
+its `power_limit` field, which is in microwatts like the power-cap information.
+The dashboard converts the exporter's MiB VRAM values to bytes for display.
+
+Values nothing simulates, such as video engine activity, PCIe error counters
+and xGMI traffic, carry AMD's "not available" marker, and the exporter leaves
+those series out. In DPX, only the first slice of a card names the partition
+modes and the card's ECC count covers both slices, which is how GPU Agent reads
+a partitioned GPU. An ECC error injected into the second slice therefore shows
+on the first.
 
 Human-readable profile IDs are converted into stable canonical hexadecimal
 UUIDs for AMD GPU Agent. GPU identity comes from the same profile PCI BDFs and
@@ -283,9 +290,10 @@ Maintainers build and publish both architectures and the chart with:
 
 ### Limits
 
-ASIC metadata, PCIe limits and clock ranges currently use MI300X constants;
-the live telemetry matrix uses the default MI300X profile. Other profiles are
-validated for allocation discovery, not complete exporter metadata fidelity.
+PCIe link speed and width are Gen5 x16 for every model. ASIC metadata and
+clock ranges come from the profile. The live telemetry matrix uses the default
+MI300X profile. Other profiles are validated for allocation discovery, not
+complete exporter metadata fidelity.
 
 This is simulated device telemetry. It does not demonstrate GPU computation,
 actual power draw, kernel driver behavior, or complete support for AMD SMI's

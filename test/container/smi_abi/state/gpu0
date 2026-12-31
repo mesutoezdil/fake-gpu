@@ -1,0 +1,17 @@
+49 90 375 0 150 98304 0 600 1300
+AMD Instinct MI300X
+6f744c42-1035-8074-8775-a3d28d47a93a
+0000:05:00.0
+healthy 0 0
+29857 152 90402 128 2100 1300
+slice 0
+gfx_min 500
+mem_min 900
+subsystem 1002 74a2
+compute DPX
+memory NPS2
+visible_vram 68719476736
+gtt 536870912000
+unique_id 9c4f000000000001
+vram_type hbm3
+driver 6.19.4
