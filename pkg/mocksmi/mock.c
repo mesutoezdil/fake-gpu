@@ -463,6 +463,39 @@ amdsmi_status_t amdsmi_get_violation_status(amdsmi_processor_handle handle, amds
   return AMDSMI_STATUS_SUCCESS;
 }
 
+// A crashed GPU has one fatal error record, any other none. AMD's exporter
+// calls a GPU unhealthy by its latest record, and the device plugin follows.
+amdsmi_status_t amdsmi_get_gpu_cper_entries(amdsmi_processor_handle handle, uint32_t severity_mask, char *data,
+                                            uint64_t *size, amdsmi_cper_hdr_t **headers, uint64_t *count,
+                                            uint64_t *cursor) {
+  QUERY(handle, data);
+  if (!size || !headers || !count || !cursor) return AMDSMI_STATUS_INVAL;
+  bool fatal = !strcmp(g.status, "crashed") && severity_mask & 1u << AMDSMI_CPER_SEV_FATAL && !*cursor;
+  if (fatal && (!*count || *size < sizeof **headers)) return AMDSMI_STATUS_OUT_OF_RESOURCES;
+  *count = fatal;
+  *size = fatal ? sizeof **headers : 0;
+  if (!fatal) return AMDSMI_STATUS_SUCCESS;
+
+  time_t now = time(NULL);
+  struct tm t;
+  gmtime_r(&now, &t);
+  amdsmi_cper_hdr_t record = {
+      .signature = {'C', 'P', 'E', 'R'},
+      .signature_end = UINT32_MAX,
+      .error_severity = AMDSMI_CPER_SEV_FATAL,
+      .cper_valid_bits.valid_bits.timestamp = 1,
+      .record_length = sizeof record,
+      .timestamp = {t.tm_sec, t.tm_min, t.tm_hour, 0, t.tm_mday, t.tm_mon + 1, t.tm_year % 100, 19 + t.tm_year / 100},
+      .creator_id = "amdgpu",
+      .record_id = "1",
+  };
+  memcpy(&record.notify_type, &(uint64_t){AMDSMI_CPER_NOTIFY_TYPE_MCE}, sizeof(uint64_t));
+  memcpy(data, &record, sizeof record);
+  headers[0] = (amdsmi_cper_hdr_t *)data;
+  *cursor = 1;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
 // ---- sensors ----
 
 amdsmi_status_t amdsmi_get_temp_metric(amdsmi_processor_handle handle, amdsmi_temperature_type_t sensor,

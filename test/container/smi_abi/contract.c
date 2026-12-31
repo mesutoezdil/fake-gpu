@@ -320,6 +320,38 @@ static void links(void) {
   set_status("gpu1", "xgmi_link_down", "ecc_error");
 }
 
+// A crash leaves one fatal record, read once per cursor and gone on recovery.
+static void error_records(void) {
+  char data[1024];
+  amdsmi_cper_hdr_t *record[4];
+  uint64_t size = sizeof data, count = 4, cursor = 0;
+  uint32_t fatal = 1u << AMDSMI_CPER_SEV_FATAL;
+  OK(amdsmi_get_gpu_cper_entries(gpu[0], fatal, data, &size, record, &count, &cursor));
+  EQ(count, 0);
+  EQ(size, 0);
+
+  set_status("gpu0", "healthy", "crashed");
+  size = sizeof data, count = 4;
+  OK(amdsmi_get_gpu_cper_entries(gpu[0], fatal, data, &size, record, &count, &cursor));
+  EQ(count, 1);
+  EQ(size, sizeof *record[0]);
+  if (count == 1) {
+    EQ(memcmp(record[0]->signature, "CPER", 4), 0);
+    EQ(record[0]->error_severity, AMDSMI_CPER_SEV_FATAL);
+    EQ(record[0]->record_length, size);
+    EQ(record[0]->timestamp.century, 20);
+  }
+  size = sizeof data, count = 4;
+  OK(amdsmi_get_gpu_cper_entries(gpu[0], fatal, data, &size, record, &count, &cursor));
+  EQ(count, 0);
+  size = sizeof data, count = 4, cursor = 0;
+  OK(amdsmi_get_gpu_cper_entries(gpu[0], ~fatal, data, &size, record, &count, &cursor));
+  EQ(count, 0);
+  size = 8, count = 4;
+  EQ(amdsmi_get_gpu_cper_entries(gpu[0], fatal, data, &size, record, &count, &cursor), AMDSMI_STATUS_OUT_OF_RESOURCES);
+  set_status("gpu0", "crashed", "healthy");
+}
+
 // Snapshots of agents before the key lines, and broken ones.
 static void odd_files(void) {
   char saved[4096];
@@ -394,6 +426,7 @@ int main(void) {
   memory();
   sensors();
   links();
+  error_records();
   odd_files();
   concurrency();
   amdsmi_free_name_value_pairs(NULL);
