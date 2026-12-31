@@ -1,0 +1,92 @@
+# The Grafana dashboard, which templates/_dashboard.tpl turns into JSON. A kind
+# is a Grafana panel without its query. Panels of a row share its width; field
+# overrides the kind's settings for the value.
+title: AMD GPUs
+kinds:
+  number:
+    type: stat
+    options: {graphMode: none}
+    fieldConfig: {defaults: {decimals: 0, color: {mode: fixed, fixedColor: text}}}
+  alarm: # red from one
+    type: stat
+    options: {graphMode: none, colorMode: background}
+    fieldConfig: {defaults: {decimals: 0, thresholds: {mode: absolute, steps: [{color: green, value: null}, {color: red, value: 1}]}}}
+  lines:
+    type: timeseries
+    options: {tooltip: {mode: multi, sort: desc}}
+    fieldConfig: {defaults: {min: 0, custom: {showPoints: never}}}
+  counts: # steps, since nothing lies between two errors
+    type: timeseries
+    options: {tooltip: {mode: multi, sort: desc}}
+    fieldConfig: {defaults: {min: 0, decimals: 0, custom: {showPoints: never, lineInterpolation: stepAfter}}}
+  fine: # 1 is good, 0 is not
+    type: state-timeline
+    options: {showValue: never, legend: {showLegend: false}}
+    fieldConfig: {defaults: {mappings: [{type: value, options: {"1": {text: "yes", color: green}, "0": {text: "no", color: red}}}]}}
+  wrong: # 0 is good, 1 is not
+    type: state-timeline
+    options: {showValue: never, legend: {showLegend: false}}
+    fieldConfig: {defaults: {mappings: [{type: value, options: {"0": {text: "no", color: green}, "1": {text: "yes", color: red}}}]}}
+  table:
+    type: table
+    options: {sortBy: [{displayName: GPU}]}
+    transformations:
+      - id: organize
+        options:
+          includeByName: {hostname: true, gpu_id: true, card_model: true, namespace: true, pod: true, container: true, Value: true}
+          indexByName: {hostname: 0, gpu_id: 1, card_model: 2, namespace: 3, pod: 4, container: 5, Value: 6}
+          renameByName: {hostname: Node, gpu_id: GPU, card_model: Card, namespace: Namespace, pod: Pod, container: Container, Value: Load}
+rows:
+  - height: 4
+    panels:
+      - {kind: number, title: GPUs, query: count(amd_gpu_total_vram)}
+      - {kind: number, title: Power, query: sum(amd_gpu_package_power), field: {unit: watt}}
+      - {kind: number, title: VRAM in use, query: 100 * sum(amd_gpu_used_vram) / sum(amd_gpu_total_vram), field: {unit: percent}}
+      - {kind: alarm, title: Unhealthy GPUs, query: sum(1 - amd_gpu_health)}
+      - {kind: alarm, title: Uncorrectable ECC errors, query: sum(amd_gpu_ecc_uncorrect_total)}
+  # What a fault changes, next to what it does to the load.
+  - height: 7
+    panels:
+      - kind: fine
+        title: Healthy
+        about: As AMD's exporter tells the device plugin. A GPU that is not healthy leaves the node's allocatable count.
+        query: amd_gpu_health
+      - {kind: wrong, title: Throttled, about: For heat or on request. From the agent., query: gpu_throttled}
+      - {kind: fine, title: xGMI links up, about: A link is down for both of its ends. From the agent., query: gpu_xgmi_link_up}
+  - height: 8
+    panels:
+      - {kind: lines, title: Load, query: amd_gpu_gfx_activity, field: {unit: percent, max: 100}}
+      - {kind: lines, title: Power per GPU, query: amd_gpu_package_power, field: {unit: watt}}
+  - height: 8
+    panels:
+      - kind: lines
+        title: Edge temperature
+        about: Every model slows down at 100 C.
+        query: amd_gpu_edge_temperature
+        field:
+          unit: celsius
+          custom: {thresholdsStyle: {mode: line}}
+          thresholds: {mode: absolute, steps: [{color: transparent, value: null}, {color: red, value: 100}]}
+      - kind: lines
+        title: Graphics clock
+        about: AMD's exporter calls it "system".
+        query: max by (hostname, gpu_id) (amd_gpu_clock{clock_type="system"})
+        field: {unit: rotmhz}
+  - height: 8
+    panels:
+      - {kind: lines, title: VRAM in use per GPU, query: amd_gpu_used_vram * 1048576, field: {unit: bytes}}
+      - kind: lines
+        title: Time throttled for heat
+        query: amd_gpu_violation_processor_hot_residency_percentage
+        field: {unit: percent, max: 100}
+  - height: 6
+    panels:
+      - {kind: counts, title: Uncorrectable ECC errors per GPU, query: amd_gpu_ecc_uncorrect_total}
+      - {kind: counts, title: Retired pages, about: From the agent., query: gpu_retired_pages}
+  - height: 9
+    panels:
+      - kind: table
+        title: Who holds which GPU
+        about: Namespace, pod and container come from kubelet and stay empty for a free GPU.
+        query: amd_gpu_gfx_activity
+        field: {unit: percent}

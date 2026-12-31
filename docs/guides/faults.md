@@ -20,7 +20,7 @@ fgpu fakegpuctl recover -gpu 3
 ```
 
 In the Docker mode the alias is the one from the
-[README](../../README.md#one-minute-no-cluster). The same calls work over HTTP:
+[README](../../README.md#try-it). The same calls work over HTTP:
 
 ```bash
 curl -X POST 'localhost:8080/api/actions/ecc-error?gpu=2&set=1'

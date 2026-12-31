@@ -38,7 +38,7 @@ data:
 {{- /* Grafana reads its data source and dashboard from files, so nothing has to be set up in the browser. */}}
 {{- $source := dict "name" "Prometheus" "uid" "prometheus" "type" "prometheus" "isDefault" true "url" (printf "http://%s:9090" $prometheus) }}
 {{- $folder := dict "name" "fake-gpu" "type" "file" "options" (dict "path" "/etc/grafana/provisioning/dashboards") }}
-{{- $board := index ($.Files.Get "files/grafana-dashboard.yaml" | fromYaml).data "fake-gpu-exporter.json" }}
+{{- $board := include "fake-gpu.dashboard" $ }}
 ---
 apiVersion: v1
 kind: Secret

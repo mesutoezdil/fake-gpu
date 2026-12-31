@@ -11,10 +11,47 @@ Pages are not reserved, so a 64 GiB allocation costs nothing until it is
 written. The limit is the card's VRAM. What a process holds appears as used VRAM
 in `amd-smi`, sysfs and Grafana until it frees it or exits.
 
+### What the library has
+
+The library has the device and memory half of the HIP runtime:
+`hipGetDeviceCount`, `hipGetDeviceProperties`, `hipSetDevice`, `hipMalloc`,
+`hipFree`, `hipMemcpy`, `hipMemset`, `hipMemGetInfo` and their neighbours, with
+the error codes HIP 6.4 returns. A program that only allocates and copies builds
+against `fakehip.h` and runs here:
+
+```c
+#include <fakehip.h>
+
+void *weights;
+if (hipMalloc(&weights, (size_t)64 << 30) == hipErrorOutOfMemory)
+    /* your out-of-memory path, testable without a GPU */;
+```
+
+Programs that share a writable state directory share the card's VRAM. With a
+read-only one, each program has the whole card and its usage shows nowhere. A forked child counts as a new program
+and does not inherit its parent's allocations. On a crashed card every
+allocation fails with `hipErrorOutOfMemory`.
+
+`ROCR_VISIBLE_DEVICES` picks cards first, and `HIP_VISIBLE_DEVICES`, or
+`CUDA_VISIBLE_DEVICES` when that is unset or empty, then narrows and reorders
+what is left. Both take indices and `GPU-<unique id>`, and both stop at the first
+invalid entry. They differ as in ROCm: an empty `ROCR_VISIBLE_DEVICES` hides
+every card while an empty `HIP_VISIBLE_DEVICES` hides none, and a repeated card
+ends the first list but is skipped in the second.
+
+`hipGetDeviceProperties` fills in name, unique ID, VRAM, compute units, clocks,
+PCI address, architecture, LDS size and wave size, plus the values HIP sets alike
+for every AMD device. The other fields are zero, among them registers, work-group
+limits, textures and caches. `gcnArchName` is the bare target, `gfx942`, without
+the `sramecc` and `xnack` suffixes. Two cards are peers when the KFD topology
+links them.
+
+For source that includes `hip/hip_runtime.h`, put a file of that name on the
+include path with the line `#include <fakehip.h>` in it. AMD's `device_query`
+sample builds and runs that way.
+
 There is no kernel launch and no `libamdhip64`. Programs have to be built
-against `fakehip.h`, or call the library directly. The
-[README](../../README.md#hip-memory) lists the functions, the visibility
-variables and the properties that are filled in.
+against `fakehip.h`, or call the library directly.
 
 ## In a pod
 

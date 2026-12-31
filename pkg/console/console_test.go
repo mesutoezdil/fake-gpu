@@ -354,8 +354,8 @@ func TestMetricsAndHealth(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	x.srv.ServeHTTP(rec, httptest.NewRequest("GET", "/api/system", nil))
-	if rec.Header().Get("Access-Control-Allow-Origin") != "*" || rec.Header().Get("Content-Type") != "application/json" {
-		t.Fatal("JSON headers")
+	if rec.Header().Get("Access-Control-Allow-Origin") != "" || rec.Header().Get("Content-Type") != "application/json" {
+		t.Fatal("not JSON, or another site may read it", rec.Header())
 	}
 }
 

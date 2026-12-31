@@ -14,13 +14,13 @@ helm upgrade --install monitoring oci://ghcr.io/prometheus-community/charts/kube
     --values "$ROOT/deploy/metrics-exporter/monitoring-values.yaml" \
     --set-file grafana.adminPassword=<(printf %s "${GRAFANA_ADMIN_PASSWORD:-fake-gpu}") \
     --wait --timeout 10m
-kubectl apply -f "$ROOT/deploy/metrics-exporter/grafana-dashboard.yaml"
 
 # Keeps the profile, allocator and anything else set at install time.
 helm upgrade --install fake-gpu "${FAKE_GPU_CHART:-oci://$IMAGE_REGISTRY/fake-gpu}" \
     --version "$CHART_VERSION" --namespace fake-gpu --create-namespace --reset-then-reuse-values \
     --set monitoring.enabled=false \
     --set metricsExporter.enabled=true --set metricsExporter.serviceMonitor.enabled=true \
+    --set metricsExporter.dashboard.enabled=true --set prometheus.serviceMonitor.enabled=true \
     --wait --timeout 10m
 
 echo "Grafana: kubectl -n monitoring port-forward svc/monitoring-grafana 3000:80"

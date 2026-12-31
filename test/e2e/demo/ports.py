@@ -29,21 +29,14 @@ def console():
     return len(gpus)
 
 
-def queries(panels):
-    """(title, PromQL) of all panels, those in collapsed rows included."""
-    for panel in panels:
-        yield from ((panel['title'], target['expr']) for target in panel.get('targets', []))
-        yield from queries(panel.get('panels', []))
-
-
 def grafana(count):
     site = e2e.Grafana(GRAFANA, 'fake-gpu')
     e2e.wait_for(lambda: site.get('/api/health')['database'] == 'ok', 'Grafana answers', timeout=180)
-    board = site.get('/api/dashboards/uid/fake-gpu-exporter')['dashboard']
+    board = site.get('/api/dashboards/uid/fake-gpu')['dashboard']
     e2e.wait_for(lambda: count in site.numbers('count(amd_gpu_health)'),
                  f"AMD's exporter reports {count} GPUs", timeout=180, interval=2)
     titles = []
-    for title, expr in queries(board['panels']):
+    for title, expr in [(p['title'], t['expr']) for p in board['panels'] for t in p['targets']]:
         e2e.wait_for(lambda expr=expr: site.has_data(expr), f'panel "{title}" has data', timeout=120, interval=2)
         titles.append(title)
     assert len(titles) > 10, titles

@@ -188,6 +188,15 @@
               "pattern": "^([0-9]+(ms|s|m|h))+$"
             }
           }
+        },
+        "dashboard": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
         }
       }
     },

@@ -11,60 +11,17 @@ this hook waits for the new agents and restarts the driver.
 {{- if ne $running (include "fake-gpu.configHash" .) }}
 {{- $name := printf "%s-dra-restart" $agent }}
 {{- $kubectl := printf "registry.k8s.io/kubectl:v%s.%s.0" (regexFind "[0-9]+" .Capabilities.KubeVersion.Major) (regexFind "[0-9]+" .Capabilities.KubeVersion.Minor) }}
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: {{ $name }}
-  namespace: {{ .Release.Namespace }}
-  annotations:
-    helm.sh/hook: post-upgrade
-    helm.sh/hook-weight: "-1"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: {{ $name }}
-  namespace: {{ .Release.Namespace }}
-  annotations:
-    helm.sh/hook: post-upgrade
-    helm.sh/hook-weight: "-1"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
-rules:
-  - apiGroups: [apps]
-    resources: [daemonsets]
-    verbs: [get, list, watch]
-  - apiGroups: [apps]
-    resources: [daemonsets]
-    resourceNames: [{{ $driver }}]
-    verbs: [patch]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: {{ $name }}
-  namespace: {{ .Release.Namespace }}
-  annotations:
-    helm.sh/hook: post-upgrade
-    helm.sh/hook-weight: "-1"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: {{ $name }}
-subjects:
-  - kind: ServiceAccount
-    name: {{ $name }}
-    namespace: {{ .Release.Namespace }}
+{{- $hook := dict "helm.sh/hook" "post-upgrade" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
+{{ include "fake-gpu.account" (dict "name" $name "namespace" .Release.Namespace "annotations" (merge (dict "helm.sh/hook-weight" "-1") $hook) "rules" (printf `
+- {apiGroups: [apps], resources: [daemonsets], verbs: [get, list, watch]}
+- {apiGroups: [apps], resources: [daemonsets], resourceNames: [%s], verbs: [patch]}` $driver)) }}
 ---
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ $name }}
   namespace: {{ .Release.Namespace }}
-  annotations:
-    helm.sh/hook: post-upgrade
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+  annotations: {{- toYaml $hook | nindent 4 }}
 spec:
   backoffLimit: 2
   template:

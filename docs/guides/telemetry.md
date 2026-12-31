@@ -22,7 +22,7 @@ its pod loses the history.
 ## Look at it
 
 Grafana is on [localhost:3000](http://localhost:3000), user `admin`, password
-`fake-gpu`. The dashboard is called "AMD GPU Fleet: Device Metrics Exporter". Give
+`fake-gpu`. The dashboard is called "AMD GPUs". Give
 it something to show:
 
 ```bash
@@ -83,10 +83,12 @@ ServiceMonitors:
 helm upgrade fake-gpu charts/fake-gpu -n fake-gpu --reuse-values \
     --set monitoring.enabled=false \
     --set metricsExporter.serviceMonitor.enabled=true \
+    --set metricsExporter.dashboard.enabled=true \
     --set prometheus.serviceMonitor.enabled=true
 ```
 
-The first monitor covers AMD's exporter, the second the agent. `prometheus` in
+One monitor covers AMD's exporter, the other the agent, and the dashboard comes as
+a ConfigMap that Grafana's sidecar finds. `prometheus` in
 this chart means the agent's metrics; `monitoring.prometheus` is the bundled
 server.
 

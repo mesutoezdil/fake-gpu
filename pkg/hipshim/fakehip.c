@@ -79,11 +79,16 @@ static void publish(void) {
   if (usage_fd < 0)
     return;
   char text[MAX_GPUS * 40];
-  int n = 0;
-  for (int i = 0; i < gpu_count; i++)
-    if (gpus[i].used)
-      n += snprintf(text + n, sizeof(text) - n, "%d %zu\n", gpus[i].card, gpus[i].used);
-  if (ftruncate(usage_fd, 0) == 0 && n > 0 && pwrite(usage_fd, text, n, 0) != n)
+  size_t n = 0;
+  for (int i = 0; i < gpu_count; i++) {
+    if (!gpus[i].used)
+      continue;
+    int line = snprintf(text + n, sizeof(text) - n, "%d %zu\n", gpus[i].card, gpus[i].used);
+    if (line < 0 || (size_t)line >= sizeof(text) - n)
+      break;
+    n += line;
+  }
+  if (ftruncate(usage_fd, 0) == 0 && n > 0 && pwrite(usage_fd, text, n, 0) != (ssize_t)n)
     fprintf(stderr, "fakehip: cannot publish usage: %s\n", strerror(errno));
 }
 

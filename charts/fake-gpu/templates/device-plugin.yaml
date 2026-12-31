@@ -1,5 +1,14 @@
 {{- if .Values.devicePlugin.enabled }}
 {{- $root := .Values.mockRootDir }}
+{{- $dirs := list
+    (dict "name" "kubelet" "at" "/var/lib/kubelet/device-plugins" "host" "/var/lib/kubelet/device-plugins")
+    (dict "name" "sys" "at" "/sys" "host" (print $root "/sys") "ro" true)
+    (dict "name" "dev" "at" "/dev" "host" (print $root "/dev")) }}
+{{- if .Values.metricsExporter.enabled }}
+{{- /* The exporter's health socket. Without it the plugin falls back to "some
+GPU is in the topology" for all of them. */}}
+{{- $dirs = append $dirs (dict "name" "health" "at" "/var/lib/amd-metrics-exporter" "host" (print $root "/health")) }}
+{{- end }}
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -33,29 +42,6 @@ spec:
             - -pulse=10
           securityContext:
             privileged: true
-          volumeMounts:
-            - name: kubelet
-              mountPath: /var/lib/kubelet/device-plugins
-            - name: sys
-              mountPath: /sys
-              readOnly: true
-            - name: dev
-              mountPath: /dev
-            {{- if .Values.metricsExporter.enabled }}
-            - name: health
-              mountPath: /var/lib/amd-metrics-exporter
-            {{- end }}
-      volumes:
-        - name: kubelet
-          hostPath: {path: /var/lib/kubelet/device-plugins}
-        - name: sys
-          hostPath: {path: {{ $root }}/sys, type: DirectoryOrCreate}
-        - name: dev
-          hostPath: {path: {{ $root }}/dev, type: DirectoryOrCreate}
-        {{- if .Values.metricsExporter.enabled }}
-        # The exporter's health socket. Without it the plugin falls back to
-        # "some GPU is in the topology" for all of them.
-        - name: health
-          hostPath: {path: {{ $root }}/health, type: DirectoryOrCreate}
-        {{- end }}
+          volumeMounts: {{- include "fake-gpu.mounts" $dirs | nindent 12 }}
+      volumes: {{- include "fake-gpu.volumes" $dirs | nindent 8 }}
 {{- end }}

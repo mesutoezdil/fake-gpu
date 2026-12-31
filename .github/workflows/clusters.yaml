@@ -1,8 +1,9 @@
-# The optional CUSE and libdrm backend, alone and under every allocator.
-name: driver-backend
+# Everything that needs AMD's components or a cluster. One entry of jobs is one
+# cluster; to run a single suite, use scripts/ci/cluster.sh.
+name: clusters
 on:
   pull_request:
-    paths-ignore: &no-effect-on-clusters
+    paths-ignore: &elsewhere
       - '**.md'
       - 'docs/**'
       - 'mkdocs.yml'
@@ -17,7 +18,7 @@ on:
       - 'NOTICE'
   push:
     branches: [main]
-    paths-ignore: *no-effect-on-clusters
+    paths-ignore: *elsewhere
   workflow_dispatch:
 
 permissions:
@@ -37,6 +38,25 @@ jobs:
     with:
       jobs: |
         [
+          {"suite": "allocation", "allocator": "dra"},
+          {"suite": "upstream-dra"},
+          {"suite": "switch", "allocator": "dra"},
+          {"suite": "nri"},
+          {"suite": "profile", "profile": "mi210"},
+          {"suite": "profile", "profile": "mi250x"},
+          {"suite": "profile", "profile": "mi300a"},
+          {"suite": "profile", "profile": "mi300x"},
+          {"suite": "profile", "profile": "mi325x"},
+          {"suite": "profile", "profile": "mi350x"},
+          {"suite": "profile", "profile": "mi355x"},
+          {"suite": "switch", "allocator": "device-plugin"},
+          {"suite": "partition"},
+          {"suite": "telemetry", "allocator": "dra"},
+          {"suite": "telemetry", "allocator": "device-plugin"},
+          {"suite": "telemetry", "allocator": "dra", "runner": "ubuntu-24.04-arm"},
+          {"suite": "telemetry", "allocator": "device-plugin", "runner": "ubuntu-24.04-arm"},
+          {"suite": "demo", "allocator": "dra"},
+          {"suite": "demo", "allocator": "device-plugin"},
           {"suite": "allocation", "allocator": "dra", "backend": "cuse"},
           {"suite": "allocation", "allocator": "device-plugin", "backend": "cuse"},
           {"suite": "partition", "backend": "cuse"},
@@ -49,6 +69,7 @@ jobs:
           {"suite": "profile", "backend": "cuse", "profile": "mi355x"}
         ]
 
+  # The CUSE driver without Kubernetes.
   native:
     strategy:
       fail-fast: false
@@ -66,3 +87,19 @@ jobs:
         env:
           CONTAINER_RUNTIME: docker
           DRIVER_IMAGE: local/fake-gpu-driver:test
+
+  # AMD's discovery code against the sysfs tree of every profile.
+  discovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: test/container/dra_discovery/run.sh
+      - run: test/container/dra_discovery/run.sh mi300x
+        env:
+          PARTITION_MODE: DPX

@@ -57,3 +57,56 @@ nodeSelector: {{- toYaml . | nindent 2 }}
 tolerations: {{- toYaml . | nindent 2 }}
 {{- end }}
 {{- end }}
+
+{{/*
+Directories of the node in a container, as a list of dicts: name, host, at,
+and optionally ro, propagate or must (it has to exist, else it is created).
+mounts is the container's side of it, volumes the pod's.
+*/}}
+{{- define "fake-gpu.mounts" -}}
+{{- range . }}
+- name: {{ .name }}
+  mountPath: {{ .at }}
+  {{- if .ro }}
+  readOnly: true
+  {{- end }}
+  {{- if .propagate }}
+  mountPropagation: Bidirectional
+  {{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "fake-gpu.volumes" -}}
+{{- range . }}
+- name: {{ .name }}
+  hostPath: {path: {{ .host }}, type: {{ ternary "Directory" "DirectoryOrCreate" (hasKey . "must") }}}
+{{- end }}
+{{- end }}
+
+{{/*
+A ServiceAccount with one role of its own. Takes a dict: name, namespace,
+rules, cluster (rules for the whole cluster), and annotations.
+*/}}
+{{- define "fake-gpu.account" -}}
+{{- $kind := ternary "ClusterRole" "Role" (hasKey . "cluster") }}
+{{- $role := ternary (printf "%s-%s" .name .namespace) .name (hasKey . "cluster") }}
+{{- $about := dict "name" $role "annotations" (.annotations | default dict) }}
+{{- if not .cluster }}
+{{- $_ := set $about "namespace" .namespace }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {{- dict "name" .name "namespace" .namespace "annotations" $about.annotations | toYaml | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: {{ $kind }}
+metadata: {{- toYaml $about | nindent 2 }}
+rules: {{- .rules | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: {{ $kind }}Binding
+metadata: {{- toYaml $about | nindent 2 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: {{ $kind }}, name: {{ $role }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ .name }}, namespace: {{ .namespace }}}
+{{- end }}

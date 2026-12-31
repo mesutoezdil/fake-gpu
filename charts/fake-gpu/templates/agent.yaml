@@ -2,6 +2,13 @@
 {{- $hash := include "fake-gpu.configHash" . }}
 {{- $image := include "fake-gpu.image" . }}
 {{- $root := .Values.mockRootDir }}
+{{- $cuse := .Values.driverMock.enabled }}
+{{- /* With CUSE not over /dev: what kubelet mounts there would reach the node too. */}}
+{{- $dirs := list
+    (dict "name" "root" "at" $root "host" $root "propagate" true)
+    (dict "name" "dev" "at" (ternary "/host-dev" "/dev" $cuse) "host" "/dev" "propagate" $cuse)
+    (dict "name" "etc-cdi" "at" "/etc/cdi" "host" "/etc/cdi")
+    (dict "name" "run-cdi" "at" "/var/run/cdi" "host" "/var/run/cdi") }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -38,7 +45,7 @@ spec:
             - --partition={{ include "fake-gpu.partition" . }}
             - --root={{ $root }}
             - --api=:{{ .Values.api.port }}
-            {{- if .Values.driverMock.enabled }}
+            {{- if $cuse }}
             - --device-backend=cuse
             - --cuse-host-dev=/host-dev
             {{- end }}
@@ -60,21 +67,7 @@ spec:
               mountPath: /etc/fake-gpu/config.yaml
               subPath: config.yaml
               readOnly: true
-            - name: root
-              mountPath: {{ $root }}
-              mountPropagation: Bidirectional
-            - name: dev
-              {{- if .Values.driverMock.enabled }}
-              # Not over /dev: what kubelet mounts there would reach the node too.
-              mountPath: /host-dev
-              mountPropagation: Bidirectional
-              {{- else }}
-              mountPath: /dev
-              {{- end }}
-            - name: etc-cdi
-              mountPath: /etc/cdi
-            - name: run-cdi
-              mountPath: /var/run/cdi
+            {{- include "fake-gpu.mounts" $dirs | nindent 12 }}
         {{- if .Values.nri.enabled }}
         - name: nri-plugin
           image: {{ $image }}
@@ -97,14 +90,7 @@ spec:
         - name: profile
           configMap:
             name: {{ $name }}
-        - name: root
-          hostPath: {path: {{ $root }}, type: DirectoryOrCreate}
-        - name: dev
-          hostPath: {path: /dev}
-        - name: etc-cdi
-          hostPath: {path: /etc/cdi, type: DirectoryOrCreate}
-        - name: run-cdi
-          hostPath: {path: /var/run/cdi, type: DirectoryOrCreate}
+        {{- include "fake-gpu.volumes" $dirs | nindent 8 }}
         {{- if .Values.nri.enabled }}
         - name: nri
           hostPath: {path: /var/run/nri}

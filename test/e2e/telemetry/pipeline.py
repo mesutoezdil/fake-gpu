@@ -80,10 +80,10 @@ def faults(gpu):
 
 
 def dashboard():
-    board = e2e.wait_for(lambda: grafana.get('/api/dashboards/uid/fake-gpu-exporter'), 'Grafana loads the dashboard',
+    board = e2e.wait_for(lambda: grafana.get('/api/dashboards/uid/fake-gpu'), 'Grafana loads the dashboard',
                          timeout=120, interval=2)['dashboard']
     source = grafana.get('/api/datasources/name/Prometheus')['uid']
-    panels = [p for p in board['panels'] if p.get('targets')]
+    panels = board['panels']
     empty = [p['title'] for p in panels for t in p['targets'] if not grafana.has_data(t['expr'], source)]
     assert panels and not empty, f'panels without data: {empty}'
     e2e.ok(f'{len(panels)} dashboard panels have data')
