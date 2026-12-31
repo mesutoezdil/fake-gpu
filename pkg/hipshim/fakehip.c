@@ -9,19 +9,30 @@
 #define _GNU_SOURCE
 #include "fakehip.h"
 
+#include <ctype.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #define MAX_GPUS 64
+
+typedef struct {
+  int card;           // index in the state directory
+  uint64_t unique_id; // from the KFD topology, 0 when it has none
+  size_t total;       // VRAM in bytes
+  size_t used;        // held by this process
+  char name[128];
+} gpu_t;
 
 typedef struct block {
   void *ptr;
@@ -33,10 +44,7 @@ typedef struct block {
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int ready;                      // 1 once the state directory was read
 static int gpu_count;                  // devices visible to this process
-static int physical[MAX_GPUS];         // visible ordinal -> fake-gpu index
-static size_t total_bytes[MAX_GPUS];   // by visible ordinal
-static size_t used_bytes[MAX_GPUS];    // held by this process
-static char names[MAX_GPUS][128];
+static gpu_t gpus[MAX_GPUS];           // by visible ordinal
 static block_t *blocks;                // ponytail: linked list, O(n) free; hash it if a workload holds thousands of live blocks
 static int usage_fd = -1;
 static int shared_fd = -1;
@@ -62,8 +70,8 @@ static void publish(void) {
   char text[MAX_GPUS * 40];
   int n = 0;
   for (int i = 0; i < gpu_count; i++)
-    if (used_bytes[i])
-      n += snprintf(text + n, sizeof(text) - n, "%d %zu\n", physical[i], used_bytes[i]);
+    if (gpus[i].used)
+      n += snprintf(text + n, sizeof(text) - n, "%d %zu\n", gpus[i].card, gpus[i].used);
   if (ftruncate(usage_fd, 0) == 0 && n > 0 && pwrite(usage_fd, text, n, 0) != n)
     fprintf(stderr, "fakehip: cannot publish usage: %s\n", strerror(errno));
 }
@@ -90,7 +98,6 @@ static void forked(void) {
     blocks = b->next;
     free(b);
   }
-  memset(used_bytes, 0, sizeof(used_bytes));
   ready = gpu_count = current = 0;
   pthread_mutex_unlock(&lock);
 }
@@ -107,12 +114,12 @@ static void shared_lock(int operation) {
 // Count only live clients while holding the shared directory lock.
 static size_t allocated(int gpu) {
   if (shared_fd < 0)
-    return used_bytes[gpu];
+    return gpus[gpu].used;
   char dir[512], path[1024];
   snprintf(dir, sizeof(dir), "%s/hip", state_dir());
   DIR *d = opendir(dir);
   if (!d)
-    return used_bytes[gpu];
+    return gpus[gpu].used;
   size_t sum = 0;
   struct dirent *entry;
   while ((entry = readdir(d))) {
@@ -125,11 +132,11 @@ static size_t allocated(int gpu) {
     if (flock(fileno(f), LOCK_EX | LOCK_NB) == 0) {
       unlink(path);
     } else if (errno == EWOULDBLOCK) {
-      int physical_gpu;
+      int card;
       size_t bytes;
-      while (fscanf(f, "%d %zu", &physical_gpu, &bytes) == 2)
-        if (physical_gpu == physical[gpu]) {
-          size_t room = total_bytes[gpu] - sum;
+      while (fscanf(f, "%d %zu", &card, &bytes) == 2)
+        if (card == gpus[gpu].card) {
+          size_t room = gpus[gpu].total - sum;
           sum += bytes > room ? room : bytes;
         }
     }
@@ -137,6 +144,151 @@ static size_t allocated(int gpu) {
   }
   closedir(d);
   return sum;
+}
+
+// kfd_node finds the topology node of a render device and its unique ID.
+static void kfd_node(gpu_t *g, int render_minor) {
+  for (int node = 0; node <= MAX_GPUS; node++) {
+    char path[512], key[64], value[64];
+    unsigned long long unique_id = 0, minor = 0;
+    snprintf(path, sizeof(path), "%s/sys/class/kfd/kfd/topology/nodes/%d/properties", state_dir(), node);
+    FILE *f = fopen(path, "r");
+    if (!f)
+      return;
+    while (fscanf(f, "%63s %63s", key, value) == 2) {
+      if (!strcmp(key, "drm_render_minor"))
+        minor = strtoull(value, NULL, 0);
+      else if (!strcmp(key, "unique_id"))
+        unique_id = strtoull(value, NULL, 0);
+    }
+    fclose(f);
+    if (minor == (unsigned long long)render_minor) {
+      g->unique_id = unique_id;
+      return;
+    }
+  }
+}
+
+// read_card loads one snapshot; pkg/smistate documents its rows.
+static int read_card(int card, gpu_t *g) {
+  char path[512];
+  snprintf(path, sizeof(path), "%s/smi/gpu%d", state_dir(), card);
+  FILE *f = fopen(path, "r");
+  if (!f)
+    return 0;
+  *g = (gpu_t){.card = card};
+  size_t mib;
+  int ok = fscanf(f, "%*d %*d %*d %*d %*d %zu %*d %*d %*d\n%127[^\n]", &mib, g->name) == 2;
+  g->total = mib << 20;
+  int minor;
+  if (ok && fscanf(f, "%*s %*s %*s %*d %*d %*d %*d %*d %d", &minor) == 1)
+    kfd_node(g, minor);
+  fclose(f);
+  return ok;
+}
+
+// next_token copies the text up to the next comma and steps over it. A token
+// that does not fit is no valid device either way.
+static int next_token(const char **list, char tok[32]) {
+  if (!**list)
+    return 0;
+  size_t n = strcspn(*list, ",");
+  snprintf(tok, 32, "%.*s", n < 32 ? (int)n : 1, n < 32 ? *list : "?");
+  *list += n + ((*list)[n] == ',');
+  return 1;
+}
+
+static int listed(const int *list, int n, int value) {
+  for (int i = 0; i < n; i++)
+    if (list[i] == value)
+      return 1;
+  return 0;
+}
+
+// rocr_index resolves one ROCR_VISIBLE_DEVICES token the way ROCr's RvdFilter
+// does: an index in any base strtol knows, or the start of exactly one UUID.
+static int rocr_index(const char *tok, const gpu_t *all, int count) {
+  if (toupper((unsigned char)*tok) != 'G') {
+    char *end;
+    long index = strtol(tok, &end, 0);
+    return !*end && index >= 0 && index < count ? (int)index : -1;
+  }
+  size_t len = strlen(tok);
+  int found = -1;
+  for (int i = 0; i < count && len >= 5; i++) {
+    char uuid[32];
+    snprintf(uuid, sizeof(uuid), "GPU-%016llx", (unsigned long long)all[i].unique_id);
+    if (!all[i].unique_id || strncasecmp(tok, uuid, len))
+      continue;
+    if (found >= 0)
+      return -1;
+    found = i;
+  }
+  return found;
+}
+
+static char *trim(char *s) {
+  while (isspace((unsigned char)*s))
+    s++;
+  for (size_t n = strlen(s); n && isspace((unsigned char)s[n - 1]); n--)
+    s[n - 1] = 0;
+  return s;
+}
+
+// rocr_filter lists the cards ROCr would surface. Unset means all, empty means
+// none, and the first token that is invalid or repeated ends the list. An empty
+// token before the end makes hsa_init fail, which leaves none.
+static int rocr_filter(const gpu_t *all, int count, int *cards) {
+  const char *list = getenv("ROCR_VISIBLE_DEVICES");
+  int n = 0;
+  if (!list) {
+    for (; n < count; n++)
+      cards[n] = n;
+    return n;
+  }
+  char tok[32];
+  while (n < count && next_token(&list, tok)) {
+    char *name = trim(tok);
+    if (!*name)
+      return 0;
+    int index = rocr_index(name, all, count);
+    if (index < 0 || listed(cards, n, index))
+      break;
+    cards[n++] = index;
+  }
+  return n;
+}
+
+// hip_index resolves one HIP_VISIBLE_DEVICES token among the cards ROCr left: a
+// plain decimal index, or any part of a UUID that contains "GPU-".
+static int hip_index(const char *tok, const gpu_t *all, const int *cards, int count) {
+  for (int i = 0; i < count; i++) {
+    char text[32];
+    snprintf(text, sizeof(text), "%d", i);
+    if (!strcmp(tok, text))
+      return i;
+    snprintf(text, sizeof(text), "GPU-%016llx", (unsigned long long)all[cards[i]].unique_id);
+    if (all[cards[i]].unique_id && strstr(tok, "GPU-") && strstr(text, tok))
+      return i;
+  }
+  return -1;
+}
+
+// hip_filter narrows and reorders what ROCr left, as HIP does in
+// rocdevice.cpp: an invalid token ends the list, a repeated one is skipped.
+static int hip_filter(const gpu_t *all, int *cards, int count) {
+  const char *list = getenv("HIP_VISIBLE_DEVICES");
+  if (!list || !*list)
+    list = getenv("CUDA_VISIBLE_DEVICES");
+  if (!list || !*list)
+    return count;
+  int chosen[MAX_GPUS], n = 0, index;
+  char tok[32];
+  while (next_token(&list, tok) && (index = hip_index(tok, all, cards, count)) >= 0)
+    if (!listed(chosen, n, cards[index]))
+      chosen[n++] = cards[index];
+  memcpy(cards, chosen, sizeof(*cards) * (size_t)n);
+  return n;
 }
 
 // load reads the device list once. Called with the lock held.
@@ -147,59 +299,20 @@ static hipError_t load(void) {
   char path[512];
   snprintf(path, sizeof(path), "%s/smi/count", state_dir());
   FILE *f = fopen(path, "r");
-  int all = 0;
-  if (!f || fscanf(f, "%d", &all) != 1 || all < 1 || all > MAX_GPUS) {
-    if (f)
-      fclose(f);
-    return hipErrorNoDevice;
-  }
-  fclose(f);
-
-  // HIP_VISIBLE_DEVICES narrows and reorders the devices, as in real HIP.
-  int chosen[MAX_GPUS], n = 0;
-  const char *visible = getenv("HIP_VISIBLE_DEVICES");
-  if (visible && *visible) {
-    const char *tok = visible;
-    while (*tok && n < MAX_GPUS) {
-      char *end;
-      errno = 0;
-      long idx = strtol(tok, &end, 10);
-      if (errno || end == tok || (*end && *end != ',') || idx < 0 || idx >= all)
-        break;
-      char canonical[16];
-      int len = snprintf(canonical, sizeof(canonical), "%ld", idx);
-      if (end - tok != len || strncmp(tok, canonical, (size_t)len))
-        break;
-      int duplicate = 0;
-      for (int i = 0; i < n; i++)
-        if (chosen[i] == idx)
-          duplicate = 1;
-      if (!duplicate)
-        chosen[n++] = (int)idx;
-      if (!*end)
-        break;
-      tok = end + 1;
-    }
-  } else {
-    for (; n < all; n++)
-      chosen[n] = n;
-  }
-
-  for (int i = 0; i < n; i++) {
-    snprintf(path, sizeof(path), "%s/smi/gpu%d", state_dir(), chosen[i]);
-    if (!(f = fopen(path, "r")))
-      continue;
-    int v[9];
-    char name[128] = "";
-    if (fscanf(f, "%d %d %d %d %d %d %d %d %d\n%127[^\n]", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6],
-               &v[7], &v[8], name) == 10) {
-      physical[gpu_count] = chosen[i];
-      total_bytes[gpu_count] = (size_t)v[5] << 20; // sixth value is total VRAM in MiB
-      snprintf(names[gpu_count], sizeof(names[0]), "%s", name);
-      gpu_count++;
-    }
+  int count = 0;
+  if (f) {
+    if (fscanf(f, "%d", &count) != 1 || count > MAX_GPUS)
+      count = 0;
     fclose(f);
   }
+  static gpu_t all[MAX_GPUS];
+  for (int i = 0; i < count; i++)
+    if (!read_card(i, &all[i]))
+      count = i; // the agent is switching to a profile with fewer cards
+  int cards[MAX_GPUS];
+  gpu_count = hip_filter(all, cards, rocr_filter(all, count, cards));
+  for (int i = 0; i < gpu_count; i++)
+    gpus[i] = all[cards[i]];
   if (!gpu_count)
     return hipErrorNoDevice;
 
@@ -287,7 +400,7 @@ hipError_t hipDeviceGetName(char *name, int len, hipDevice_t device) {
   ENTER();
   if (device < 0 || device >= gpu_count)
     LEAVE(hipErrorInvalidDevice);
-  snprintf(name, (size_t)len, "%s", names[device]);
+  snprintf(name, (size_t)len, "%s", gpus[device].name);
   LEAVE(hipSuccess);
 }
 
@@ -297,7 +410,7 @@ hipError_t hipDeviceTotalMem(size_t *bytes, hipDevice_t device) {
   ENTER();
   if (device < 0 || device >= gpu_count)
     LEAVE(hipErrorInvalidDevice);
-  *bytes = total_bytes[device];
+  *bytes = gpus[device].total;
   LEAVE(hipSuccess);
 }
 
@@ -310,9 +423,9 @@ hipError_t hipMemGetInfo(size_t *free_bytes, size_t *total) {
   ENTER();
   shared_lock(LOCK_EX);
   if (total)
-    *total = total_bytes[current];
+    *total = gpus[current].total;
   if (free_bytes)
-    *free_bytes = total_bytes[current] - allocated(current);
+    *free_bytes = gpus[current].total - allocated(current);
   shared_lock(LOCK_UN);
   LEAVE(hipSuccess);
 }
@@ -325,7 +438,7 @@ hipError_t hipMalloc(void **ptr, size_t size) {
   if (size == 0)
     LEAVE(hipSuccess); // HIP hands back a null pointer for an empty request
   shared_lock(LOCK_EX);
-  if (size > total_bytes[current] - allocated(current)) {
+  if (size > gpus[current].total - allocated(current)) {
     shared_lock(LOCK_UN);
     LEAVE(hipErrorOutOfMemory);
   }
@@ -340,7 +453,7 @@ hipError_t hipMalloc(void **ptr, size_t size) {
   }
   *b = (block_t){.ptr = mem, .size = size, .gpu = current, .next = blocks};
   blocks = b;
-  used_bytes[current] += size;
+  gpus[current].used += size;
   publish();
   shared_lock(LOCK_UN);
   *ptr = mem;
@@ -357,7 +470,7 @@ hipError_t hipFree(void *ptr) {
       continue;
     *at = b->next;
     shared_lock(LOCK_EX);
-    used_bytes[b->gpu] -= b->size;
+    gpus[b->gpu].used -= b->size;
     munmap(b->ptr, b->size);
     free(b);
     publish();

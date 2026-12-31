@@ -9,14 +9,17 @@ int main(int argc, char **argv) {
   int want = atoi(argv[1]), count = -1;
   assert(hipGetDeviceCount(&count) == hipSuccess);
   if (count != want) {
-    fprintf(stderr, "visibility %s: got %d devices, want %d\n",
-            getenv("HIP_VISIBLE_DEVICES") ? getenv("HIP_VISIBLE_DEVICES") : "unset", count, want);
+    const char *rocr = getenv("ROCR_VISIBLE_DEVICES"), *hip = getenv("HIP_VISIBLE_DEVICES");
+    fprintf(stderr, "ROCR_VISIBLE_DEVICES=%s HIP_VISIBLE_DEVICES=%s: got %d devices, want %d\n",
+            rocr ? rocr : "(unset)", hip ? hip : "(unset)", count, want);
     return 1;
   }
   if (!count) {
     assert(hipInit(0) == hipErrorNoDevice);
     return 0;
   }
+  // The third argument is the VRAM of the last device in MiB, which tells one
+  // card of the fixture from the others.
   if (argc == 3) {
     size_t total = 0;
     assert(hipDeviceTotalMem(&total, count - 1) == hipSuccess);

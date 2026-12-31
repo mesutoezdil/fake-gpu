@@ -7,8 +7,17 @@ trap 'rm -rf "$FIXTURE"' EXIT
 mkdir -p "$FIXTURE/smi" "$FIXTURE/hip" && chmod 777 "$FIXTURE" "$FIXTURE/hip"
 printf '8\n' > "$FIXTURE/smi/count"
 for i in 0 1 2 3 4 5 6 7; do
-  printf '45 120 750 0 300 196608 0 500 1300\nAMD Instinct MI300X\n00000000-0000-0000-0000-00000000000%d\n0000:05:00.0\nhealthy 0 0\n' "$i" > "$FIXTURE/smi/gpu$i"
+  printf '45 120 750 0 300 196608 0 500 1300\nAMD Instinct MI300X\n00000000-0000-0000-0000-00000000000%d\n0000:0%d:00.0\nhealthy 0 0\n29857 304 90402 %d 2100 1300\n' \
+    "$i" "$((i + 1))" "$((128 + i))" > "$FIXTURE/smi/gpu$i"
+  # KFD node 0 is the CPU. Unique IDs are printed in decimal and exceed 2^63;
+  # in hex they are 9c4f000000000000 to 9c4f000000000007.
+  node="$FIXTURE/sys/class/kfd/kfd/topology/nodes/$((i + 1))"
+  mkdir -p "$node"
+  printf 'simd_count 1216\ncapability 0x00002b3a\ndrm_render_minor %d\nunique_id 1126322119307689984%d\n' \
+    "$((128 + i))" "$i" > "$node/properties"
 done
+mkdir -p "$FIXTURE/sys/class/kfd/kfd/topology/nodes/0"
+printf 'cpu_cores_count 8\nsimd_count 0\n' > "$FIXTURE/sys/class/kfd/kfd/topology/nodes/0/properties"
 # Expanded by the test shell, including inside the compiler container.
 # shellcheck disable=SC2016
 CHECK='
@@ -37,8 +46,29 @@ CHECK='
   HIP_VISIBLE_DEVICES=2,8,5 ./visibility 1
   HIP_VISIBLE_DEVICES=2,2,5 ./visibility 2
   HIP_VISIBLE_DEVICES=2,,5 ./visibility 1
-  printf "45 120 750 0 300 65536 0 500 1300\nAMD Instinct MI210\n" > "$FAKE_GPU_STATE_DIR/smi/gpu2"
+  sed "1s/196608/65536/" "$FAKE_GPU_STATE_DIR/smi/gpu2" > gpu2 && cat gpu2 > "$FAKE_GPU_STATE_DIR/smi/gpu2"
   HIP_VISIBLE_DEVICES=5,2 ./visibility 2 65536
+  HIP_VISIBLE_DEVICES= CUDA_VISIBLE_DEVICES=5,2 ./visibility 2 65536
+  HIP_VISIBLE_DEVICES=2 CUDA_VISIBLE_DEVICES=5,3 ./visibility 1 65536
+  HIP_VISIBLE_DEVICES=5,GPU-9c4f000000000002 ./visibility 2 65536
+  HIP_VISIBLE_DEVICES=GPU-9C4F000000000002 ./visibility 0
+  HIP_VISIBLE_DEVICES=5,GPU-1 ./visibility 1
+  ROCR_VISIBLE_DEVICES=2 ./visibility 1 65536
+  ROCR_VISIBLE_DEVICES=5,2 ./visibility 2 65536
+  ROCR_VISIBLE_DEVICES=5,2 HIP_VISIBLE_DEVICES=1 ./visibility 1 65536
+  ROCR_VISIBLE_DEVICES=5,2 HIP_VISIBLE_DEVICES=5 ./visibility 0
+  ROCR_VISIBLE_DEVICES=5,2 HIP_VISIBLE_DEVICES=GPU-9c4f000000000002 ./visibility 1 65536
+  ROCR_VISIBLE_DEVICES=5,2 HIP_VISIBLE_DEVICES=GPU-9c4f000000000003 ./visibility 0
+  ROCR_VISIBLE_DEVICES=" 5 , 0x2 " ./visibility 2 65536
+  ROCR_VISIBLE_DEVICES=gpu-9C4F000000000002 ./visibility 1 65536
+  ROCR_VISIBLE_DEVICES=GPU-9c4f ./visibility 0
+  ROCR_VISIBLE_DEVICES=GPU ./visibility 0
+  ROCR_VISIBLE_DEVICES=3,3,5 ./visibility 1
+  ROCR_VISIBLE_DEVICES=3,8,5 ./visibility 1
+  ROCR_VISIBLE_DEVICES=3,,5 ./visibility 0
+  ROCR_VISIBLE_DEVICES=3, ./visibility 1
+  ROCR_VISIBLE_DEVICES= ./visibility 0
+  ROCR_VISIBLE_DEVICES=all ./visibility 0
   env -u HIP_VISIBLE_DEVICES FAKE_GPU_STATE_DIR=/nowhere ./visibility 0
   printf "45 120 750 0 0 32 0 500 1300\nAMD test\n" > "$FAKE_GPU_STATE_DIR/smi/gpu0"
   HIP_VISIBLE_DEVICES=0 ./shared
