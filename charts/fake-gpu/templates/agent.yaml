@@ -40,6 +40,7 @@ spec:
             - --api=:{{ .Values.api.port }}
             {{- if .Values.driverMock.enabled }}
             - --device-backend=cuse
+            - --cuse-host-dev=/host-dev
             {{- end }}
             {{- if .Values.kernelLog.enabled }}
             - --kernel-log=/dev/kmsg
@@ -63,9 +64,12 @@ spec:
               mountPath: {{ $root }}
               mountPropagation: Bidirectional
             - name: dev
-              mountPath: /dev
               {{- if .Values.driverMock.enabled }}
+              # Not over /dev: what kubelet mounts there would reach the node too.
+              mountPath: /host-dev
               mountPropagation: Bidirectional
+              {{- else }}
+              mountPath: /dev
               {{- end }}
             - name: etc-cdi
               mountPath: /etc/cdi

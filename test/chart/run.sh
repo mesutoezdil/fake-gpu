@@ -62,3 +62,5 @@ pass "every agent metric Prometheus keeps has a panel"
 cmp -s "$ROOT/deploy/metrics-exporter/grafana-dashboard.yaml" "$ROOT/charts/fake-gpu/files/grafana-dashboard.yaml" ||
     fail "the two monitoring stacks have different dashboards"
 pass "both monitoring stacks use one dashboard"
+
+for check in dra demo driver_mock; do "$ROOT/test/chart/$check.sh"; done
