@@ -714,14 +714,15 @@ func TestTelemetry(t *testing.T) {
 		}
 	}
 	g := fleet.FromProfile(p, "mi300x")[0]
-	g.Util, g.MemUsedMB, g.TempC, g.PowerW, g.GFXClockMHz = 91, 4096, 70, 600, 2050
+	g.Util, g.MemUsedMB, g.TempC, g.PowerW, g.GFXClockMHz, g.MemClockMHz = 91, 4096, 70, 600, 2050, 1100
 	if err := tree.Telemetry(&g); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{
 		"gpu_busy_percent": "91", "mem_info_vram_used": "4294967296", "mem_info_vis_vram_used": "4294967296",
 		"hwmon/hwmon0/temp1_input": "70000", "hwmon/hwmon0/temp2_input": "76000", "hwmon/hwmon0/temp3_input": "66000",
-		"hwmon/hwmon0/power1_average": "600000000", "hwmon/hwmon0/freq1_input": "2050000000", "pp_dpm_sclk": "0: 500Mhz\n1: 2100Mhz *",
+		"hwmon/hwmon0/power1_average": "600000000", "hwmon/hwmon0/freq1_input": "2050000000", "pp_dpm_sclk": "0: 500Mhz\n1: 2050Mhz *\n2: 2100Mhz",
+		"pp_dpm_mclk": "0: 900Mhz\n1: 1100Mhz *\n2: 1300Mhz", "hwmon/hwmon0/freq2_input": "1100000000",
 	} {
 		if got := attr(name); got != want {
 			t.Errorf("live %s = %q, want %q", name, got, want)
@@ -741,7 +742,7 @@ func TestFormatting(t *testing.T) {
 	for _, c := range []struct {
 		lo, hi, cur uint32
 		want        string
-	}{{0, 2100, 0, "0: 2100Mhz *"}, {2100, 2100, 0, "0: 2100Mhz *"}, {500, 2100, 500, "0: 500Mhz *\n1: 2100Mhz"}, {500, 2100, 1300, "0: 500Mhz\n1: 2100Mhz *"}} {
+	}{{0, 2100, 0, "0: 2100Mhz *"}, {2100, 2100, 0, "0: 2100Mhz *"}, {500, 2100, 500, "0: 500Mhz *\n1: 2100Mhz"}, {500, 2100, 1400, "0: 500Mhz\n1: 1400Mhz *\n2: 2100Mhz"}, {500, 2100, 2200, "0: 500Mhz\n1: 2100Mhz *"}} {
 		if got := dpm(c.lo, c.hi, c.cur); got != c.want {
 			t.Errorf("dpm(%d, %d, %d) = %q", c.lo, c.hi, c.cur, got)
 		}

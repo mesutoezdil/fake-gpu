@@ -60,6 +60,7 @@ func (t *Tree) telemetry(g *fleet.GPU, d profile.Device) error {
 		"mem_info_vram_used":          fmt.Sprint(uint64(g.MemUsedMB) << 20),
 		"mem_info_vis_vram_used":      fmt.Sprint(uint64(g.MemUsedMB) << 20),
 		"pp_dpm_sclk":                 dpm(clocks.GFXMin, clocks.GFXMax, uint32(g.GFXClockMHz)),
+		"pp_dpm_mclk":                 dpm(clocks.MemMin, clocks.MemMax, uint32(g.MemClockMHz)),
 		"hwmon/hwmon0/temp1_input":    fmt.Sprint(g.TempC * 1000),
 		"hwmon/hwmon0/temp2_input":    fmt.Sprint(hotspot(g.TempC) * 1000),
 		"hwmon/hwmon0/temp3_input":    fmt.Sprint(max(g.TempC-4, 0) * 1000),

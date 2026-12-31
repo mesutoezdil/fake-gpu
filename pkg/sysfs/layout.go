@@ -423,13 +423,16 @@ func linkSpeed(gen uint32) string {
 	return speeds[gen]
 }
 
-// dpm is a pp_dpm_* table; the star marks the level in use.
+// dpm is a pp_dpm_* table; the star marks the clock in use. Between the two
+// ends the driver inserts it as a level of its own.
 func dpm(lo, hi, current uint32) string {
-	if lo == 0 || lo >= hi {
+	switch {
+	case lo == 0 || lo >= hi:
 		return fmt.Sprintf("0: %dMhz *", max(lo, hi))
-	}
-	if 2*uint64(current) >= uint64(lo)+uint64(hi) {
+	case current <= lo:
+		return fmt.Sprintf("0: %dMhz *\n1: %dMhz", lo, hi)
+	case current >= hi:
 		return fmt.Sprintf("0: %dMhz\n1: %dMhz *", lo, hi)
 	}
-	return fmt.Sprintf("0: %dMhz *\n1: %dMhz", lo, hi)
+	return fmt.Sprintf("0: %dMhz\n1: %dMhz *\n2: %dMhz", lo, current, hi)
 }
