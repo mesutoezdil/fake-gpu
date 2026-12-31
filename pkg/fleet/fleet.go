@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 )
@@ -12,6 +14,13 @@ import (
 var (
 	ErrNotFound = errors.New("gpu not found")
 	ErrCrashed  = errors.New("gpu is crashed; recover it first")
+)
+
+const (
+	maxTempC = 200
+	// maxValue bounds the other readings, so that none overflows when a file
+	// or metric carries it in bytes, microwatts or hertz.
+	maxValue = 1 << 30
 )
 
 // System is the node-level part of the API.
@@ -137,7 +146,7 @@ func (g GPU) fixed() GPU {
 	g.Name, g.Status, g.Throttled = "", "", false
 	g.Util, g.TargetUtil, g.MemUsedMB, g.MemTotalMB = 0, 0, 0, 0
 	g.TempC, g.PowerW, g.PowerCapW, g.GFXClockMHz, g.MemClockMHz = 0, 0, 0, 0, 0
-	g.ECCErrors, g.RetiredPages = 0, 0
+	g.ECCErrors, g.RetiredPages, g.memoryBase = 0, 0, 0
 	return g
 }
 
@@ -149,12 +158,19 @@ func (f *Fleet) Patch(i int, patch json.RawMessage) (GPU, error) {
 		if err := json.Unmarshal(patch, g); err != nil {
 			return fmt.Errorf("invalid patch: %w", err)
 		}
+		if old.Status == Crashed && g.Status != Crashed {
+			// The GPU comes back as Recover leaves it, then takes the patch.
+			*g = old
+			f.idle(g)
+			json.Unmarshal(patch, g)
+		}
 		if g.fixed() != old.fixed() {
 			return errors.New("identity, topology and profile of a GPU are read-only")
 		}
 		if g.Util < 0 || g.Util > 100 || g.TargetUtil < 0 || g.TargetUtil > 100 ||
 			g.MemUsedMB < 0 || g.MemTotalMB < 0 || g.MemUsedMB > g.MemTotalMB ||
-			g.PowerW < 0 || g.PowerCapW < 0 || g.TempC < 0 || g.GFXClockMHz < 0 || g.MemClockMHz < 0 ||
+			g.PowerW < 0 || g.PowerCapW < 0 || g.TempC < 0 || g.TempC > maxTempC || g.GFXClockMHz < 0 || g.MemClockMHz < 0 ||
+			max(g.MemTotalMB, g.PowerW, g.PowerCapW, g.GFXClockMHz, g.MemClockMHz, g.ECCErrors) > maxValue ||
 			g.ECCErrors < 0 || g.RetiredPages < 0 || g.RetiredPages > 1024 {
 			return errors.New("invalid GPU telemetry range")
 		}
@@ -163,11 +179,23 @@ func (f *Fleet) Patch(i int, patch json.RawMessage) (GPU, error) {
 		default:
 			return fmt.Errorf("invalid GPU status: %s", g.Status)
 		}
+		// amd-smi and libamd_smi.so read the name as one line of at most 127 bytes.
+		if g.Name == "" || len(g.Name) > 127 || strings.ContainsFunc(g.Name, unicode.IsControl) {
+			return errors.New("invalid GPU name")
+		}
 		if g.MemUsedMB != old.MemUsedMB {
 			g.memoryBase = g.MemUsedMB
 		}
+		if g.Status == Crashed {
+			g.shutDown()
+		}
 		return nil
 	})
+}
+
+// shutDown stops everything a crashed GPU no longer reports.
+func (g *GPU) shutDown() {
+	g.Util, g.TargetUtil, g.PowerW, g.GFXClockMHz, g.MemClockMHz, g.TempC = 0, 0, 0, 0, 0, 0
 }
 
 // idle is the state recovery returns a GPU to: its profile's defaults, or
@@ -239,9 +267,7 @@ func (f *Fleet) toggleLive(i int, s Status, set func(*GPU)) (GPU, error) {
 
 // Crash takes the GPU off the bus.
 func (f *Fleet) Crash(i int) (GPU, error) {
-	return f.toggle(i, Crashed, func(g *GPU) {
-		g.Util, g.TargetUtil, g.PowerW, g.GFXClockMHz, g.MemClockMHz, g.TempC = 0, 0, 0, 0, 0, 0
-	})
+	return f.toggle(i, Crashed, (*GPU).shutDown)
 }
 
 // Busy sets util percent of load with mem percent of VRAM in use. A faulted
@@ -268,7 +294,7 @@ func (f *Fleet) Busy(i, util, mem int) (GPU, error) {
 
 // Overheat pins the temperature.
 func (f *Fleet) Overheat(i, tempC int) (GPU, error) {
-	if tempC < 0 || tempC > 200 {
+	if tempC < 0 || tempC > maxTempC {
 		return GPU{}, errors.New("temperature must be between 0 and 200 C")
 	}
 	return f.toggleLive(i, Overheating, func(g *GPU) { g.TempC = tempC })

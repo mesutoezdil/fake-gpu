@@ -278,9 +278,9 @@ func TestMetricsAndHealth(t *testing.T) {
 
 func TestMetricsEscapeCustomIdentity(t *testing.T) {
 	x := setup(t, "SPX", false)
-	x.do("PATCH", "/api/gpus/0", `{"name":"custom \"gpu\"\\lab\ncard"}`, 200)
+	x.do("PATCH", "/api/gpus/0", `{"name":"custom \"gpu\"\\lab"}`, 200)
 	text := x.do("GET", "/metrics", "", 200)
-	want := `gpu_temperature{gpu_id="0",card_model="custom \"gpu\"\\lab\ncard",pci_bdf="0000:05:00.0"} 49` + "\n"
+	want := `gpu_temperature{gpu_id="0",card_model="custom \"gpu\"\\lab",pci_bdf="0000:05:00.0"} 49` + "\n"
 	if !strings.Contains(text, want) || strings.Count(text, "\n") != 8*12 {
 		t.Fatalf("custom identity broke metric exposition:\n%s", text)
 	}
@@ -372,6 +372,17 @@ func TestLostLeasesEndWithTheirLoad(t *testing.T) {
 	x.do("POST", "/api/workloads/start?gpu=12&lease=job", "", 200)
 	x.do("POST", "/api/profiles/switch?profile=mi210", "", 200)
 	x.do("POST", "/api/workloads/idle?gpu=12&lease=job", "", 200)
+}
+
+func TestPatchedCrashEndsWorkloads(t *testing.T) {
+	x := setup(t, "SPX", false)
+	x.do("POST", "/api/workloads/start?gpu=0&lease=dead&util=90", "", 200)
+	x.do("PATCH", "/api/gpus/0", `{"status":"crashed"}`, 200)
+	x.do("PATCH", "/api/gpus/0", `{"status":"healthy"}`, 200)
+	x.do("POST", "/api/workloads/start?gpu=0&lease=new&util=20", "", 200)
+	if g, _ := x.fleet.Get(0); g.TargetUtil != 20 {
+		t.Fatalf("the workload survived the crash: %+v", g)
+	}
 }
 
 func TestProfileSwitchUpdatesCDI(t *testing.T) {

@@ -3,6 +3,7 @@ package fleet
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
@@ -190,6 +191,8 @@ func TestPatchRejectsInvalidStateAtomically(t *testing.T) {
 		`{"NUMA_node":7}`, `{"Memory_Partition":"NPS4"}`, `{"Partition_index":3}`, `{"Architecture":"x"}`, `{"status":"unknown"}`, `{"utilization_pct":101}`,
 		`{"target_utilization_pct":-1}`, `{"memory_used_mb":-1}`,
 		`{"memory_total_mb":1}`, `{"ecc_errors":-1}`, `{"retired_pages":-1}`,
+		`{"name":""}`, `{"name":"a\nb"}`, `{"name":"` + strings.Repeat("x", 128) + `"}`,
+		`{"temperature_c":201}`, `{"memory_total_mb":9000000000000000000}`, `{"power_w":9000000000000}`,
 		`{"temperature_c":60,"power_w":-1}`, `{"clock_gfx_mhz":-1}`,
 	} {
 		if _, err := f.Patch(0, json.RawMessage(patch)); err == nil {
@@ -220,6 +223,20 @@ func TestPatch(t *testing.T) {
 	}
 	if _, err := f.Patch(40, json.RawMessage(`{}`)); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
+	}
+}
+
+func TestPatchedCrashIsACrash(t *testing.T) {
+	f, p := mi300x(t)
+	must(t)(f.Busy(0, 90, 50))
+	must(t)(f.Patch(0, json.RawMessage(`{"status":"crashed"}`)))
+	seeded(f).Step()
+	if g, _ := f.Get(0); g.Status != Crashed || g.Util != 0 || g.TargetUtil != 0 || g.PowerW != 0 || g.GFXClockMHz != 0 {
+		t.Fatalf("crashed GPU still runs: %+v", g)
+	}
+	g := must(t)(f.Patch(0, json.RawMessage(`{"status":"healthy","temperature_c":60}`)))
+	if g.TempC != 60 || g.MemClockMHz != int(p.Card.Clocks.Mem) || g.PowerW == 0 {
+		t.Fatalf("recovered GPU is still off: %+v", g)
 	}
 }
 

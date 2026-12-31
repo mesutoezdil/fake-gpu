@@ -279,6 +279,9 @@ func (s *Server) gpu(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	if g.Status == fleet.Crashed {
+		delete(s.workloads, i)
+	}
 	log.Printf("GPU %d updated via API", i)
 	if err := s.apply(&g); err != nil {
 		http.Error(w, "state sync failed: "+err.Error(), http.StatusInternalServerError)
