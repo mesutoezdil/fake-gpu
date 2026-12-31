@@ -44,7 +44,8 @@ def settled(count):
 
 
 def idle(gpus):
-    e2e.wait_for(lambda: settled(len(gpus)), 'Prometheus has every GPU from the running exporter', timeout=180, interval=2)
+    # The operator's config reloader may notice a new ServiceMonitor only on its poll every three minutes.
+    e2e.wait_for(lambda: settled(len(gpus)), 'Prometheus has every GPU from the running exporter', timeout=300, interval=2)
     same = {'amd_gpu_total_vram': 'memory_total_mb', 'amd_gpu_ecc_uncorrect_total': 'ecc_errors'}
     for metric, field in same.items():
         assert by_gpu(metric) == {g['index']: g[field] for g in gpus}, (metric, by_gpu(metric))
