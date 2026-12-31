@@ -106,12 +106,18 @@ func (t *Tree) Apply(g *fleet.GPU) error {
 	if err := writeFile(t.path(ras+"/ecc_uncorrectable"), fmt.Sprintf("%d\n", g.ECCErrors)); err != nil {
 		return err
 	}
+	// The two files above are the mock's own, read by its libdrm. This is the
+	// driver's counter, which rocm_smi reads.
+	dev := t.path(home(t.prof, d))
+	if err := writeFile(dev+"/ras/umc_err_count", errCount(uint64(g.ECCErrors), t.prof.Card.ECC.Correctable)); err != nil {
+		return err
+	}
 	// amdgpu lists retired pages as "pfn : size : flags"; R is reserved.
 	var pages strings.Builder
 	for i := range min(g.RetiredPages, MaxBadPages) {
 		fmt.Fprintf(&pages, "0x%08x : 0x00001000 : R\n", 0x1000+i)
 	}
-	if err := writeFile(t.path(home(t.prof, d)+"/ras/gpu_vram_bad_pages"), pages.String()); err != nil {
+	if err := writeFile(dev+"/ras/gpu_vram_bad_pages", pages.String()); err != nil {
 		return err
 	}
 	if err := t.setXGMI(d, g.Status == fleet.XGMIDown || g.Status == fleet.Crashed); err != nil {

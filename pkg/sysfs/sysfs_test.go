@@ -407,6 +407,10 @@ func TestFaultsReachTheTree(t *testing.T) {
 	g := fleet.FromProfile(p, "mi300x")[0]
 	ras := node(1) + "/ras/"
 	pages := card(0) + "/ras/gpu_vram_bad_pages"
+	umc := card(0) + "/ras/umc_err_count"
+	if read(umc) != "ue: 0\nce: 0\nde: 0\n" || read(card(0)+"/ras/features") != "feature mask: 0x1\n" {
+		t.Fatal("the driver's RAS files at boot")
+	}
 
 	g = apply(t, tree, g, func(g *fleet.GPU) { g.Status, g.RetiredPages = fleet.PageRetired, 3 })
 	if strings.Count(read(pages), " : 0x00001000 : R\n") != 3 || read(ras+"fatal_error") != "0\n" {
@@ -417,7 +421,7 @@ func TestFaultsReachTheTree(t *testing.T) {
 		t.Fatal("the bad page list is bounded")
 	}
 	g = apply(t, tree, g, func(g *fleet.GPU) { g.Status, g.RetiredPages, g.ECCErrors = fleet.ECCError, 0, 2 })
-	if read(ras+"fatal_error") != "1\n" || read(ras+"ecc_uncorrectable") != "2\n" || read(pages) != "" {
+	if read(ras+"fatal_error") != "1\n" || read(ras+"ecc_uncorrectable") != "2\n" || read(umc) != "ue: 2\nce: 0\nde: 0\n" || read(pages) != "" {
 		t.Fatal("ECC")
 	}
 	g = apply(t, tree, g, func(g *fleet.GPU) { g.Status, g.ECCErrors = fleet.Crashed, 0 })
@@ -426,7 +430,7 @@ func TestFaultsReachTheTree(t *testing.T) {
 		t.Fatal("a crash unbinds the device")
 	}
 	apply(t, tree, g, func(g *fleet.GPU) { g.Status = fleet.Healthy })
-	if read(ras+"fatal_error") != "0\n" || !strings.Contains(read(binding+"/uevent"), "PCI_SLOT_NAME="+g.BDF) || read(binding+"/current_compute_partition") != "SPX\n" {
+	if read(ras+"fatal_error") != "0\n" || read(umc) != "ue: 0\nce: 0\nde: 0\n" || !strings.Contains(read(binding+"/uevent"), "PCI_SLOT_NAME="+g.BDF) || read(binding+"/current_compute_partition") != "SPX\n" {
 		t.Fatal("recovery rebinds the device as rendered")
 	}
 }

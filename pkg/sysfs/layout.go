@@ -301,8 +301,18 @@ func drm(l *layout, p *profile.Profile, d profile.Device) error {
 		l.line(dir+"/xgmi_error", "0")
 	}
 	l.file(dir+"/ras/gpu_vram_bad_pages", "")
+	mask := 0
+	if c.ECC.Enabled {
+		mask = 1 // bit 0 is UMC, the only block with a counter here
+	}
+	l.line(dir+"/ras/features", fmt.Sprintf("feature mask: 0x%x", mask))
+	l.file(dir+"/ras/umc_err_count", errCount(c.ECC.Uncorrectable, c.ECC.Correctable))
 	return nil
 }
+
+// errCount is a ras/umc_err_count file: uncorrectable, correctable and
+// deferred errors.
+func errCount(ue, ce uint64) string { return fmt.Sprintf("ue: %d\nce: %d\nde: 0\n", ue, ce) }
 
 func uevent(c profile.Card, bdf, class string) string {
 	return fmt.Sprintf("DRIVER=amdgpu\nPCI_CLASS=%s\nPCI_ID=1002:%04X\nPCI_SUBSYS_ID=1002:%04X\nPCI_SLOT_NAME=%s\n",
