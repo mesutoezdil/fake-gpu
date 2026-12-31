@@ -66,7 +66,7 @@ published() {
 # The chart must install the images this release builds.
 chart_matches_release() {
     local rendered image
-    rendered=$(helm template fake-gpu "$ROOT/charts/fake-gpu" --kube-version 1.37.0)
+    rendered=$(helm template fake-gpu "$ROOT/charts/fake-gpu" --namespace amd-mock --kube-version 1.37.0)
     for image in "$MOCK_IMAGE" "$DRA_IMAGE" "$EXPORTER_IMAGE"; do
         grep -Fq "${image#"$IMAGE_REGISTRY"/}" <<< "$rendered" ||
             die "charts/fake-gpu does not install $image from scripts/release.env"
