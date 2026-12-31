@@ -1,7 +1,9 @@
-FROM registry.access.redhat.com/ubi9/ubi-minimal:9.8
+# AMD's DRA driver for both architectures; AMD publishes amd64 only.
+# scripts/build-images.sh compiles the unmodified source into the context.
+FROM alpine:3.24
 ARG UPSTREAM_COMMIT
-LABEL org.opencontainers.image.source="https://github.com/ROCm/k8s-gpu-dra-driver" \
-      org.opencontainers.image.revision=$UPSTREAM_COMMIT
-COPY gpu-kubeletplugin /usr/bin/gpu-kubeletplugin
-COPY webhook /usr/bin/webhook
-COPY LICENSE /licenses/AMD-DRA-LICENSE
+LABEL org.opencontainers.image.source=https://github.com/ROCm/k8s-gpu-dra-driver \
+      org.opencontainers.image.revision=$UPSTREAM_COMMIT \
+      org.opencontainers.image.licenses=Apache-2.0
+COPY LICENSE /licenses/LICENSE
+COPY gpu-kubeletplugin webhook /usr/bin/

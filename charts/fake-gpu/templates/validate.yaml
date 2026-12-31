@@ -1,23 +1,35 @@
-{{- /*
-Reject value combinations that would double-allocate GPUs, discover the real
-/sys, or start a topology the profile cannot provide. Renders nothing.
-*/ -}}
-{{- $partition := include "fake-gpu.partition" . -}}
-{{- if not (has $partition (list "SPX" "DPX")) -}}
-{{- fail "gpu.partition must be SPX or DPX" -}}
-{{- end -}}
-{{- if and (eq $partition "DPX") (ne .Values.gpu.profile "mi300x") -}}
-{{- fail "schedulable DPX/NPS2 partitions require gpu.profile=mi300x" -}}
-{{- end -}}
-{{- if and .Values.dra.enabled .Values.devicePlugin.enabled -}}
-{{- fail "DRA and the device plugin cannot allocate the same GPUs: set devicePlugin.enabled=false" -}}
-{{- end -}}
-{{- if and .Values.monitoring.enabled (not .Values.metricsExporter.enabled) -}}
-{{- fail "monitoring.enabled requires metricsExporter.enabled=true" -}}
-{{- end -}}
-{{- if and .Values.dra.enabled (ne .Values.dra.mockSysPath (printf "%s/sys" .Values.mockRootDir)) -}}
-{{- fail "dra.mockSysPath must equal mockRootDir + /sys" -}}
-{{- end -}}
-{{- if and .Values.dra.enabled (ne (toJson .Values.nodeSelector) (toJson .Values.dra.kubeletPlugin.nodeSelector)) -}}
-{{- fail "dra.kubeletPlugin.nodeSelector must match nodeSelector so the driver runs only on mock nodes" -}}
-{{- end -}}
+{{- /* Combinations a schema cannot express. Renders nothing. */}}
+{{- $v := .Values }}
+{{- $root := $v.mockRootDir }}
+{{- if not (.Files.Get (printf "profiles/%s.yaml" $v.gpu.profile)) }}
+  {{- $known := list }}
+  {{- range $path, $_ := .Files.Glob "profiles/*.yaml" }}
+    {{- $known = append $known (base $path | trimSuffix ".yaml") }}
+  {{- end }}
+  {{- fail (printf "gpu.profile %q does not exist, choose one of: %s" $v.gpu.profile (join ", " $known)) }}
+{{- end }}
+{{- if and (eq (include "fake-gpu.partition" .) "DPX") (ne $v.gpu.profile "mi300x") }}
+  {{- fail "gpu.partition=DPX needs gpu.profile=mi300x" }}
+{{- end }}
+{{- if and $v.dra.enabled $v.devicePlugin.enabled }}
+  {{- fail "dra.enabled and devicePlugin.enabled would both hand out the same GPUs, disable one" }}
+{{- end }}
+{{- if and $v.monitoring.enabled (not $v.metricsExporter.enabled) }}
+  {{- fail "monitoring.enabled needs metricsExporter.enabled=true, or set monitoring.enabled=false" }}
+{{- end }}
+{{- if $v.dra.enabled }}
+  {{- if ne $v.dra.mockSysPath (printf "%s/sys" $root) }}
+    {{- fail (printf "dra.mockSysPath must be %s/sys, below mockRootDir" $root) }}
+  {{- end }}
+  {{- if ne (toJson ($v.nodeSelector | default dict)) (toJson ($v.dra.kubeletPlugin.nodeSelector | default dict)) }}
+    {{- fail "dra.kubeletPlugin.nodeSelector must match nodeSelector, or the driver waits on nodes without GPUs" }}
+  {{- end }}
+{{- end }}
+{{- /* Two agents would write the same directory and device nodes. */}}
+{{- range (lookup "apps/v1" "DaemonSet" "" "").items }}
+  {{- $labels := .metadata.labels | default dict }}
+  {{- $ours := and (eq .metadata.namespace $.Release.Namespace) (eq (index $labels "app.kubernetes.io/instance" | default "") $.Release.Name) }}
+  {{- if and (eq (index $labels "app.kubernetes.io/name" | default "") $.Chart.Name) (ne .metadata.namespace "kube-system") (not $ours) }}
+    {{- fail (printf "fake-gpu already runs as %s/%s, install it once per cluster" .metadata.namespace .metadata.name) }}
+  {{- end }}
+{{- end }}

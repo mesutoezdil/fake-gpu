@@ -1,5 +1,4 @@
 apiVersion: v2
-name: amd-mock-kind-config
-description: Render kind ports from the same values used to install the demo
+name: kind-config
 version: 0.1.0
-type: application
+description: Renders a kind configuration from the values file the fake-gpu chart is installed with. Never installed itself.

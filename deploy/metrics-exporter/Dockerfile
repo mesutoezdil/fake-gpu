@@ -1,17 +1,33 @@
-# The collector binaries are copied unchanged from AMD's published release.
-FROM --platform=linux/amd64 docker.io/rocm/device-metrics-exporter@sha256:d4f2706cc42a526aeba36da082f07bbdd74be9b4d6988ae16d914fb474de9f75 AS upstream
-# Keep only the standard x86 runtime needed by the unchanged collector.
-RUN mkdir -p /minimal/lib64 && cp -L /lib64/libz.so.1 /lib64/libstdc++.so.6 /lib64/libm.so.6 /lib64/libgcc_s.so.1 /lib64/libc.so.6 /lib64/ld-linux-x86-64.so.2 /lib64/librt.so.1 /lib64/libdl.so.2 /lib64/libpthread.so.0 /minimal/lib64/
-FROM --platform=linux/amd64 docker.io/library/gcc:14 AS backend
+# AMD's metrics exporter and GPU Agent, unmodified, with the mock
+# libamd_smi.so in place of AMD's. Build from the repository root.
+#
+# AMD ships x86-64 only. On arm64 the two binaries run under QEMU, started by a
+# native shell, so the node needs no binfmt handler.
+FROM --platform=linux/amd64 docker.io/rocm/device-metrics-exporter:v1.5.2@sha256:d4f2706cc42a526aeba36da082f07bbdd74be9b4d6988ae16d914fb474de9f75 AS amd
+
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS smi
+RUN apt-get update && apt-get install -y --no-install-recommends gcc-x86-64-linux-gnu libc6-dev-amd64-cross make
 COPY pkg/mocksmi /src
-RUN gcc -shared -fPIC -Wl,-soname,libamd_smi.so.27 -Wl,--version-script=/src/version.map -o /libamd_smi.so.27 /src/mock.c /src/unsupported.c
-FROM docker.io/library/debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends qemu-user-static libstdc++6 ca-certificates && rm -rf /var/lib/apt/lists/* && find /usr/bin -name 'qemu-*-static' ! -name qemu-x86_64-static -delete && mkdir -p /var/log /var/lib/amd-metrics-exporter /etc/metrics /mock
-COPY --from=upstream /home/amd/bin/gpuagent /home/amd/bin/gpuagent
-COPY --from=upstream /home/amd/bin/server /home/amd/bin/server
-COPY --from=upstream /minimal/lib64 /opt/amd64/lib64
-COPY --from=backend /libamd_smi.so.27 /mock/libamd_smi.so.27
+RUN make -C /src -B CC=x86_64-linux-gnu-gcc
+
+FROM debian:bookworm-slim AS native
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends busybox-static \
+ && mkdir /native && cp /bin/busybox /native/ && /native/busybox --install -s /native \
+ && if [ "$TARGETARCH" != amd64 ]; then \
+      apt-get install -y --no-install-recommends qemu-user-static && cp /usr/bin/qemu-x86_64-static /native/qemu-x86_64; \
+    fi
+
+FROM scratch
+COPY --from=amd / /
+COPY --from=native /native /native
+COPY --from=smi /src/libamd_smi.so /home/amd/lib/libamd_smi.so.27
+COPY charts/fake-gpu/files/metrics-exporter.json /etc/metrics/config.json
 COPY deploy/metrics-exporter/entrypoint.sh /entrypoint.sh
-COPY deploy/metrics-exporter/config.json /etc/metrics/config.json
-ENV MOCK_AMDSMI_STATE_DIR=/var/lib/fake-gpu/smi
-ENTRYPOINT ["/entrypoint.sh"]
+# As in AMD's image, plus /native.
+ENV PATH=/native:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/amd/bin:/opt/rocm/bin \
+    LD_LIBRARY_PATH=/home/amd/lib:/opt/rocm/lib:/opt/rocm-10.0.0/lib/rocm_sysdeps/lib \
+    GPUAGENT_EVENTS_DISABLE=1 \
+    AMD_METRICS_EXPORTER_ENABLE_CPER=1
+EXPOSE 5000
+ENTRYPOINT ["/native/sh", "/entrypoint.sh"]
