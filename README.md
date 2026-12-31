@@ -192,12 +192,12 @@ a training job shows up as GPU load in whatever is watching.
 ## Profiles
 
 `--set gpu.profile=<name>` picks the card. Profiles are YAML files in
-`profiles/`, described in [docs/profiles.md](docs/reference/profiles.md).
+`profiles/`, described in [the profile reference](docs/reference/profiles.md).
 
 | Profile | Card | Memory | TDP |
 |---|---|---|---|
 | `mi210` | Instinct MI210 | 64 GB | 300 W |
-| `mi250x` | Instinct MI250X, 16 devices | 64 GB each | 500 W |
+| `mi250x` | Instinct MI250X, 16 devices | 64 GB each | 500 W per module |
 | `mi300a` | Instinct MI300A | 128 GB | 550 W |
 | `mi300x` | Instinct MI300X, the default | 192 GB | 750 W |
 | `mi325x` | Instinct MI325X | 256 GB | 1000 W |

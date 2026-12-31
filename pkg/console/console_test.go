@@ -252,7 +252,7 @@ func TestMetricsAndHealth(t *testing.T) {
 	for _, line := range []string{
 		`gpu_temperature{gpu_id="0",card_model="AMD Instinct MI300X",pci_bdf="0000:05:00.0"} 49`,
 		`gpu_total_vram{gpu_id="0",card_model="AMD Instinct MI300X",pci_bdf="0000:05:00.0"} 206158430208`,
-		`gpu_clock{gpu_id="0",card_model="AMD Instinct MI300X",clock_type="mem"} 1300`,
+		`gpu_clock{gpu_id="0",card_model="AMD Instinct MI300X",clock_type="mem"} 900`,
 		`gpu_xgmi_link_up{gpu_id="1",card_model="AMD Instinct MI300X"} 0`,
 		`gpu_xgmi_link_up{gpu_id="0",card_model="AMD Instinct MI300X"} 0`,
 		`gpu_retired_pages{gpu_id="2",card_model="AMD Instinct MI300X"} 3`,

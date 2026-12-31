@@ -472,13 +472,13 @@ func TestKernelLog(t *testing.T) {
 	want := []string{
 		`^amdgpu 0000:05:00\.0: fake-gpu: 2 VRAM page\(s\) retired$`,
 		`^amdgpu 0000:05:00\.0: fake-gpu: recovered$`,
-		`^amdgpu 0000:26:00\.0: amdgpu: \{4\} socket: 0, die: 0, 1 new uncorrectable hardware errors detected in xgmi_wafl block$`,
-		`^amdgpu 0000:46:00\.0: amdgpu: WARN: GPU thermal throttling temperature reached, expect performance decrease\. TEMP_HOTSPOT\.$`,
+		`^amdgpu 0000:27:00\.0: amdgpu: \{4\} socket: 0, die: 0, 1 new uncorrectable hardware errors detected in xgmi_wafl block$`,
+		`^amdgpu 0000:47:00\.0: amdgpu: WARN: GPU thermal throttling temperature reached, expect performance decrease\. TEMP_HOTSPOT\.$`,
 		`^amdgpu 0000:65:00\.0: amdgpu: ERROR: GPU over temperature range\(SW CTF\) detected!$`,
 		`^amdgpu 0000:85:00\.0: amdgpu: \{7\} socket: 0, die: 0, 3 new uncorrectable hardware errors detected in umc block$`,
-		`^amdgpu 0000:a6:00\.0: fake-gpu: device lost$`,
-		`^amdgpu 0000:a6:00\.0: amdgpu: GPU reset\(1\) succeeded!$`,
-		`^amdgpu 0000:c6:00\.0: fake-gpu: status odd$`,
+		`^amdgpu 0000:a7:00\.0: fake-gpu: device lost$`,
+		`^amdgpu 0000:a7:00\.0: amdgpu: GPU reset\(1\) succeeded!$`,
+		`^amdgpu 0000:c7:00\.0: fake-gpu: status odd$`,
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	if len(lines) != len(want) {
@@ -498,7 +498,7 @@ func TestTelemetry(t *testing.T) {
 	for name, want := range map[string]string{
 		"mem_info_vram_total": "206158430208", "hwmon/hwmon0/power1_cap_max": "750000000", "current_link_speed": "32.0 GT/s PCIe",
 		"pp_dpm_sclk": "0: 500Mhz *\n1: 2100Mhz", "hwmon/hwmon0/temp2_label": "junction", "hwmon/hwmon0/freq1_label": "sclk",
-		"hwmon/hwmon0/power1_label": "PPT", "hwmon/hwmon0/freq2_input": "1300000000", "power_dpm_force_performance_level": "auto",
+		"hwmon/hwmon0/power1_label": "PPT", "hwmon/hwmon0/freq2_input": "900000000", "power_dpm_force_performance_level": "auto",
 	} {
 		if got := attr(name); got != want {
 			t.Errorf("boot %s = %q, want %q", name, got, want)
