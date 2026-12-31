@@ -131,9 +131,3 @@ The mock has no value for it, for example fan speed and voltage.
 
 It needs the image `fake-gpu-driver` and the module `cuse` on the host. See
 [Install](guides/driver-mock.md#install).
-
-### Pods fail on `/dev/termination-log` after CUSE was switched off
-
-The full error is `error mounting ... to rootfs at "/dev/termination-log"`. The
-old agent left a mount on the node; [Go back](guides/driver-mock.md#go-back) shows
-how to remove it.

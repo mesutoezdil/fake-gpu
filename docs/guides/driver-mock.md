@@ -65,20 +65,6 @@ plugin](hip.md#in-a-pod) is on. Otherwise mount `/var/lib/fake-gpu` and set
 - A DRM node of the host that has the number of a mock card is covered while the
   agent runs, not deleted.
 
-## Go back
-
-Two mounts of the agent pod can stay on the node after it stops, on
-`/dev/termination-log` and `/dev/shm`. As long as they are there, pods that mount
-the node's `/dev` fail with an error about `/dev/termination-log`, the new agent
-among them. Remove them after switching `driverMock` off:
-
-```bash
-docker exec fake-gpu-control-plane umount /dev/termination-log /dev/shm
-kubectl -n amd-mock delete pod --all
-```
-
-Deleting the kind cluster has the same effect.
-
 ## Check it
 
 `test/e2e/driver/native.py` opens every device of every profile from an

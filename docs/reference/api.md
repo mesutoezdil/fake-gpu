@@ -82,7 +82,7 @@ curl -X POST 'localhost:8080/api/actions/recover?gpu=1'
 | `POST /api/workloads/idle?gpu=N&lease=ID` | Ends that lease. The card is idle when the last one has ended |
 | `POST /api/profiles/switch?profile=NAME` | Replaces the cards of the running agent. The allocators [do not notice](../guides/install.md#change-the-cards) |
 | `POST /api/profiles/switch-tray?gpu=N&profile=NAME` | Shows another card in one position, in the API and the console only |
-| `POST /api/partitions/set?mode=MODE` | `SPX`, `DPX`, `QPX` or `CPX`, in the API and the console only |
+| `POST /api/partitions/set?mode=MODE` | One of the modes `GET /api/partitions` lists for the model, in the API and the console only |
 
 ## Errors
 
@@ -110,7 +110,7 @@ curl -X POST 'localhost:8080/api/actions/recover?gpu=1'
 | `gpu_ecc_uncorrectable` | Errors |
 | `gpu_retired_pages` | Pages |
 | `gpu_throttled` | 1 while throttled |
-| `gpu_xgmi_link_up` | 0 if the card or another card of the node lost its link |
+| `gpu_xgmi_link_up` | 0 if the card or another card of its hive lost its link |
 
 AMD's exporter has different names, units and labels, see
 [Telemetry](../guides/telemetry.md#metrics).
