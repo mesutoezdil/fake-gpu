@@ -9,7 +9,13 @@
 {{- $x := div (mul 24 $i) $n }}
 {{- $panel := deepCopy (get $file.kinds $p.kind) }}
 {{- $now := has $panel.type (list "stat" "table") }}
-{{- $target := dict "refId" "A" "expr" $p.query "instant" $now "range" (not $now) "legendFormat" (ternary $p.title "GPU {{gpu_id}}" $now) }}
+{{- $query := $p.query }}
+{{- /* AMD's exporter names the pod on a GPU, so each new pod starts another
+       series. One line per GPU has to leave those labels out. */}}
+{{- if and (not $now) (hasPrefix "amd_" $query) }}
+{{- $query = printf "max by (hostname, gpu_id) (%s)" $query }}
+{{- end }}
+{{- $target := dict "refId" "A" "expr" $query "instant" $now "range" (not $now) "legendFormat" (ternary $p.title "GPU {{gpu_id}}" $now) }}
 {{- if eq $panel.type "table" }}
 {{- $_ := set $target "format" "table" }}
 {{- end }}

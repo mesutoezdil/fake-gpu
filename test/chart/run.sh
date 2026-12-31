@@ -68,6 +68,11 @@ for y in {p['gridPos']['y'] for p in panels}:
 queries = ' '.join(p['targets'][0]['expr'] for p in panels)
 for metric in re.search(r'gpu_\(([a-z_|]+)\)', text)[1].split('|'):
     assert 'gpu_' + metric in queries, f'gpu_{metric} is kept but has no panel'
+# AMD's exporter puts the pod in its labels, so a bare metric draws a GPU once per pod.
+for p in panels:
+    expr = p['targets'][0]['expr']
+    assert p['type'] != 'table' or 'unit' not in p['fieldConfig']['defaults'], f'{p["title"]}: every number gets the unit, the GPU too'
+    assert p['type'] in ('stat', 'table') or not re.match(r'amd_', expr), f'{p["title"]} is not one line per GPU: {expr}'
 PY
 pass "both monitoring stacks get one dashboard, which shows every metric they keep"
 

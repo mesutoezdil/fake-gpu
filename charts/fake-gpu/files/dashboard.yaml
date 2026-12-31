@@ -30,6 +30,8 @@ kinds:
   table:
     type: table
     options: {sortBy: [{displayName: GPU}]}
+    # Not a default, which would make the GPU a percentage too.
+    fieldConfig: {overrides: [{matcher: {id: byName, options: Load}, properties: [{id: unit, value: percent}]}]}
     transformations:
       - id: organize
         options:
@@ -40,7 +42,7 @@ rows:
   - height: 4
     panels:
       - {kind: number, title: GPUs, query: count(amd_gpu_total_vram)}
-      - {kind: number, title: Power, query: sum(amd_gpu_package_power), field: {unit: watt}}
+      - {kind: number, title: Power, query: sum(amd_gpu_package_power), field: {unit: watt, decimals: 1}}
       - {kind: number, title: VRAM in use, query: 100 * sum(amd_gpu_used_vram) / sum(amd_gpu_total_vram), field: {unit: percent}}
       - {kind: alarm, title: Unhealthy GPUs, query: sum(1 - amd_gpu_health)}
       - {kind: alarm, title: Uncorrectable ECC errors, query: sum(amd_gpu_ecc_uncorrect_total)}
@@ -89,4 +91,3 @@ rows:
         title: Who holds which GPU
         about: Namespace, pod and container come from kubelet and stay empty for a free GPU.
         query: amd_gpu_gfx_activity
-        field: {unit: percent}
