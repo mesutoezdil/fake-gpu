@@ -92,6 +92,32 @@ func TestKFDTopology(t *testing.T) {
 	}
 }
 
+// KFD prints every property in decimal, and libhsakmt stops at the first
+// value sscanf cannot read as one.
+func TestKFDPropertiesAreDecimal(t *testing.T) {
+	tree, read := rendered(t, catalog(t).Profiles["mi300x"])
+	files := 0
+	filepath.WalkDir(tree.path(topology), func(path string, _ os.DirEntry, err error) error {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Base(path) != "properties" {
+			return nil
+		}
+		files++
+		rel, _ := filepath.Rel(tree.Root(), path)
+		for key, value := range props(read(rel)) {
+			if _, err := strconv.ParseUint(value, 10, 64); err != nil {
+				t.Errorf("%s: %s %s", rel, key, value)
+			}
+		}
+		return nil
+	})
+	if files < 9 {
+		t.Fatalf("%d property files", files)
+	}
+}
+
 // KFD prints IDs in decimal; a decimal-only reader would see 0x... as 0.
 func TestUniqueIDIsDecimal(t *testing.T) {
 	base := catalog(t).Profiles["mi300x"]
@@ -363,7 +389,7 @@ func TestXGMILinksNeedBothEnds(t *testing.T) {
 		for i := 1; i < len(p.Devices); i++ {
 			k := props(read(fmt.Sprintf("%s/io_links/%d/properties", node(from+1), i)))
 			if k["node_to"] == strconv.Itoa(to+1) {
-				return k["flags"] == "0x0000000000000001"
+				return k["flags"] == "1"
 			}
 		}
 		t.Fatalf("no link %d-%d", from, to)
@@ -375,7 +401,7 @@ func TestXGMILinksNeedBothEnds(t *testing.T) {
 	if up(0, 1) || up(1, 0) || !up(1, 2) || read(card(0)+"/xgmi_error") != "1\n" {
 		t.Fatal("GPU 0 down")
 	}
-	if !strings.Contains(read(node(1)+"/io_links/0/properties"), "flags 0x0000000000000001") {
+	if !strings.Contains(read(node(1)+"/io_links/0/properties"), "flags 1\n") {
 		t.Fatal("PCIe link to the CPU went down")
 	}
 	set(1, fleet.XGMIDown)

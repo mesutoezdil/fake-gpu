@@ -143,8 +143,8 @@ func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device, hive uint
 		fmt.Sprintf("max_engine_clk_fcompute %d", c.Clocks.GFXMax),
 		fmt.Sprintf("local_mem_size %d", c.Memory.VRAM),
 		"fw_version 0",
-		"capability 0x00002b3a",
-		"debug_prop 0x0000000000000900",
+		"capability 11066",
+		"debug_prop 2304",
 		"sdma_fw_version 0",
 		fmt.Sprintf("unique_id %d", unique),
 		fmt.Sprintf("num_xcc %d", k.XCCs),
@@ -194,7 +194,7 @@ func ioLink(kind uint32, from, to, weight int, bandwidthMBps uint32, up bool) st
 		"min_bandwidth 0",
 		fmt.Sprintf("max_bandwidth %d", bandwidthMBps),
 		"recommended_transfer_size 0",
-		fmt.Sprintf("flags 0x%016x", flags),
+		fmt.Sprintf("flags %d", flags),
 	}, "\n") + "\n"
 }
 
