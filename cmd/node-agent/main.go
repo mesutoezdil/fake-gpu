@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -81,17 +82,12 @@ func run(c config) error {
 		return err
 	}
 	log.Printf("surfaces staged at %s: sys/class/kfd, sys/module/amdgpu, sys/bus/pci, dev, smi", c.root)
-	writeCDI(p, c.root)
-	if os.Getuid() == 0 && provider == nil {
-		// kubelet mounts /dev/kfd and the render nodes the device plugin
-		// names, so they must exist on the host as well as in the root.
+	makeNodes := os.Getuid() == 0 && provider == nil
+	if makeNodes {
 		tree.SetHostDev("/dev")
-		for _, dir := range []string{c.root, ""} {
-			if err := createDeviceNodes(p, dir); err != nil {
-				log.Printf("warning: device nodes in %q: %v", dir+"/dev", err)
-			}
-		}
+		deviceNodes(p, p, c.root)
 	}
+	writeCDI(p, c.root)
 
 	f := gpus(p, c)
 	sim := fleet.NewSimulator(f)
@@ -110,7 +106,15 @@ func run(c config) error {
 	defer sim.Stop()
 
 	handler := console.New(f, tree)
+	var switching sync.Mutex
+	current := p
 	handler.OnProfile = func(p *profile.Profile) error {
+		switching.Lock()
+		defer switching.Unlock()
+		if makeNodes {
+			deviceNodes(p, current, c.root)
+		}
+		current = p
 		writeCDI(p, c.root)
 		return cdi.Generate(p, c.root).Write(filepath.Join(c.root, "cdi/amd.json"))
 	}
@@ -224,12 +228,36 @@ func wait(provider *mockdriver.Provider, apiFailed <-chan error) error {
 	}
 }
 
-// createDeviceNodes makes /dev/kfd and the card and render nodes under
-// root/dev, or /dev itself for an empty root.
-func createDeviceNodes(p *profile.Profile, root string) error {
-	if root == "" {
-		root = "/"
+// deviceNodes gives p its nodes and drops those only old had. kubelet mounts
+// /dev/kfd and the render nodes the device plugin names, so they must exist
+// on the host as well as in the root.
+func deviceNodes(p, old *profile.Profile, root string) {
+	for _, dir := range []string{root, "/"} {
+		if err := switchDeviceNodes(p, old, dir); err != nil {
+			log.Printf("warning: device nodes in %s: %v", filepath.Join(dir, "dev"), err)
+		}
 	}
+}
+
+func switchDeviceNodes(p, old *profile.Profile, root string) error {
+	keep := map[string]bool{}
+	for _, d := range p.Devices {
+		keep[fmt.Sprintf("card%d", d.Index)] = true
+		keep[fmt.Sprintf("renderD%d", d.RenderMinor)] = true
+	}
+	for _, d := range old.Devices {
+		for _, name := range []string{fmt.Sprintf("card%d", d.Index), fmt.Sprintf("renderD%d", d.RenderMinor)} {
+			if !keep[name] {
+				os.Remove(filepath.Join(root, "dev/dri", name))
+			}
+		}
+	}
+	return createDeviceNodes(p, root)
+}
+
+// createDeviceNodes makes /dev/kfd and the card and render nodes under
+// root/dev.
+func createDeviceNodes(p *profile.Profile, root string) error {
 	dev := filepath.Join(root, "dev")
 	if err := os.MkdirAll(filepath.Join(dev, "dri"), 0o755); err != nil {
 		return err
