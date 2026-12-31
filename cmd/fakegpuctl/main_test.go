@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -377,4 +378,38 @@ func TestScenarioChecksRenderedFiles(t *testing.T) {
 	if code, _ := play(missing); code != 1 {
 		t.Fatal("a missing file passed")
 	}
+}
+
+func TestThermalRunawayFitsEveryProfile(t *testing.T) {
+	c, err := profile.LoadDir("../../profiles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, slug := range c.Slugs {
+		if code, got := playFast(t, fleet.New(c.Profiles[slug], slug), "thermal-runaway.yaml"); code != 0 {
+			t.Errorf("%s:\n%s", slug, got)
+		}
+	}
+}
+
+// playFast runs a shipped scenario with milliseconds between its steps
+// instead of seconds.
+func playFast(t *testing.T, state *fleet.Fleet, file string) (int, string) {
+	t.Helper()
+	sim := fleet.NewSimulator(state)
+	sim.Start(5 * time.Millisecond)
+	defer sim.Stop()
+	server := httptest.NewServer(console.New(state, nil))
+	defer server.Close()
+	raw, err := os.ReadFile("../../examples/scenarios/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fast := filepath.Join(t.TempDir(), file)
+	if err := os.WriteFile(fast, regexp.MustCompile(`at: (\d+)s`).ReplaceAll(raw, []byte("at: ${1}ms")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := run([]string{"-api", server.URL, "run", fast}, &out, &errOut)
+	return code, out.String() + errOut.String()
 }

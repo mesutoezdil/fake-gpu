@@ -107,7 +107,7 @@ steps:
     gpu: 0
     do: busy
     args: {util: "100"}
-    expect: {utilization_pct: ">= 95", power_w: ">= 600"}
+    expect: {utilization_pct: ">= 95", power_w: ">= 250"}
   - at: 70s
     gpu: 0
     do: overheat
@@ -118,7 +118,7 @@ steps:
 $ fakegpuctl run examples/scenarios/thermal-runaway.yaml
 scenario: thermal runaway on card 0 (4 steps)
 [   0.0s] gpu 0 busy -> healthy
-[   0.0s] gpu 0 ok: power_w >= 600, utilization_pct >= 95
+[   0.0s] gpu 0 ok: power_w >= 250, utilization_pct >= 95
 [  10.0s] gpu 0 ok: temperature_c >= 60
 [  70.0s] gpu 0 overheat -> overheating
 [  70.0s] gpu 0 ok: clock_gfx_mhz < 1200, status overheating, throttled true
