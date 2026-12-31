@@ -41,7 +41,6 @@ data:
           "targets": [
             {
               "refId": "A",
-              "datasource": {"type": "prometheus", "uid": "prometheus"},
               "expr": "count(amd_gpu_total_vram)",
               "legendFormat": "GPUs",
               "instant": true
@@ -72,7 +71,6 @@ data:
           "targets": [
             {
               "refId": "A",
-              "datasource": {"type": "prometheus", "uid": "prometheus"},
               "expr": "sum(1 - amd_gpu_health)",
               "legendFormat": "Unhealthy GPUs",
               "instant": true
@@ -104,7 +102,6 @@ data:
           "targets": [
             {
               "refId": "A",
-              "datasource": {"type": "prometheus", "uid": "prometheus"},
               "expr": "sum(amd_gpu_ecc_uncorrect_total)",
               "legendFormat": "Uncorrectable ECC errors",
               "instant": true
@@ -132,7 +129,6 @@ data:
           "targets": [
             {
               "refId": "A",
-              "datasource": {"type": "prometheus", "uid": "prometheus"},
               "expr": "sum(amd_gpu_package_power)",
               "legendFormat": "Power",
               "instant": true
@@ -160,7 +156,6 @@ data:
           "targets": [
             {
               "refId": "A",
-              "datasource": {"type": "prometheus", "uid": "prometheus"},
               "expr": "100 * sum(amd_gpu_used_vram) / sum(amd_gpu_total_vram)",
               "legendFormat": "VRAM in use",
               "instant": true
@@ -186,7 +181,6 @@ data:
           "targets": [
             {
               "refId": "A",
-              "datasource": {"type": "prometheus", "uid": "prometheus"},
               "expr": "amd_gpu_gfx_activity",
               "legendFormat": "GPU {{gpu_id}}"
             }
@@ -213,7 +207,6 @@ data:
           "targets": [
             {
               "refId": "A",
-              "datasource": {"type": "prometheus", "uid": "prometheus"},
               "expr": "amd_gpu_package_power",
               "legendFormat": "GPU {{gpu_id}}"
             }
@@ -251,7 +244,6 @@ data:
           "targets": [
             {
               "refId": "A",
-              "datasource": {"type": "prometheus", "uid": "prometheus"},
               "expr": "amd_gpu_edge_temperature",
               "legendFormat": "GPU {{gpu_id}}"
             }
@@ -279,7 +271,6 @@ data:
           "targets": [
             {
               "refId": "A",
-              "datasource": {"type": "prometheus", "uid": "prometheus"},
               "expr": "max by (hostname, gpu_id) (amd_gpu_clock{clock_type=\"system\"})",
               "legendFormat": "GPU {{gpu_id}}"
             }
@@ -307,7 +298,6 @@ data:
           "targets": [
             {
               "refId": "A",
-              "datasource": {"type": "prometheus", "uid": "prometheus"},
               "expr": "amd_gpu_used_vram * 1048576",
               "legendFormat": "GPU {{gpu_id}}"
             }
@@ -335,7 +325,6 @@ data:
           "targets": [
             {
               "refId": "A",
-              "datasource": {"type": "prometheus", "uid": "prometheus"},
               "expr": "amd_gpu_violation_processor_hot_residency_percentage",
               "legendFormat": "GPU {{gpu_id}}"
             }
@@ -379,7 +368,6 @@ data:
           "targets": [
             {
               "refId": "A",
-              "datasource": {"type": "prometheus", "uid": "prometheus"},
               "expr": "amd_gpu_health",
               "legendFormat": "GPU {{gpu_id}}"
             }
@@ -415,7 +403,6 @@ data:
           "targets": [
             {
               "refId": "A",
-              "datasource": {"type": "prometheus", "uid": "prometheus"},
               "expr": "amd_gpu_ecc_uncorrect_total",
               "legendFormat": "GPU {{gpu_id}}"
             }
@@ -435,7 +422,6 @@ data:
           "targets": [
             {
               "refId": "A",
-              "datasource": {"type": "prometheus", "uid": "prometheus"},
               "expr": "amd_gpu_gfx_activity",
               "legendFormat": "",
               "format": "table",
@@ -516,7 +502,6 @@ data:
               "targets": [
                 {
                   "refId": "A",
-                  "datasource": {"type": "prometheus", "uid": "prometheus"},
                   "expr": "gpu_retired_pages",
                   "legendFormat": "GPU {{gpu_id}}"
                 }
@@ -559,7 +544,6 @@ data:
               "targets": [
                 {
                   "refId": "A",
-                  "datasource": {"type": "prometheus", "uid": "prometheus"},
                   "expr": "gpu_xgmi_link_up",
                   "legendFormat": "GPU {{gpu_id}}"
                 }
@@ -605,7 +589,6 @@ data:
               "targets": [
                 {
                   "refId": "A",
-                  "datasource": {"type": "prometheus", "uid": "prometheus"},
                   "expr": "gpu_throttled",
                   "legendFormat": "GPU {{gpu_id}}"
                 }

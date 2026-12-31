@@ -66,7 +66,7 @@ func (x *fixture) gpu(method, url string) fleet.GPU {
 	return g
 }
 
-// test/e2e/demo/dashboard.py checks the same title on a live cluster;
+// test/e2e/demo/ports.py checks the same title on a live cluster;
 // checking it here catches a rename before CI does.
 func TestConsolePage(t *testing.T) {
 	x := setup(t, "SPX", false)
@@ -78,9 +78,9 @@ func TestConsolePage(t *testing.T) {
 			}
 		}
 	}
-	data, err := os.ReadFile("../../test/e2e/demo/dashboard.py")
+	data, err := os.ReadFile("../../test/e2e/demo/ports.py")
 	if err != nil || !strings.Contains(string(data), "<title>fake-gpu console</title>") {
-		t.Fatalf("test/e2e/demo/dashboard.py no longer checks the title: %v", err)
+		t.Fatalf("test/e2e/demo/ports.py no longer checks the title: %v", err)
 	}
 }
 

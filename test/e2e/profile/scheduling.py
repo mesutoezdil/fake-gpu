@@ -28,7 +28,7 @@ MODELS = {
     'mi355x': ('AMD Instinct MI355X', 8, 288),
 }
 PROFILE = os.environ.get('PROFILE', 'mi300x')
-NS = os.environ.get('PROFILE_TEST_NS', 'amd-profile-test')
+NS = 'fake-gpu-profile'
 FULL = 'Insufficient amd.com/gpu'
 k = e2e.Kubectl(namespace=NS)
 

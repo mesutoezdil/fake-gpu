@@ -4,7 +4,6 @@
 Needs a cluster installed with gpu.partition=DPX and all partitions free. The
 pod "two-containers" is left running in the namespace, to look at.
 """
-import os
 import sys
 from pathlib import Path
 
@@ -14,7 +13,7 @@ import gpupod
 
 import e2e
 
-NS = os.environ.get('PARTITION_NS', 'amd-demo-partition-allocation')
+NS = 'fake-gpu-partitions'
 HALF = 96 << 30
 k = e2e.Kubectl(namespace=NS)
 

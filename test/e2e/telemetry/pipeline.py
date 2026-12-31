@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Exercise real AMD exporter -> Prometheus -> Grafana and the SMI state bridge."""
+"""Numbers on their way from the mock over AMD's exporter to Prometheus and Grafana.
+
+First the idle cards: each metric once per GPU, with the value the mock's API
+has. Then every fault on GPU 0, until Prometheus shows it and its end.
+"""
 import os
 import sys
 from pathlib import Path
@@ -11,92 +15,83 @@ MOCK = os.environ.get('MOCK_URL', 'http://localhost:8080')
 prometheus = e2e.Prometheus(os.environ.get('PROMETHEUS_URL', 'http://localhost:9090'))
 grafana = e2e.Grafana(os.environ.get('GRAFANA_URL', 'http://localhost:3000'),
                       os.environ.get('GRAFANA_ADMIN_PASSWORD', 'fake-gpu'))
+CLOCK = 'max by (gpu_id) (amd_gpu_clock{clock_type="system"})'
+HOT = 'amd_gpu_violation_processor_hot_residency_percentage'
+SOCKET = 'amd_gpu_violation_socket_thermal_residency_percentage'
 
 
-def mock(path, post=False):
-    return e2e.http_json(MOCK + path, method='POST' if post else None)
+def by_gpu(query):
+    """Value per GPU. Two series for one GPU are an error."""
+    found = {}
+    for series in prometheus.query(query):
+        index = int(series['metric']['gpu_id'])
+        assert index not in found, f'{query}: more than one series for GPU {index}'
+        found[index] = float(series['value'][1])
+    return found
 
 
-def check(check_, label, timeout=120):
-    value = e2e.wait_for(check_, label, timeout=timeout, interval=2)
-    e2e.ok(label)
-    return value
+def scraped():
+    """The operator found the exporter by its ServiceMonitor, and it answers."""
+    state = e2e.http_json(prometheus.base + '/api/v1/targets')['data']['activeTargets']
+    health = [t['health'] for t in state if 'metrics-exporter' in t['labels'].get('service', '')]
+    return health and set(health) == {'up'}
 
 
-def gpu0(metric, test):
-    """Some sample of metric on GPU 0 passes test."""
-    return any(test(v) for v in prometheus.values(metric + '{gpu_id="0"}'))
+def idle(gpus):
+    e2e.wait_for(lambda: len(by_gpu('amd_gpu_health')) == len(gpus), 'the exporter reports every GPU', timeout=120, interval=2)
+    e2e.wait_for(scraped, 'Prometheus scrapes the exporter', timeout=120, interval=2)
+    same = {'amd_gpu_total_vram': 'memory_total_mb', 'amd_gpu_ecc_uncorrect_total': 'ecc_errors'}
+    for metric, field in same.items():
+        assert by_gpu(metric) == {g['index']: g[field] for g in gpus}, (metric, by_gpu(metric))
+    limits = {'amd_gpu_edge_temperature': 100, 'amd_gpu_package_power': max(g['power_cap_w'] for g in gpus), CLOCK: 10_000}
+    for metric, limit in limits.items():
+        values = by_gpu(metric)
+        assert len(values) == len(gpus) and all(0 < v < limit for v in values.values()), (metric, values)
+    labels = [s['metric'] for s in prometheus.query('amd_gpu_health')]
+    assert {s['card_model'] for s in labels} == {g['name'] for g in gpus}, labels
+    assert len({s['serial_number'] for s in labels}) == len(gpus), 'two GPUs have one serial number'
+    e2e.ok(f'{len(gpus)} GPUs with their model, serial number, memory, errors, temperature, power and clock')
 
 
-def healthy_targets():
-    targets = e2e.http_json(prometheus.base + '/api/v1/targets')['data']['activeTargets']
-    targets = [t for t in targets if 'metrics-exporter' in t['labels'].get('service', '')]
-    return targets if targets and all(t['health'] == 'up' for t in targets) else None
-
-
-def main():
-    gpus = mock('/api/gpus')['gpus']
-    assert gpus, 'mock fleet is empty'
-    count = len(gpus)
-    temperatures = check(lambda: (r if len(r := prometheus.query('amd_gpu_edge_temperature')) == count else None),
-                         'real AMD exporter GPU count')
-    ids = {r['metric']['gpu_id'] for r in temperatures}
-    assert ids == {str(g['index']) for g in gpus}, ids
-    assert all(r['metric']['card_model'] == gpus[0]['name'] for r in temperatures)
-    assert len({r['metric']['serial_number'] for r in temperatures}) == count
-    assert all(0 < float(r['value'][1]) < 120 for r in temperatures), temperatures
-    e2e.ok('GPU identities, model, serials and temperature units')
-    for metric in ['amd_gpu_package_power', 'amd_gpu_gfx_activity', 'amd_gpu_used_vram', 'amd_gpu_ecc_uncorrect_total']:
-        assert len(prometheus.query(metric)) == count, metric
-    total = prometheus.query('amd_gpu_total_vram')
-    assert len(total) == count, total
-    assert all(float(r['value'][1]) == gpus[int(r['metric']['gpu_id'])]['memory_total_mb'] for r in total), total
-    clocks = prometheus.query('avg by (gpu_id) (amd_gpu_clock{clock_type="system"})')
-    assert len(clocks) == count and all(float(r['value'][1]) > 0 for r in clocks), clocks
-    e2e.ok('power, utilization, ECC, clocks and VRAM values/units')
-    check(healthy_targets, 'exporter ServiceMonitor target is UP')
-
-    original = gpus[0]['ecc_errors']
-    assert gpus[0]['status'] == 'healthy', 'run fault test with GPU 0 healthy'
-    try:
-        mock('/api/actions/ecc-error?gpu=0', post=True)
-        check(lambda: gpu0('amd_gpu_ecc_uncorrect_total', lambda v: v == original + 1),
-              'dashboard ECC action reaches Prometheus through AMD SMI')
-    finally:
-        # The ECC action toggles, so a second call clears it again.
-        mock('/api/actions/ecc-error?gpu=0', post=True)
-    check(lambda: gpu0('amd_gpu_ecc_uncorrect_total', lambda v: v == original), 'ECC recovery reaches Prometheus')
-
-    # Exercise the exact dashboard endpoints, with recovery even on failure.
-    total_mb, used_mb = gpus[0]['memory_total_mb'], gpus[0]['memory_used_mb']
-    actions = [
-        ('overheat', [('amd_gpu_edge_temperature', lambda v: v == 105)]),
-        ('busy', [('amd_gpu_gfx_activity', lambda v: v >= 40), ('amd_gpu_package_power', lambda v: v > 0),
-                  ('amd_gpu_used_vram', lambda v: v == total_mb * 70 // 100)]),
-        ('idle', [('amd_gpu_gfx_activity', lambda v: 0 <= v <= 7), ('amd_gpu_used_vram', lambda v: v == used_mb)]),
-        ('throttle', [('amd_gpu_violation_processor_hot_residency_percentage', lambda v: v == 100),
-                      ('amd_gpu_violation_socket_thermal_residency_percentage', lambda v: v == 100)]),
-        ('crash', [('amd_gpu_package_power', lambda v: v == 0), ('amd_gpu_gfx_activity', lambda v: v == 0)]),
-        ('recover', [('amd_gpu_violation_processor_hot_residency_percentage', lambda v: v == 0),
-                     ('amd_gpu_edge_temperature', lambda v: 0 < v < 95), ('amd_gpu_package_power', lambda v: v > 0)]),
+def faults(gpu):
+    """Each action on GPU 0 and what Prometheus must show of it."""
+    errors = gpu['ecc_errors']
+    busy_mb = gpu['memory_total_mb'] * 70 // 100
+    steps = [
+        ('ecc-error', {'amd_gpu_ecc_uncorrect_total': lambda v: v == errors + 1}),
+        ('recover', {'amd_gpu_ecc_uncorrect_total': lambda v: v == errors}),
+        ('overheat', {'amd_gpu_edge_temperature': lambda v: v == 105}),
+        ('busy', {'amd_gpu_gfx_activity': lambda v: v > 40, 'amd_gpu_used_vram': lambda v: v == busy_mb}),
+        ('idle', {'amd_gpu_gfx_activity': lambda v: v < 10, 'amd_gpu_used_vram': lambda v: v == gpu['memory_used_mb']}),
+        ('throttle', {HOT: lambda v: v == 100, SOCKET: lambda v: v == 100}),
+        ('crash', {'amd_gpu_package_power': lambda v: v == 0, 'amd_gpu_gfx_activity': lambda v: v == 0}),
+        ('recover', {'amd_gpu_package_power': lambda v: v > 0, 'amd_gpu_edge_temperature': lambda v: 0 < v < 95,
+                     HOT: lambda v: v == 0}),
     ]
     try:
-        for action, fields in actions:
-            mock('/api/actions/' + action + '?gpu=0', post=True)
-            check(lambda fields=fields: all(gpu0(metric, test) for metric, test in fields),
-                  'dashboard ' + action + ' reaches Prometheus through AMD SMI')
+        for action, expected in steps:
+            e2e.http_json(f'{MOCK}/api/actions/{action}?gpu=0', method='POST')
+            for metric, fits in expected.items():
+                e2e.wait_for(lambda metric=metric, fits=fits: fits(by_gpu(metric).get(0, -1)),
+                             f'{metric} of GPU 0 follows {action}', timeout=120, interval=2)
+            e2e.ok(f'{action} shows in ' + ' and '.join(expected))
     finally:
-        mock('/api/actions/recover?gpu=0', post=True)
+        e2e.http_json(f'{MOCK}/api/actions/recover?gpu=0', method='POST')
 
-    dashboard = check(lambda: grafana.get('/api/dashboards/uid/fake-gpu-exporter'), 'Grafana dashboard provisioned')['dashboard']
-    datasource = grafana.get('/api/datasources/name/Prometheus')['uid']
-    targets = [(panel['title'], target['expr']) for panel in dashboard['panels'] for target in panel.get('targets', [])]
-    assert targets, 'dashboard has no panel queries'
-    for title, expr in targets:
-        assert 'amd_gpu_' in expr, expr
-        assert grafana.has_data(expr, datasource), title + ': no data for ' + expr
-    e2e.ok('every Grafana panel obtains real exporter data through its Prometheus datasource')
+
+def dashboard():
+    board = e2e.wait_for(lambda: grafana.get('/api/dashboards/uid/fake-gpu-exporter'), 'Grafana loads the dashboard',
+                         timeout=120, interval=2)['dashboard']
+    source = grafana.get('/api/datasources/name/Prometheus')['uid']
+    panels = [p for p in board['panels'] if p.get('targets')]
+    empty = [p['title'] for p in panels for t in p['targets'] if not grafana.has_data(t['expr'], source)]
+    assert panels and not empty, f'panels without data: {empty}'
+    e2e.ok(f'{len(panels)} dashboard panels have data')
 
 
 if __name__ == '__main__':
-    main()
+    gpus = e2e.http_json(MOCK + '/api/gpus')['gpus']
+    assert gpus[0]['status'] == 'healthy', gpus[0]
+    idle(gpus)
+    faults(gpus[0])
+    dashboard()

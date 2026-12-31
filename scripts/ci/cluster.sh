@@ -66,7 +66,8 @@ fi
 case $backend in
     nodes) ;;
     cuse)
-        [ -c /dev/cuse ] || { echo "/dev/cuse is missing; run: sudo modprobe cuse" >&2; exit 1; }
+        # Elsewhere Docker runs in a VM, whose modules this script cannot see.
+        [ "$(uname)" != Linux ] || [ -c /dev/cuse ] || { echo "/dev/cuse is missing; run: sudo modprobe cuse" >&2; exit 1; }
         images[1]=driver
         values+=(--set driverMock.enabled=true --set "image.repository=${DRIVER_IMAGE%:*}")
         ;;
@@ -183,8 +184,7 @@ create_cluster
 case $suite in
     allocation)
         install
-        check python3 -u test/e2e/demo/dashboard.py
-        check python3 -u test/e2e/demo/grafana.py
+        check python3 -u test/e2e/demo/ports.py
         if [ "$allocator" = dra ]; then
             check INSTALL_DRIVER=0 test/e2e/dra/run.sh
             check python3 -u test/e2e/dra/constraints.py
@@ -245,16 +245,14 @@ case $suite in
         else
             demo/setup.sh --config "$config" --skip-cluster
         fi
-        check python3 -u test/e2e/demo/dashboard.py
-        check python3 -u test/e2e/demo/grafana.py
+        check python3 -u test/e2e/demo/ports.py
         check ALLOCATOR="$allocator" DEMO_CONFIG="$config" python3 -u test/e2e/demo/presenter.py
         section "Turn both dashboards off and on again"
         helm upgrade fake-gpu "$FAKE_GPU_CHART" --version "$CHART_VERSION" --namespace fake-gpu --reuse-values \
             --set dashboard.enabled=false --set monitoring.grafana.enabled=false --wait --timeout 5m
-        check python3 -u test/e2e/demo/dashboards_disabled.py
+        check python3 -u test/e2e/demo/ports.py closed
         demo/setup.sh --config "$config" --skip-cluster
-        check python3 -u test/e2e/demo/dashboard.py
-        check python3 -u test/e2e/demo/grafana.py
+        check python3 -u test/e2e/demo/ports.py
         ;;
 esac
 section "$suite passed"

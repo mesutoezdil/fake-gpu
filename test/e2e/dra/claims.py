@@ -3,7 +3,6 @@
 
 run.sh runs this with either driver. Nothing else may hold a GPU.
 """
-import os
 import sys
 from pathlib import Path
 
@@ -13,7 +12,7 @@ import gpupod
 
 import e2e
 
-NS = os.environ.get('TEST_NS', 'amd-dra-test')
+NS = 'fake-gpu-claims'
 k = e2e.Kubectl(namespace=NS)
 
 

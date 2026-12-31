@@ -46,8 +46,8 @@ any GPU, a second one that insists on an MI300X, and a pod that uses the first:
 
 ```bash
 kubectl apply -f deploy/workloads/dra-claim.yaml
-kubectl wait --for=condition=Ready pod/dra-gpu-demo --timeout=120s
-kubectl logs dra-gpu-demo
+kubectl wait --for=condition=Ready pod/one-gpu --timeout=120s
+kubectl logs one-gpu
 kubectl get resourceclaims
 kubectl delete -f deploy/workloads/dra-claim.yaml
 ```

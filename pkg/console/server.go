@@ -244,7 +244,7 @@ func (s *Server) act(do func(int, args) (fleet.GPU, error), options ...option) h
 	return func(w http.ResponseWriter, r *http.Request) {
 		i, ok := index(r)
 		if !ok {
-			http.Error(w, "?gpu=N required", http.StatusBadRequest)
+			http.Error(w, "the query needs a GPU, as in ?gpu=0", http.StatusBadRequest)
 			return
 		}
 		a, err := parse(r, options...)
@@ -295,7 +295,7 @@ func (s *Server) apply(g *fleet.GPU) error {
 func (s *Server) fixed(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.tree != nil && s.tree.Profile().Card.Partition.Compute == "DPX" {
-			http.Error(w, "fixed DPX/NPS2 topology: drain claims and restart with a new startup configuration", http.StatusConflict)
+			http.Error(w, "the agent was started in DPX, which it keeps: change gpu.partition or gpu.profile in the chart instead", http.StatusConflict)
 			return
 		}
 		h(w, r)
@@ -310,7 +310,7 @@ func (s *Server) gpus(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) gpu(w http.ResponseWriter, r *http.Request) {
 	i, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/gpus/"), "/"))
 	if err != nil || i < 0 {
-		http.Error(w, "invalid gpu index", http.StatusBadRequest)
+		http.Error(w, "a GPU is a number, as in /api/gpus/0", http.StatusBadRequest)
 		return
 	}
 	if r.Method != http.MethodPatch && r.Method != http.MethodPut {
@@ -352,15 +352,24 @@ func (s *Server) profiles(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, s.fleet.Catalog())
 }
 
+// slugs names the profiles for an error message.
+func (s *Server) slugs() string {
+	var names []string
+	for _, p := range s.fleet.Catalog() {
+		names = append(names, p.Slug)
+	}
+	return strings.Join(names, ", ")
+}
+
 func (s *Server) switchProfile(w http.ResponseWriter, r *http.Request) {
 	slug := r.URL.Query().Get("profile")
 	if slug == "" {
-		http.Error(w, "?profile=<slug> required", http.StatusBadRequest)
+		http.Error(w, "the query needs a profile: "+s.slugs(), http.StatusBadRequest)
 		return
 	}
 	gpus, p, ok := s.fleet.Switch(slug)
 	if !ok {
-		http.Error(w, "profile not found: "+slug, http.StatusNotFound)
+		http.Error(w, "no profile "+strconv.Quote(slug)+", there are: "+s.slugs(), http.StatusNotFound)
 		return
 	}
 	clear(s.workloads)
@@ -384,12 +393,12 @@ func (s *Server) switchTray(w http.ResponseWriter, r *http.Request) {
 	i, ok := index(r)
 	slug := r.URL.Query().Get("profile")
 	if !ok || slug == "" {
-		http.Error(w, "?gpu=N&profile=<slug> required", http.StatusBadRequest)
+		http.Error(w, "the query needs a GPU and a profile: "+s.slugs(), http.StatusBadRequest)
 		return
 	}
 	gpus, ok := s.fleet.SwitchTray(i, slug)
 	if !ok {
-		http.Error(w, "gpu or profile not found", http.StatusNotFound)
+		http.Error(w, "no such GPU, or no such profile; there are: "+s.slugs(), http.StatusNotFound)
 		return
 	}
 	for _, g := range gpus {
