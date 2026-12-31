@@ -239,7 +239,7 @@ func mknod(path string, minor int) {
 // which no xGMI cable fault touches.
 func (t *Tree) setXGMI(card profile.Device, down bool) error {
 	p := t.prof
-	if p.XGMI.Hive == "" || t.xgmiOff[card.Index] == down {
+	if p.HiveID(card) == "" || t.xgmiOff[card.Index] == down {
 		return nil
 	}
 	t.xgmiOff[card.Index] = down

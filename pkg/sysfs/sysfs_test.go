@@ -76,7 +76,7 @@ func TestKFDTopology(t *testing.T) {
 				for key, want := range map[string]uint64{
 					"simd_count": uint64(c.Compute.SIMDs), "gfx_target_version": uint64(c.GFXTarget), "vendor_id": uint64(c.Vendor),
 					"device_id": uint64(c.Device), "drm_render_minor": uint64(d.RenderMinor), "local_mem_size": c.Memory.VRAM,
-					"location_id": uint64(bdf.Location()), "domain": uint64(bdf.Domain), "io_links_count": uint64(len(p.Devices)),
+					"location_id": uint64(bdf.Location()), "domain": uint64(bdf.Domain), "io_links_count": uint64(1 + len(p.Peers(d))),
 				} {
 					if k[key] != strconv.FormatUint(want, 10) {
 						t.Errorf("GPU %d %s = %s, want %d", d.Index, key, k[key], want)
@@ -88,7 +88,7 @@ func TestKFDTopology(t *testing.T) {
 				if pcie := props(read(dir + "/io_links/0/properties")); pcie["type"] != "2" || pcie["node_to"] != "0" {
 					t.Fatal("link 0 must be PCIe to the CPU")
 				}
-				if exists(t, tree, fmt.Sprintf("%s/io_links/%d", dir, len(p.Devices))) {
+				if exists(t, tree, fmt.Sprintf("%s/io_links/%d", dir, 1+len(p.Peers(d)))) {
 					t.Fatal("one link too many")
 				}
 			}
@@ -466,9 +466,9 @@ func TestCrashUnbindsTheDriver(t *testing.T) {
 		index        int
 		gone, remain []string
 	}{
-		{spx, 1, []string{"sys/bus/pci/drivers/amdgpu/0000:26:00.0", "sys/devices/pci0000:00/0000:26:00.0/driver",
-			"sys/devices/pci0000:00/0000:26:00.0/drm", "sys/class/drm/card1", "sys/class/drm/renderD129", "dev/dri/renderD129"},
-			[]string{"sys/bus/pci/devices/0000:26:00.0/vendor", "sys/class/drm/card0", "dev/dri/renderD128"}},
+		{spx, 1, []string{pciDrv + "/" + spx.Devices[1].BDF, home(spx, spx.Devices[1]) + "/driver",
+			home(spx, spx.Devices[1]) + "/drm", "sys/class/drm/card1", "sys/class/drm/renderD129", "dev/dri/renderD129"},
+			[]string{"sys/bus/pci/devices/" + spx.Devices[1].BDF + "/vendor", "sys/class/drm/card0", "dev/dri/renderD128"}},
 		{dpx, 0, []string{"sys/class/drm/card0", "dev/dri/renderD128"},
 			[]string{"sys/bus/pci/drivers/amdgpu/0000:05:00.0", card(1) + "/uevent", "dev/dri/renderD129"}},
 		{dpx, 1, []string{"sys/class/drm/card1", "sys/devices/platform/amdgpu_xcp_1", "dev/dri/renderD129"},
@@ -711,15 +711,48 @@ func TestTelemetry(t *testing.T) {
 func TestKernelFormats(t *testing.T) {
 	p := *catalog(t).Profiles["mi300x"]
 	p.Card.SubsystemVendor = 0x1028
+	p.XGMI.Hive = "0x1234567890abcdef"
 	_, read := rendered(t, &p)
 	const event = "DRIVER=amdgpu\nPCI_CLASS=38000\nPCI_ID=1002:74A1\nPCI_SUBSYS_ID=1028:74A1\nPCI_SLOT_NAME=0000:05:00.0\n"
 	for rel, want := range map[string]string{
 		card(0) + "/uevent":                      event,
 		bound + "/0000:05:00.0/uevent":           event,
-		card(0) + "/xgmi_hive_info/xgmi_hive_id": "1311768467294899695\n", // 0x1234567890abcdef
+		card(0) + "/xgmi_hive_info/xgmi_hive_id": "1311768467294899695\n",
 	} {
 		if got := read(rel); got != want {
 			t.Errorf("%s = %q, want %q", rel, got, want)
+		}
+	}
+}
+
+// MI210 cards are bridged in fours. A cable fault stays inside its bridge.
+func TestLinksStayInTheHive(t *testing.T) {
+	p := catalog(t).Profiles["mi210"]
+	tree, read := rendered(t, p)
+	apply(t, tree, fleet.FromProfile(p, "mi210")[0], func(g *fleet.GPU) { g.Status = fleet.XGMIDown })
+	for _, d := range p.Devices {
+		up, down := 0, 0
+		for i := 1; exists(t, tree, fmt.Sprintf("%s/io_links/%d", node(d.Index+1), i)); i++ {
+			link := props(read(fmt.Sprintf("%s/io_links/%d/properties", node(d.Index+1), i)))
+			var to int
+			fmt.Sscan(link["node_to"], &to)
+			if p.HiveID(p.Devices[to-1]) != p.HiveID(d) {
+				t.Errorf("GPU %d is linked to GPU %d of another hive", d.Index, to-1)
+			}
+			if link["flags"] == "1" {
+				up++
+			} else {
+				down++
+			}
+		}
+		want := [2]int{3, 0}
+		if d.Index == 0 {
+			want = [2]int{0, 3}
+		} else if p.HiveID(d) == p.HiveID(p.Devices[0]) {
+			want = [2]int{2, 1}
+		}
+		if got := [2]int{up, down}; got != want {
+			t.Errorf("GPU %d: links up, down %v, want %v", d.Index, got, want)
 		}
 	}
 }

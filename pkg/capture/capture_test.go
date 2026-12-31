@@ -73,7 +73,7 @@ func TestCaptureRoundTrip(t *testing.T) {
 			}
 			hive, _ := profile.ParseID(want.XGMI.Hive)
 			gotHive, _ := profile.ParseID(got.XGMI.Hive)
-			if hive != gotHive || (hive != 0 && got.XGMI.LinksPerGPU != uint32(len(want.Devices)-1)) {
+			if hive != gotHive || (hive != 0 && got.XGMI.LinksPerGPU != uint32(len(want.Peers(want.Devices[0])))) {
 				t.Fatalf("xGMI %+v, want hive %s", got.XGMI, want.XGMI.Hive)
 			}
 			// And the capture has to drive the mock again.
