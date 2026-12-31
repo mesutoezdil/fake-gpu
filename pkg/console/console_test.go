@@ -196,6 +196,32 @@ func TestInvalidParametersChangeNothing(t *testing.T) {
 	}
 }
 
+// The dashboard's buttons toggle a fault; set=1 does not.
+func TestSetFaults(t *testing.T) {
+	x := setup(t, "SPX", false)
+	for action, want := range map[string]fleet.Status{
+		"crash": fleet.Crashed, "overheat": fleet.Overheating, "ecc-error": fleet.ECCError,
+		"throttle": fleet.Throttling, "retire-page": fleet.PageRetired, "xgmi-down": fleet.XGMIDown,
+	} {
+		url := "/api/actions/" + action + "?gpu=0"
+		for _, set := range []string{"", "&set=1", "&set=1"} {
+			if g := x.gpu("POST", url+set); g.Status != want {
+				t.Fatalf("%s%s: %s", action, set, g.Status)
+			}
+		}
+		if g := x.gpu("POST", url); g.Status != fleet.Healthy {
+			t.Fatalf("%s no longer toggles: %s", action, g.Status)
+		}
+	}
+	x.gpu("POST", "/api/actions/retire-page?gpu=0&count=2")
+	if g := x.gpu("POST", "/api/actions/retire-page?gpu=0&count=4&set=1"); g.RetiredPages != 4 {
+		t.Fatalf("%d pages, want exactly 4", g.RetiredPages)
+	}
+	if g := x.gpu("POST", "/api/actions/overheat?gpu=1&temp=99&set=1"); g.TempC != 99 {
+		t.Fatal(g)
+	}
+}
+
 func TestSyncFailureIsReported(t *testing.T) {
 	x := setup(t, "SPX", true)
 	path := filepath.Join(x.srv.tree.Root(), "smi/gpu0")

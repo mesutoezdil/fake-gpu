@@ -21,6 +21,7 @@ const usage = `usage: fakegpuctl [-api URL] list
 
 actions: crash recover busy idle overheat ecc-error throttle retire-page xgmi-down
 options: busy util=95 mem=70, overheat temp=105, ecc-error count=2, retire-page count=2
+Repeating a fault changes nothing; set=0 toggles it like the dashboard does.
 The API address defaults to $FAKE_GPU_API or http://localhost:8080.`
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -110,14 +111,27 @@ func run(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "fakegpuctl: -gpu N is required")
 		return 2
 	}
-	query.Set("gpu", fmt.Sprint(*index))
-	var g gpu
-	if err := call(client, http.MethodPost, *api+"/api/actions/"+url.PathEscape(cmd)+"?"+query.Encode(), &g); err != nil {
+	g, err := act(client, *api, cmd, *index, query)
+	if err != nil {
 		fmt.Fprintln(errOut, "fakegpuctl:", err)
 		return 1
 	}
 	fmt.Fprintf(out, "GPU %d: %s (%d C, %d W, %d %%)\n", g.Index, g.Status, g.TemperatureC, g.PowerW, g.UtilizationPct)
 	return 0
+}
+
+// faults are the actions the API toggles unless told to set them.
+var faults = map[string]bool{"crash": true, "overheat": true, "ecc-error": true, "throttle": true, "retire-page": true, "xgmi-down": true}
+
+// act posts an action. A fault is set, not toggled, unless query says so: the
+// result must not depend on what an earlier command left behind.
+func act(client *http.Client, api, action string, index int, query url.Values) (g gpu, err error) {
+	query.Set("gpu", fmt.Sprint(index))
+	if faults[action] && !query.Has("set") {
+		query.Set("set", "1")
+	}
+	err = call(client, http.MethodPost, api+"/api/actions/"+url.PathEscape(action)+"?"+query.Encode(), &g)
+	return g, err
 }
 
 type gpu struct {

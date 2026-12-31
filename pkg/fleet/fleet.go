@@ -224,6 +224,34 @@ func (f *Fleet) Recover(i int) (GPU, error) {
 	return f.update(i, func(g *GPU) error { f.idle(g); return nil })
 }
 
+// Set puts GPU i into fault s whatever it is in, so repeating it changes
+// nothing. n is the exact temperature, error count or page count of the
+// faults that have one.
+func (f *Fleet) Set(i int, s Status, n int) (GPU, error) {
+	return f.update(i, func(g *GPU) error {
+		if g.Status == Crashed && s != Crashed {
+			return ErrCrashed
+		}
+		switch s {
+		case Crashed:
+			g.shutDown()
+		case Overheating:
+			g.TempC = clamp(n, 0, maxTempC)
+		case ECCError:
+			g.ECCErrors = clamp(n, 1, maxValue)
+		case Throttling:
+			g.Throttled = true
+		case PageRetired:
+			g.RetiredPages = clamp(n, 1, 1024)
+		case XGMIDown:
+		default:
+			return fmt.Errorf("%q is not a fault", s)
+		}
+		g.Status = s
+		return nil
+	})
+}
+
 // Unload ends the load on a GPU and keeps its fault and counters. A crashed
 // GPU carries no load.
 func (f *Fleet) Unload(i int) (GPU, error) {

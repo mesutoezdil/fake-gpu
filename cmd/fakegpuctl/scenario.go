@@ -79,12 +79,12 @@ func runScenario(client *http.Client, api, path string, out io.Writer) error {
 		time.Sleep(time.Until(start.Add(st.At)))
 		stamp := fmt.Sprintf("[%6.1fs] gpu %d", time.Since(start).Seconds(), st.GPU)
 		if st.Do != "" {
-			query := url.Values{"gpu": {strconv.Itoa(st.GPU)}}
+			query := url.Values{}
 			for k, v := range st.Args {
 				query.Set(k, v)
 			}
-			var g gpu
-			if err := call(client, http.MethodPost, api+"/api/actions/"+url.PathEscape(st.Do)+"?"+query.Encode(), &g); err != nil {
+			g, err := act(client, api, st.Do, st.GPU, query)
+			if err != nil {
 				return fmt.Errorf("step %d (%s): %w", st.number, st.Do, err)
 			}
 			fmt.Fprintf(out, "%s %s -> %s\n", stamp, st.Do, g.Status)

@@ -173,6 +173,14 @@ func TestCtlDrivesTheRealAPI(t *testing.T) {
 	if g, _ := state.Get(2); g.RetiredPages != 3 {
 		t.Fatalf("count=3 did not reach the API: %+v", g)
 	}
+	for _, args := range [][]string{{"throttle", "-gpu", "1"}, {"throttle", "-gpu", "1"}} {
+		if got := call(0, args...); !strings.Contains(got, "GPU 1: throttling") {
+			t.Fatalf("a repeated fault: %q", got)
+		}
+	}
+	if got := call(0, "throttle", "-gpu", "1", "set=0"); !strings.Contains(got, "GPU 1: healthy") {
+		t.Fatalf("set=0 toggles: %q", got)
+	}
 	call(0, "busy", "-gpu", "0", "util=77")
 	if g, _ := state.Get(0); g.TargetUtil != 77 {
 		t.Fatalf("util=77 did not reach the API: %+v", g)
@@ -388,6 +396,22 @@ func TestThermalRunawayFitsEveryProfile(t *testing.T) {
 	for _, slug := range c.Slugs {
 		if code, got := playFast(t, fleet.New(c.Profiles[slug], slug), "thermal-runaway.yaml"); code != 0 {
 			t.Errorf("%s:\n%s", slug, got)
+		}
+	}
+}
+
+// The faults an earlier command left must not change what a scenario does.
+func TestLinkFlapRunsOnAFaultedFleet(t *testing.T) {
+	c, err := profile.LoadDir("../../profiles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := fleet.New(c.Profiles["mi300x"], "mi300x")
+	for range 2 {
+		state.Set(2, fleet.PageRetired, 2)
+		state.Set(3, fleet.XGMIDown, 0)
+		if code, got := playFast(t, state, "link-flap.yaml"); code != 0 {
+			t.Fatal(got)
 		}
 	}
 }

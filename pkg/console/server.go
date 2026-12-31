@@ -45,16 +45,26 @@ func New(f *fleet.Fleet, t *sysfs.Tree) *Server {
 		"/metrics":          s.metrics,
 		"/":                 s.console,
 	}
+	// A fault action toggles, as the dashboard's buttons do. With set=1 the GPU
+	// ends up in the fault whatever it was in.
+	fault := func(status fleet.Status, toggle func(int, args) (fleet.GPU, error), options ...option) http.HandlerFunc {
+		return s.act(func(i int, a args) (fleet.GPU, error) {
+			if a["set"] == 1 {
+				return f.Set(i, status, a["temp"]+a["count"]) // a fault has one of them at most
+			}
+			return toggle(i, a)
+		}, append(options, option{"set", 0, 0, 1})...)
+	}
 	changes := map[string]http.HandlerFunc{
-		"/api/actions/crash":        s.act(func(i int, _ args) (fleet.GPU, error) { return f.Crash(i) }),
+		"/api/actions/crash":        fault(fleet.Crashed, func(i int, _ args) (fleet.GPU, error) { return f.Crash(i) }),
 		"/api/actions/recover":      s.act(func(i int, _ args) (fleet.GPU, error) { return f.Recover(i) }),
 		"/api/actions/idle":         s.act(func(i int, _ args) (fleet.GPU, error) { return f.Recover(i) }),
 		"/api/actions/busy":         s.act(func(i int, a args) (fleet.GPU, error) { return f.Busy(i, a["util"], a["mem"]) }, util, mem),
-		"/api/actions/overheat":     s.act(func(i int, a args) (fleet.GPU, error) { return f.Overheat(i, a["temp"]) }, option{"temp", 105, 0, 200}),
-		"/api/actions/ecc-error":    s.act(func(i int, a args) (fleet.GPU, error) { return f.ECC(i, a["count"]) }, option{"count", 1, 1, 1 << 30}),
-		"/api/actions/throttle":     s.act(func(i int, _ args) (fleet.GPU, error) { return f.Throttle(i) }),
-		"/api/actions/retire-page":  s.act(func(i int, a args) (fleet.GPU, error) { return f.RetirePages(i, a["count"]) }, option{"count", 1, 1, sysfs.MaxBadPages}),
-		"/api/actions/xgmi-down":    s.act(func(i int, _ args) (fleet.GPU, error) { return f.XGMIDown(i) }),
+		"/api/actions/overheat":     fault(fleet.Overheating, func(i int, a args) (fleet.GPU, error) { return f.Overheat(i, a["temp"]) }, option{"temp", 105, 0, 200}),
+		"/api/actions/ecc-error":    fault(fleet.ECCError, func(i int, a args) (fleet.GPU, error) { return f.ECC(i, a["count"]) }, option{"count", 1, 1, 1 << 30}),
+		"/api/actions/throttle":     fault(fleet.Throttling, func(i int, _ args) (fleet.GPU, error) { return f.Throttle(i) }),
+		"/api/actions/retire-page":  fault(fleet.PageRetired, func(i int, a args) (fleet.GPU, error) { return f.RetirePages(i, a["count"]) }, option{"count", 1, 1, sysfs.MaxBadPages}),
+		"/api/actions/xgmi-down":    fault(fleet.XGMIDown, func(i int, _ args) (fleet.GPU, error) { return f.XGMIDown(i) }),
 		"/api/workloads/start":      s.workload,
 		"/api/workloads/idle":       s.workload,
 		"/api/profiles/switch":      s.fixed(s.switchProfile),

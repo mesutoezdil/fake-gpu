@@ -74,8 +74,12 @@ Prometheus and Grafana fed by AMD's real exporter, follow the
 
 ## Faults
 
-Each fault is a POST to the agent. `fakegpuctl`, the dashboard buttons and
-`curl -X POST 'localhost:8080/api/actions/throttle?gpu=1'` all do the same thing.
+Each fault is a POST to the agent. The dashboard buttons and
+`curl -X POST 'localhost:8080/api/actions/throttle?gpu=1'` toggle it: the same
+call again recovers the card. `fakegpuctl` and scenarios add `set=1`, which puts
+the card into the fault whatever state it was in, with exactly the `count` or
+`temp` given, so a script gives the same result every time. `recover` clears
+the fault and its counters.
 
 | Action | Effect |
 |---|---|
@@ -85,7 +89,7 @@ Each fault is a POST to the agent. `fakegpuctl`, the dashboard buttons and
 | `throttle` | Power budget and clocks are halved |
 | `retire-page` | Pages appear in `ras/gpu_vram_bad_pages` and in AMD SMI |
 | `xgmi-down` | `xgmi_error` is set and the xGMI links go down on both ends |
-| `busy util=N` | The card holds N percent load until told otherwise |
+| `busy util=N` | The card holds N percent load until told otherwise, in whatever fault it has |
 | `idle`, `recover` | Back to the profile defaults |
 
 A fault shows up where the real thing would: in sysfs, through

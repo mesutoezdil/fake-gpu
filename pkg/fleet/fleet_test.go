@@ -84,6 +84,30 @@ func TestFaultsToggle(t *testing.T) {
 	}
 }
 
+func TestSetIsRepeatable(t *testing.T) {
+	f, _ := mi300x(t)
+	for _, want := range []GPU{
+		{Status: Overheating, TempC: 99}, {Status: ECCError, ECCErrors: 3}, {Status: Throttling},
+		{Status: PageRetired, RetiredPages: 4}, {Status: XGMIDown}, {Status: Crashed},
+	} {
+		n := want.TempC + want.ECCErrors + want.RetiredPages
+		must(t)(f.Recover(0))
+		first := must(t)(f.Set(0, want.Status, n))
+		if first.Status != want.Status || want.TempC != 0 && first.TempC != want.TempC || first.ECCErrors != want.ECCErrors || first.RetiredPages != want.RetiredPages {
+			t.Fatalf("%s: %+v", want.Status, first)
+		}
+		if again := must(t)(f.Set(0, want.Status, n)); again != first {
+			t.Fatalf("%s again: %+v", want.Status, again)
+		}
+	}
+	if _, err := f.Set(0, Throttling, 0); !errors.Is(err, ErrCrashed) {
+		t.Fatal(err)
+	}
+	if _, err := f.Set(1, Healthy, 0); err == nil {
+		t.Fatal("healthy is not a fault")
+	}
+}
+
 func TestCrashedGPURefusesFaults(t *testing.T) {
 	f, _ := mi300x(t)
 	must(t)(f.Crash(1))
