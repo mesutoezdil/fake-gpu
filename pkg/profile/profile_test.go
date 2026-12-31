@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -86,6 +87,20 @@ func TestPeers(t *testing.T) {
 	lone := Profile{Devices: []Device{{BDF: "a"}, {BDF: "b"}}}
 	if lone.Peers(lone.Devices[0]) != nil {
 		t.Error("cards without a hive have no xGMI peers")
+	}
+}
+
+func TestPartitioningKeepsTheModes(t *testing.T) {
+	whole, err := Load("../../profiles/mi300x.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	split, err := Partition(whole, "DPX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := split.Card.ComputeModes(), whole.Card.ComputeModes(); !slices.Equal(got, want) {
+		t.Errorf("a card in DPX offers %v, want %v", got, want)
 	}
 }
 

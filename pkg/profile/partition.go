@@ -78,7 +78,7 @@ type ComputeMode struct {
 // the rules of __is_valid_mode in aqua_vanjaram.c. Cards with one XCC, such
 // as MI210 and MI250X, cannot be partitioned.
 func (c *Card) ComputeModes() []ComputeMode {
-	n := int(c.Compute.XCCs)
+	n := int(c.Compute.XCCs) * max(startupModes[c.Partition.Compute], 1) // Partition splits the XCCs
 	modes := []ComputeMode{{"SPX", 1}}
 	if n <= 1 {
 		return modes
