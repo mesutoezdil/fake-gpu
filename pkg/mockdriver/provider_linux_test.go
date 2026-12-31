@@ -17,7 +17,6 @@ const testMajor = 511
 func testProvider(t *testing.T) *Provider {
 	t.Helper()
 	return &Provider{
-		binds:     map[string]bool{},
 		root:      t.TempDir(),
 		hostDev:   t.TempDir(),
 		prefix:    "amd-mock-test",
@@ -28,13 +27,13 @@ func testProvider(t *testing.T) *Provider {
 }
 
 // fakeEndpoint stands in for a CUSE helper with a process that only waits.
-func fakeEndpoint(t *testing.T, p *Provider, minor uint32, paths ...string) *endpoint {
+func fakeEndpoint(t *testing.T, p *Provider, minor uint32, path string) *endpoint {
 	t.Helper()
 	cmd := exec.Command("sleep", "60")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	e := &endpoint{cmd: cmd, done: make(chan struct{}), minor: minor, paths: paths}
+	e := &endpoint{cmd: cmd, done: make(chan struct{}), minor: minor, path: path}
 	go func() { _ = cmd.Wait(); close(e.done) }()
 	t.Cleanup(func() { _ = cmd.Process.Kill(); <-e.done })
 	p.endpoints[minor] = e
@@ -202,5 +201,98 @@ func TestRemoveDeviceKeepsStagedCopy(t *testing.T) {
 	}
 	for _, rel := range []string{"dri/card0", "dri/renderD128"} {
 		charDevice(t, filepath.Join(p.hostDev, rel))
+	}
+}
+
+// Nodes a killed agent left for GPUs the profile no longer has are removed,
+// whether they carry the current major, the previous one or a dead one. A
+// live device of another driver and unrelated names stay.
+func TestReconcileRemovesNodesOfMissingGPUs(t *testing.T) {
+	requireRoot(t)
+	p := testProvider(t)
+	p.previous = 1 // 1:5 is /dev/zero, live, but the number was ours
+	fakeEndpoint(t, p, 0, "dri/card0")
+	fakeEndpoint(t, p, 128, "dri/renderD128")
+	fakeEndpoint(t, p, 255, "kfd")
+	for _, dir := range []string{filepath.Join(p.root, "dev"), p.hostDev} {
+		for name, dev := range map[string]uint64{
+			"card7":      unix.Mkdev(testMajor, 7),
+			"renderD135": unix.Mkdev(1, 5),
+			"renderD136": unix.Mkdev(226, 136),
+			"by-path":    unix.Mkdev(testMajor, 9),
+		} {
+			if err := mknod(filepath.Join(dir, "dri", name), dev); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// 5:0 is /dev/tty.
+	if err := mknod(filepath.Join(p.hostDev, "dri/card9"), unix.Mkdev(5, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Reconcile(&profile.Profile{Devices: []profile.Device{{Index: 0, RenderMinor: 128}}}); err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string]string{
+		filepath.Join(p.root, "dev"): "by-path card0 renderD128",
+		p.hostDev:                    "by-path card0 card9 renderD128",
+	} {
+		entries, err := os.ReadDir(filepath.Join(dir, "dri"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		if got := strings.Join(names, " "); got != want {
+			t.Errorf("%s/dri holds %q, want %q", dir, got, want)
+		}
+	}
+}
+
+// A node with the number of an earlier agent is replaced even when another
+// driver has been given that number since.
+func TestNodesReplacesPreviousMajor(t *testing.T) {
+	requireRoot(t)
+	p := testProvider(t)
+	p.previous = 1
+	e := fakeEndpoint(t, p, 128, "dri/renderD128")
+	host := filepath.Join(p.hostDev, e.path)
+	if err := mknod(host, unix.Mkdev(1, 3)); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.nodes(e); err != nil {
+		t.Fatal(err)
+	}
+	if major, _ := charDevice(t, host); major != testMajor {
+		t.Fatalf("major %d, want %d", major, testMajor)
+	}
+}
+
+// A mount an earlier agent left over a node is taken off before the node
+// below it is judged.
+func TestNodesUncoversStaleMount(t *testing.T) {
+	requireRoot(t)
+	p := testProvider(t)
+	e := fakeEndpoint(t, p, 128, "dri/renderD128")
+	host, old := filepath.Join(p.hostDev, e.path), filepath.Join(p.root, "old")
+	for path, dev := range map[string]uint64{host: unix.Mkdev(testMajor-1, 1), old: unix.Mkdev(testMajor-1, 2)} {
+		if err := mknod(path, dev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := unix.Mount(old, host, "", unix.MS_BIND, ""); err != nil {
+		t.Skipf("bind mount: %v", err)
+	}
+	t.Cleanup(func() { _ = unix.Unmount(host, unix.MNT_DETACH) })
+	if !isMountpoint(host) {
+		t.Fatal("bind mount not recognised")
+	}
+	if err := p.nodes(e); err != nil {
+		t.Fatal(err)
+	}
+	if major, minor := charDevice(t, host); isMountpoint(host) || major != testMajor || minor != 128 {
+		t.Fatalf("host node %d:%d, still a mount point: %t", major, minor, isMountpoint(host))
 	}
 }

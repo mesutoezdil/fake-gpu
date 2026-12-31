@@ -3,17 +3,19 @@
 package mockdriver
 
 import (
-	"fmt"
+	"errors"
+
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 )
 
+var errLinuxOnly = errors.New("the CUSE device backend needs Linux")
+
+// Provider cannot be created on this platform.
 type Provider struct{ Errors chan error }
 
-func New(root, hostDev, helper string) (*Provider, error) {
-	return nil, fmt.Errorf("CUSE requires Linux")
-}
-func (p *Provider) Reconcile(*profile.Profile) error { return fmt.Errorf("CUSE requires Linux") }
-func (p *Provider) RestoreDevice(index int) error    { return fmt.Errorf("CUSE requires Linux") }
-func (p *Provider) Close()                           {}
+func New(root, hostDev, helper string) (*Provider, error) { return nil, errLinuxOnly }
 
-func (p *Provider) RemoveDevice(index int) error { return fmt.Errorf("CUSE requires Linux") }
+func (*Provider) Reconcile(*profile.Profile) error { return errLinuxOnly }
+func (*Provider) RemoveDevice(int) error           { return errLinuxOnly }
+func (*Provider) RestoreDevice(int) error          { return errLinuxOnly }
+func (*Provider) Close()                           {}
