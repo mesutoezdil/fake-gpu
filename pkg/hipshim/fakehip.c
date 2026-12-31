@@ -68,8 +68,35 @@ static void publish(void) {
     fprintf(stderr, "fakehip: cannot publish usage: %s\n", strerror(errno));
 }
 
-static void retire(void) {
-  unlink(usage_path);
+__attribute__((destructor)) static void retire(void) {
+  if (usage_fd >= 0)
+    unlink(usage_path);
+}
+
+static void before_fork(void) { pthread_mutex_lock(&lock); }
+static void after_fork(void) { pthread_mutex_unlock(&lock); }
+
+// A forked child holds none of its parent's device memory, and the inherited
+// descriptors share the parent's file locks. Dropping them makes the child
+// register as a client of its own on its next call.
+static void forked(void) {
+  if (usage_fd >= 0)
+    close(usage_fd);
+  if (shared_fd >= 0)
+    close(shared_fd);
+  usage_fd = shared_fd = -1;
+  while (blocks) {
+    block_t *b = blocks;
+    blocks = b->next;
+    free(b);
+  }
+  memset(used_bytes, 0, sizeof(used_bytes));
+  ready = gpu_count = current = 0;
+  pthread_mutex_unlock(&lock);
+}
+
+__attribute__((constructor)) static void watch_forks(void) {
+  pthread_atfork(before_fork, after_fork, forked);
 }
 
 static void shared_lock(int operation) {
@@ -189,9 +216,7 @@ static hipError_t load(void) {
   usage_fd = mkostemp(usage_path, O_CLOEXEC);
   if (usage_fd >= 0) {
     fchmod(usage_fd, 0644);
-    if (flock(usage_fd, LOCK_EX | LOCK_NB) == 0) {
-      atexit(retire);
-    } else {
+    if (flock(usage_fd, LOCK_EX | LOCK_NB)) {
       close(usage_fd);
       usage_fd = -1;
       unlink(usage_path);
