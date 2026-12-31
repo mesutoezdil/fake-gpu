@@ -137,9 +137,9 @@ static void shared_lock(int operation) {
     while (flock(shared_fd, operation) && errno == EINTR) {}
 }
 
-// read_card loads one snapshot; pkg/smistate documents its rows. A seventh row
-// holds the VRAM in use that no HIP client holds, in MiB. The used figure of
-// the first row includes HIP clients as of the last tick, so it cannot serve.
+// read_card loads one snapshot; pkg/smistate documents its rows. The used figure
+// of the first one includes HIP clients as of the last tick, so what others
+// use comes from the other_vram line.
 static int read_card(int card, gpu_t *g) {
   char path[512], status[32] = "";
   snprintf(path, sizeof(path), "%s/smi/gpu%d", state_dir(), card);
@@ -149,10 +149,12 @@ static int read_card(int card, gpu_t *g) {
   *g = (gpu_t){.card = card};
   size_t total = 0, other = 0;
   int ok = fscanf(f, "%*d %*d %*d %*d %*d %zu %*d %*d %*d\n%127[^\n]", &total, g->name) == 2;
-  int rest = fscanf(f, "%*s %x:%x:%x.%*x %31s %*d %*d %*d %d %d %d %d %d %zu", (unsigned *)&g->domain,
+  int rest = fscanf(f, "%*s %x:%x:%x.%*x %31s %*d %*d %*d %d %d %d %d %d", (unsigned *)&g->domain,
                     (unsigned *)&g->bus, (unsigned *)&g->device, status, &g->cus, &g->gfx_target,
-                    &g->render_minor, &g->gfx_mhz, &g->mem_mhz, &other);
+                    &g->render_minor, &g->gfx_mhz, &g->mem_mhz);
   (void)rest; // older snapshots end earlier
+  char line[256];
+  while (fgets(line, sizeof(line), f) && sscanf(line, "other_vram %zu", &other) != 1) {}
   fclose(f);
   g->total = total << 20;
   g->other = other > total ? g->total : other << 20;

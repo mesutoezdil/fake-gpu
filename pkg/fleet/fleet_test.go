@@ -3,6 +3,7 @@ package fleet
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -360,11 +361,10 @@ func TestTrays(t *testing.T) {
 func TestModes(t *testing.T) {
 	f, p := mi300x(t)
 	for _, name := range []string{"DPX", "CPX", "QPX", "SPX", "CPX", "SPX"} {
-		m, ok := LookupMode(name)
+		m, ok := f.SetMode(name)
 		if !ok {
 			t.Fatal(name)
 		}
-		f.SetMode(m)
 		gpus, _ := f.All()
 		if len(gpus) != 8*m.Slices {
 			t.Fatalf("%s: %d entries", name, len(gpus))
@@ -378,13 +378,36 @@ func TestModes(t *testing.T) {
 			uuids[g.UUID] = true
 		}
 	}
-	if _, ok := LookupMode("TPX"); ok {
-		t.Fatal("TPX does not exist on MI300X")
-	}
 	empty := &Fleet{}
-	empty.SetMode(Modes[3])
+	empty.SetMode("CPX")
 	if gpus, _ := empty.All(); len(gpus) != 0 || len(empty.Trays()) != 0 {
 		t.Fatal("an empty fleet grew entries")
+	}
+}
+
+// What a card can be split into follows from its XCCs.
+func TestModesFollowTheModel(t *testing.T) {
+	for slug, want := range map[string]string{"mi210": "SPX", "mi300a": "SPX TPX CPX", "mi300x": "SPX DPX QPX CPX"} {
+		p := profiles(t).Profiles[slug]
+		f := New(p, slug)
+		var names []string
+		for _, m := range f.Modes() {
+			names = append(names, m.Name)
+		}
+		if got := strings.Join(names, " "); got != want {
+			t.Errorf("%s offers %s, want %s", slug, got, want)
+		}
+		for _, name := range []string{"DPX", "TPX", "CPX", "spx", ""} {
+			_, ok := f.SetMode(name)
+			if gpus, _ := f.All(); ok != slices.Contains(names, name) || !ok && gpus[0].Partition == name {
+				t.Errorf("%s accepted %q: %v", slug, name, ok)
+			}
+		}
+	}
+	f := New(profiles(t).Profiles["mi300a"], "mi300a")
+	f.SetMode("CPX")
+	if gpus, _ := f.All(); len(gpus) != 4*6 {
+		t.Errorf("CPX makes %d of 4 MI300A", len(gpus))
 	}
 }
 
@@ -393,7 +416,7 @@ func TestModeAfterTraySwitchKeepsTheRunningProfile(t *testing.T) {
 	f := New(c.Profiles["mi210"], "mi210")
 	f.AddCatalog(c)
 	f.SwitchTray(0, "mi250x")
-	f.SetMode(Modes[0])
+	f.SetMode("SPX")
 	gpus, _ := f.All()
 	if len(gpus) != 8 || gpus[0].Profile != "mi210" || gpus[0].Virtual() {
 		t.Fatalf("%d GPUs, first %+v", len(gpus), gpus[0])
@@ -415,7 +438,7 @@ func TestConcurrentUse(t *testing.T) {
 		f.All()
 		f.Trays()
 		if i%50 == 0 {
-			f.SetMode(Modes[i/50%4])
+			f.SetMode([]string{"SPX", "DPX", "QPX", "CPX"}[i/50%4])
 		}
 	}
 	<-done

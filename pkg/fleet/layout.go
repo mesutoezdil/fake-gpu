@@ -1,6 +1,9 @@
 package fleet
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // Tray is one server tray of the rack the console draws.
 type Tray struct {
@@ -88,38 +91,47 @@ type Mode struct {
 	Description string `json:"description"`
 }
 
-// Modes are the compute partition modes of MI300X-class GPUs. TPX does not
-// exist on MI300X.
-var Modes = []Mode{
-	{"SPX", 1, "Single Partition: full GPU"},
-	{"DPX", 2, "Dual Partition"},
-	{"QPX", 4, "Quad Partition"},
-	{"CPX", 8, "Compute Partition: one per XCD"},
+var modeText = map[string]string{
+	"SPX": "Single partition: the whole GPU",
+	"DPX": "Two partitions",
+	"TPX": "Three partitions",
+	"QPX": "Four partitions",
+	"CPX": "One partition per XCD",
 }
 
-// LookupMode finds a mode by name.
-func LookupMode(name string) (Mode, bool) {
-	for _, m := range Modes {
-		if m.Name == name {
-			return m, true
+// Modes are the compute partition modes the running model has.
+func (f *Fleet) Modes() []Mode {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.modes()
+}
+
+func (f *Fleet) modes() []Mode {
+	var out []Mode
+	if p, ok := f.profiles[f.slug]; ok {
+		for _, m := range p.Card.ComputeModes() {
+			out = append(out, Mode{m.Name, m.Slices, modeText[m.Name]})
 		}
 	}
-	return Mode{}, false
+	return out
 }
 
-// SetMode shows every card as m.Slices entries. It is display state: the
-// entries are derived from the running profile each time, so modes never
-// compound, and nothing schedulable changes. The rendered tree goes on
-// showing the whole cards, healthy and idle.
-func (f *Fleet) SetMode(m Mode) {
+// SetMode shows every card as the partitions of a mode, and reports false for
+// one the running model does not have. It is display state: the entries are
+// derived from the running profile each time, so modes never compound, and
+// nothing schedulable changes. The rendered tree goes on showing the whole
+// cards, healthy and idle.
+func (f *Fleet) SetMode(name string) (Mode, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	p, ok := f.profiles[f.slug]
-	if !ok {
-		return
+	modes := f.modes()
+	i := slices.IndexFunc(modes, func(m Mode) bool { return m.Name == name })
+	if i < 0 {
+		return Mode{}, false
 	}
+	m, p := modes[i], f.profiles[f.slug]
 	cards := FromProfile(p, f.slug)
-	n := max(m.Slices, 1)
+	n := m.Slices
 	gpus := make([]GPU, 0, n*len(cards))
 	for _, card := range cards {
 		for s := range n {
@@ -140,4 +152,5 @@ func (f *Fleet) SetMode(m Mode) {
 	if n > 1 {
 		f.hidden = cards
 	}
+	return m, true
 }

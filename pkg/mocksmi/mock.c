@@ -31,7 +31,7 @@ struct gpu {
   unsigned throttled, pages;
   unsigned device, cus, target, render, gfx_max, mem_max;
   unsigned slice, gfx_min, mem_min, sub_vendor, sub_device;
-  char compute[16], memory[16], vram_type[16], driver[128], serial[17];
+  char compute[16], memory[16], vram_type[16], driver[128], serial[17], hive[32];
   unsigned long long visible, gtt; // bytes
 };
 
@@ -76,7 +76,8 @@ static void parse_line(struct gpu *g, int row, const char *line, int *good) {
            sscanf(line, "mem_min %u", &g->mem_min) == 1 || sscanf(line, "visible_vram %llu", &g->visible) == 1 ||
            sscanf(line, "gtt %llu", &g->gtt) == 1 || sscanf(line, "vram_type %15s", g->vram_type) == 1 ||
            sscanf(line, "subsystem %x %x", &g->sub_vendor, &g->sub_device) == 2 ||
-           sscanf(line, "unique_id %16s", g->serial) == 1 || sscanf(line, "driver %127s", g->driver) == 1);
+           sscanf(line, "unique_id %16s", g->serial) == 1 || sscanf(line, "driver %127s", g->driver) == 1 ||
+           sscanf(line, "hive %31s", g->hive) == 1);
   }
 }
 
@@ -142,7 +143,7 @@ static bool links_down(const struct gpu *g) {
   return !strcmp(g->status, "xgmi_link_down") || !strcmp(g->status, "crashed");
 }
 
-// fill_links gives every other card one slot, up while both ends are. Slices
+// fill_links gives every other card of the hive one slot, up while both ends are. Slices
 // of a card share its links, so a peer card counts once, and is down if any of
 // its slices is. Slots without a card stay "not available", AMD's disabled.
 static void fill_links(const struct gpu *self, uint16_t link[AMDSMI_MAX_NUM_XGMI_LINKS]) {
@@ -150,7 +151,9 @@ static void fill_links(const struct gpu *self, uint16_t link[AMDSMI_MAX_NUM_XGMI
   int cards = 0, count = gpu_count();
   for (int i = 0; i < count; i++) {
     struct gpu peer;
-    if (read_gpu(i, &peer) != AMDSMI_STATUS_SUCCESS || peer.bdf.as_uint == self->bdf.as_uint) continue;
+    if (read_gpu(i, &peer) != AMDSMI_STATUS_SUCCESS || peer.bdf.as_uint == self->bdf.as_uint ||
+        strcmp(peer.hive, self->hive))
+      continue;
     int slot = 0;
     while (slot < cards && card[slot] != peer.bdf.as_uint) slot++;
     if (slot == AMDSMI_MAX_NUM_XGMI_LINKS) continue;

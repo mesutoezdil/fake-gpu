@@ -8,6 +8,7 @@ slice 0
 gfx_min 500
 mem_min 900
 subsystem 1002 74a2
+other_vram 150
 compute DPX
 memory NPS2
 visible_vram 68719476736
@@ -15,3 +16,4 @@ gtt 536870912000
 unique_id 9c4f000000000002
 vram_type hbm3
 driver 6.19.4
+hive 0x11

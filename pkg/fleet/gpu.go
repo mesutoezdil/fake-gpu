@@ -36,6 +36,7 @@ type GPU struct {
 	SubsystemDevice uint32 `json:"-"`
 	UniqueID        uint64 `json:"-"` // of the card; its slices share it
 	Driver          string `json:"-"` // amdgpu version
+	Hive            string `json:"-"` // xGMI hive ID, empty for none
 	virtual         bool
 	memoryBase      int
 	Slice           int    `json:"partition_index"`
@@ -90,6 +91,7 @@ func FromProfile(p *profile.Profile, slug string) []GPU {
 			SubsystemDevice: c.SubsystemDevice,
 			UniqueID:        unique,
 			Driver:          p.Software.Driver,
+			Hive:            p.HiveID(d),
 			memoryBase:      int(c.Memory.VRAMUsed / mib),
 			Index:           d.Index,
 			Slice:           d.Slice,
@@ -114,3 +116,6 @@ func FromProfile(p *profile.Profile, slug string) []GPU {
 	}
 	return gpus
 }
+
+// MemOutsideHIP is the VRAM in use that no HIP client holds, in MiB.
+func (g *GPU) MemOutsideHIP() int { return g.memoryBase }

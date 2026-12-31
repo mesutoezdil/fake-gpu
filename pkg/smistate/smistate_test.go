@@ -139,6 +139,7 @@ func TestSnapshotsMatchTheLibraryFixture(t *testing.T) {
 			Clocks:    profile.Clocks{GFXMin: 500, GFX: 600, GFXMax: 2100, MemMin: 900, Mem: 1300, MemMax: 1300},
 			Partition: profile.Modes{Compute: "SPX", Memory: "NPS1"},
 		},
+		XGMI: profile.XGMI{Hive: "0x11"},
 		Devices: []profile.Device{
 			{Index: 0, UUID: "a", BDF: "0000:05:00.0", RenderMinor: 128, UniqueID: "0x9c4f000000000001"},
 			{Index: 1, UUID: "b", BDF: "0001:26:00.0", RenderMinor: 129, UniqueID: "0x9c4f000000000002"},

@@ -215,7 +215,7 @@ func TestJSONHasAMDsShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fmt.Fprintln(f, "vram_type HBM3")
+	fmt.Fprintln(f, "a_newer_key 1")
 	f.Close()
 
 	for _, c := range []struct {
@@ -227,6 +227,7 @@ func TestJSONHasAMDsShape(t *testing.T) {
 		{"list -e", "1.render", "renderD129"},
 		{"list -e", "1.hip_id", 1.0},
 		{"static", "gpu_data.1.asic.vendor_id", "0x1002"},
+		{"static", "gpu_data.1.vram.type", "HBM3"},
 		{"static", "gpu_data.1.asic.device_id", "0x74a1"},
 		{"static", "gpu_data.1.asic.target_graphics_version", "gfx942"},
 		{"static", "gpu_data.1.asic.oam_id", na},

@@ -86,14 +86,13 @@ func TestTelemetrySpansTheProfileRange(t *testing.T) {
 func TestCardsTickBehindVirtualEntries(t *testing.T) {
 	f, _ := mi300x(t)
 	s := seeded(f)
-	cpx, _ := LookupMode("CPX")
 	for name, view := range map[string]func(){
-		"partitions":           func() { f.SetMode(cpx) },
+		"partitions":           func() { f.SetMode("CPX") },
 		"tray":                 func() { f.SwitchTray(0, "mi210") },
-		"tray of partitions":   func() { f.SetMode(cpx); f.SwitchTray(0, "mi210") },
+		"tray of partitions":   func() { f.SetMode("CPX"); f.SwitchTray(0, "mi210") },
 		"tray switched twice":  func() { f.SwitchTray(0, "mi210"); f.SwitchTray(0, "mi250x") },
-		"partitions and whole": func() { f.SetMode(cpx); f.SetMode(Modes[0]) },
-		"profile switch":       func() { f.SetMode(cpx); f.Switch("mi300x") },
+		"partitions and whole": func() { f.SetMode("CPX"); f.SetMode("SPX") },
+		"profile switch":       func() { f.SetMode("CPX"); f.Switch("mi300x") },
 	} {
 		f.Switch("mi300x")
 		must(t)(f.Crash(4))
@@ -214,7 +213,7 @@ func TestHIPMemoryTracksCurrentBaseline(t *testing.T) {
 	f.Switch("mi210")
 	s.hold(&f.gpus[0], held)
 	s.hold(&f.gpus[0], nil)
-	if g := f.gpus[0]; g.MemUsedMB != g.memoryBase || g.MemUsedMB > g.MemTotalMB {
+	if g := f.gpus[0]; g.MemUsedMB != g.MemOutsideHIP() || g.MemUsedMB > g.MemTotalMB {
 		t.Fatalf("free restored old profile memory: %+v", g)
 	}
 }

@@ -2,7 +2,7 @@
 # End to end against a running agent: AMD's device_query sample builds unchanged
 # and describes the mock cards, then a HIP client in its own container allocates
 # device memory, the agent reports it as used VRAM, and killing the client
-# releases it.
+# releases it. VRAM a mock workload holds is not there for HIP clients.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 source test/lib/common.sh
@@ -66,3 +66,11 @@ pass "client allocation of 64 GiB shows as used VRAM ($base -> $want MB)"
 "${DOCKER[@]}" kill "$P-client" >/dev/null
 eventually 20 used_is "$base" || fail "VRAM still $(used) MB after the client was killed, want $base"
 pass "killing the client releases its VRAM"
+
+"${DOCKER[@]}" exec "$P-agent" fakegpuctl busy -gpu 3 util=50 mem=80 >/dev/null
+# shellcheck disable=SC2016 # expanded by the shell in the container
+out=$("${DOCKER[@]}" run --rm -v "$P:/var/lib/fake-gpu" -v "$PWD/test/container/hipshim/busy.c:/busy.c:ro" \
+  -e ROCR_VISIBLE_DEVICES=3 -e LD_LIBRARY_PATH=/var/lib/fake-gpu/driver/usr/lib64 docker.io/library/gcc:14 sh -ec '
+  gcc -I/var/lib/fake-gpu/driver/usr/include /busy.c -L"$LD_LIBRARY_PATH" -lfakehip -o /tmp/busy
+  /tmp/busy 39322' 2>&1) || fail "a card at 80 % VRAM still grants what is in use" "$out"
+pass "a HIP client gets only the 20 % of VRAM a mock workload leaves"

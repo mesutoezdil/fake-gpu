@@ -318,6 +318,12 @@ static void links(void) {
   OK(amdsmi_get_gpu_metrics_info(gpu[2], &m));
   EQ(m.xgmi_link_status[0], 0);
   set_status("gpu1", "xgmi_link_down", "ecc_error");
+
+  // A card of another hive is no peer, whatever its state.
+  set_status("gpu0", "hive 0x11", "hive 0x22");
+  OK(amdsmi_get_gpu_metrics_info(gpu[0], &m));
+  EQ(m.xgmi_link_status[0], UINT16_MAX);
+  set_status("gpu0", "hive 0x22", "hive 0x11");
 }
 
 // A crash leaves one fatal record, read once per cursor and gone on recovery.

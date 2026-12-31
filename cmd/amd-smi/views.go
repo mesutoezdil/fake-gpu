@@ -187,7 +187,7 @@ var static = []section{
 	}},
 	{opt{name: "vram", short: 'v', help: "Memory"}, func(r *request, c *card) obj {
 		total, _, _ := c.memory("vram")
-		return obj{{"vram", obj{{"type", na}, {"vendor", orNA(c.device("mem_info_vram_vendor"))}, {"size", in(int(total>>20), "MB")},
+		return obj{{"vram", obj{{"type", orNA(c.VRAMType)}, {"vendor", orNA(c.device("mem_info_vram_vendor"))}, {"size", in(int(total>>20), "MB")},
 			{"bit_width", busWidth(c)}, {"max_bandwidth", quantity{na, "GB/s"}}}}}
 	}},
 	{opt{name: "cache", short: 'c', help: "Caches"}, absent("cache_info")},

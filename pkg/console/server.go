@@ -442,21 +442,19 @@ func (s *Server) partitions(w http.ResponseWriter, _ *http.Request) {
 	if len(gpus) > 0 {
 		current = gpus[0].Partition
 	}
-	writeJSON(w, map[string]any{"current": current, "available": fleet.Modes})
+	writeJSON(w, map[string]any{"current": current, "available": s.fleet.Modes()})
 }
 
 func (s *Server) setPartition(w http.ResponseWriter, r *http.Request) {
-	name := r.URL.Query().Get("mode")
-	if name == "" {
-		http.Error(w, "?mode=SPX|DPX|QPX|CPX required", http.StatusBadRequest)
-		return
-	}
-	m, ok := fleet.LookupMode(name)
+	m, ok := s.fleet.SetMode(r.URL.Query().Get("mode"))
 	if !ok {
-		http.Error(w, "invalid mode: "+name, http.StatusBadRequest)
+		var names []string
+		for _, m := range s.fleet.Modes() {
+			names = append(names, m.Name)
+		}
+		http.Error(w, "?mode= must be one of "+strings.Join(names, ", "), http.StatusBadRequest)
 		return
 	}
-	s.fleet.SetMode(m)
 	clear(s.workloads)
 	log.Printf("compute partition set to %s (%d per GPU)", m.Name, m.Slices)
 	gpus, sys := s.fleet.All()
@@ -472,7 +470,7 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	for _, g := range gpus {
 		linksUp := g.Status != fleet.XGMIDown && g.Status != fleet.Crashed
 		for _, peer := range gpus {
-			if peer.Index != g.Index && (peer.Status == fleet.XGMIDown || peer.Status == fleet.Crashed) {
+			if peer.Index != g.Index && peer.Hive == g.Hive && (peer.Status == fleet.XGMIDown || peer.Status == fleet.Crashed) {
 				linksUp = false
 			}
 		}

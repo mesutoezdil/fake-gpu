@@ -20,6 +20,8 @@
 //	vram_type, driver                text without spaces
 //	subsystem <vendor> <device>      hex
 //	unique_id                        16 hex digits
+//	hive                             xGMI hive ID; equal ones are linked
+//	other_vram                       MiB in use that no HIP client holds
 package smistate
 
 import (
@@ -43,8 +45,8 @@ func Write(dir string, g *fleet.GPU) error {
 		g.TempC, g.PowerW, g.PowerCapW, g.Util, g.MemUsedMB, g.MemTotalMB, g.ECCErrors, g.GFXClockMHz, g.MemClockMHz,
 		g.Name, UUID(g.UUID), g.BDF, g.Status, throttled, g.RetiredPages)
 	text += fmt.Sprintf("%d %d %d %d %d %d\n", g.DeviceID, g.ComputeUnits, g.GFXTarget, g.RenderMinor, g.GFXMaxMHz, g.MemMaxMHz)
-	text += fmt.Sprintf("slice %d\ngfx_min %d\nmem_min %d\nsubsystem %x %x\n",
-		g.Slice, g.GFXMinMHz, g.MemMinMHz, g.SubsystemVendor, g.SubsystemDevice)
+	text += fmt.Sprintf("slice %d\ngfx_min %d\nmem_min %d\nsubsystem %x %x\nother_vram %d\n",
+		g.Slice, g.GFXMinMHz, g.MemMinMHz, g.SubsystemVendor, g.SubsystemDevice, g.MemOutsideHIP())
 	for _, kv := range [][2]string{
 		{"compute", g.Partition},
 		{"memory", g.MemoryPartition},
@@ -53,6 +55,7 @@ func Write(dir string, g *fleet.GPU) error {
 		{"unique_id", number("%016x", g.UniqueID)},
 		{"vram_type", g.VRAMType},
 		{"driver", g.Driver},
+		{"hive", g.Hive},
 	} {
 		if kv[1] != "" {
 			text += kv[0] + " " + kv[1] + "\n"
@@ -141,6 +144,11 @@ func parse(dir string, i int, g *fleet.GPU) error {
 	if len(rows) > 5 {
 		if _, err := fmt.Sscan(rows[5], &g.DeviceID, &g.ComputeUnits, &g.GFXTarget, &g.RenderMinor, &g.GFXMaxMHz, &g.MemMaxMHz); err != nil {
 			return err
+		}
+	}
+	for _, row := range rows[min(6, len(rows)):] { // of these only the CLI's
+		if v, ok := strings.CutPrefix(row, "vram_type "); ok {
+			g.VRAMType = v
 		}
 	}
 	return nil

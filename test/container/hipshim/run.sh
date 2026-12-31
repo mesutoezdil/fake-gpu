@@ -82,7 +82,7 @@ CHECK='
   ROCR_VISIBLE_DEVICES= ./visibility 0
   ROCR_VISIBLE_DEVICES=all ./visibility 0
   ./busy 196608
-  echo 157286 >> "$FAKE_GPU_STATE_DIR/smi/gpu0" # in use, but by no HIP client
+  echo "other_vram 157286" >> "$FAKE_GPU_STATE_DIR/smi/gpu0" # in use, but by no HIP client
   ./busy 39322
   sed "s/^healthy/crashed/" "$FAKE_GPU_STATE_DIR/smi/gpu0" > gpu0 && cat gpu0 > "$FAKE_GPU_STATE_DIR/smi/gpu0"
   ./busy 0

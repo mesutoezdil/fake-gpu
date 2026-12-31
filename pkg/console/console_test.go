@@ -359,6 +359,23 @@ func TestMetricsAndHealth(t *testing.T) {
 	}
 }
 
+// MI210 cards are bridged in fours; a cut cable says nothing of the other four.
+func TestLinkMetricStaysInTheHive(t *testing.T) {
+	x := setup(t, "SPX", false)
+	x.do("POST", "/api/profiles/switch?profile=mi210", "", 200)
+	x.gpu("POST", "/api/actions/xgmi-down?gpu=1")
+	text := x.do("GET", "/metrics", "", 200)
+	for gpu := range 8 {
+		up := 0
+		if gpu > 3 {
+			up = 1
+		}
+		if line := fmt.Sprintf(`gpu_xgmi_link_up{gpu_id="%d",card_model="AMD Instinct MI210"} %d`, gpu, up); !strings.Contains(text, line+"\n") {
+			t.Errorf("metrics lack %s", line)
+		}
+	}
+}
+
 func TestMetricsEscapeCustomIdentity(t *testing.T) {
 	x := setup(t, "SPX", false)
 	x.do("PATCH", "/api/gpus/0", `{"name":"custom \"gpu\"\\lab"}`, 200)
