@@ -27,6 +27,15 @@ type GPU struct {
 	RenderMinor     int    `json:"-"`
 	GFXMaxMHz       uint32 `json:"-"`
 	MemMaxMHz       uint32 `json:"-"`
+	GFXMinMHz       uint32 `json:"-"`
+	MemMinMHz       uint32 `json:"-"`
+	VisibleVRAM     uint64 `json:"-"` // bytes
+	GTT             uint64 `json:"-"` // bytes
+	VRAMType        string `json:"-"`
+	SubsystemVendor uint32 `json:"-"`
+	SubsystemDevice uint32 `json:"-"`
+	UniqueID        uint64 `json:"-"` // of the card; its slices share it
+	Driver          string `json:"-"` // amdgpu version
 	virtual         bool
 	memoryBase      int
 	Slice           int    `json:"partition_index"`
@@ -64,6 +73,7 @@ func FromProfile(p *profile.Profile, slug string) []GPU {
 	c := p.Card
 	gpus := make([]GPU, len(p.Devices))
 	for i, d := range p.Devices {
+		unique, _ := profile.ParseID(d.UniqueID) // 0 is "none"; the renderer rejects a malformed one
 		gpus[i] = GPU{
 			DeviceID:        c.Device,
 			ComputeUnits:    c.Compute.CUs,
@@ -71,6 +81,15 @@ func FromProfile(p *profile.Profile, slug string) []GPU {
 			RenderMinor:     d.RenderMinor,
 			GFXMaxMHz:       c.Clocks.GFXMax,
 			MemMaxMHz:       c.Clocks.MemMax,
+			GFXMinMHz:       c.Clocks.GFXMin,
+			MemMinMHz:       c.Clocks.MemMin,
+			VisibleVRAM:     c.Memory.VisibleVRAM,
+			GTT:             c.Memory.GTT,
+			VRAMType:        c.Memory.Type,
+			SubsystemVendor: c.SubsystemVendor,
+			SubsystemDevice: c.SubsystemDevice,
+			UniqueID:        unique,
+			Driver:          p.Software.Driver,
 			memoryBase:      int(c.Memory.VRAMUsed / mib),
 			Index:           d.Index,
 			Slice:           d.Slice,
