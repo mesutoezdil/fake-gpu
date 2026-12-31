@@ -1,52 +1,45 @@
+# Spur's batch scheduler on the published release.
 name: spur-demo
 on:
   workflow_dispatch:
+
 permissions:
   contents: read
-  packages: read
+
+concurrency:
+  group: ${{ github.workflow }}
+
 jobs:
   demo:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    env:
+      KUBECONFIG: ${{ github.workspace }}/tmp/spur/kubeconfig
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
-      - name: Log in to GHCR
-        env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          echo "$TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
-      - uses: helm/kind-action@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          version: v0.33.0
-          kubectl_version: v1.37.0
-          cluster_name: amd-spur
-          node_image: ghcr.io/mesutoezdil/amd-mock-kind-node:0.1.0
-          config: demo/spur/kind.yaml
-          wait: 120s
-      - name: Registry credentials for the node
-        run: scripts/ci/node-registry-auth.sh amd-spur
-      - name: Install unchanged Spur and mock GPU device plugin
-        run: |
-          set -o pipefail
-          mkdir -p artifacts
-          demo/spur/setup.sh | tee artifacts/setup.log
-      - name: Submission, queueing, device injection and release
-        run: |
-          set -o pipefail
-          python3 -u demo/spur/run.py | tee artifacts/run.log
-      - name: Diagnostics
-        if: always()
+          persist-credentials: false
+      - run: scripts/ci/install-tools.sh helm kind kubectl
+      - name: Log in to the registry
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
         env:
-          KUBECONFIG: tmp/spur/kubeconfig
+          TOKEN: ${{ github.token }}
+      # setup.sh reuses this cluster. Creating it here leaves room to give the
+      # node its registry login first.
+      - name: Create the cluster
         run: |
-          mkdir -p artifacts
-          kubectl -n amd-demo-spur get spurjobs,pods -o wide > artifacts/workloads.txt 2>&1 || true
-          kubectl -n amd-demo-spur logs deployment/spur-k8s-operator > artifacts/operator.log 2>&1 || true
-          kubectl -n amd-demo-spur logs deployment/spurctld > artifacts/controller.log 2>&1 || true
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: spur-demo
-          path: artifacts/
+          source scripts/release.env
+          mkdir -p "${KUBECONFIG%/*}"
+          kind create cluster --name amd-spur --image "$NODE_IMAGE" --config demo/spur/kind.yaml
+          scripts/ci/node-registry-auth.sh amd-spur
+      - run: demo/spur/setup.sh
+      - run: python3 -u demo/spur/run.py
+      - name: Cluster state after a failure
+        if: failure()
+        run: |
+          kubectl -n amd-demo-spur get spurjobs,pods,events -o wide
+          kubectl -n amd-demo-spur logs deployment/spurctld --tail=200
+          kubectl -n amd-demo-spur logs deployment/spur-k8s-operator --tail=200

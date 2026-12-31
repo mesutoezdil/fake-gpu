@@ -1,49 +1,47 @@
-# Static checks and the render-only chart contracts. No cluster or image
-# build, so it runs on every PR in about a minute.
 name: lint
-
 on:
   pull_request:
   push:
     branches: [main]
   workflow_dispatch:
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: "3.12"
-      - uses: azure/setup-helm@v4
-      - name: Scripts with a shebang are executable
-        run: |
-          bad=$(git ls-files -s | awk '$1 == "100644" {print $4}' | while read -r f; do
-            if head -c2 "$f" | grep -q '^#!'; then echo "$f"; fi
-          done)
-          if [ -n "$bad" ]; then echo "not executable:"; echo "$bad"; exit 1; fi
-      - name: shellcheck
-        run: git ls-files '*.sh' | xargs shellcheck -x
-      - name: ruff
-        run: |
-          python -m pip install --quiet ruff==0.16.9
-          ruff check --output-format=github .
-      - name: Every Python file compiles
-        run: git ls-files '*.py' | xargs python -m py_compile
-      - name: Check helpers and deploy filters
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: scripts/ci/install-tools.sh helm shellcheck actionlint
+      - run: pip install ruff==0.16.9
+      - name: Workflows
+        run: actionlint
+      - name: Action pins, path filters, release versions and file modes
+        run: scripts/ci/check-repository.py
+      - name: Shell scripts
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck -x
+      - name: Python files
+        run: ruff check . && git ls-files -z '*.py' | xargs -0 python -m py_compile
+      - name: Chart installs the images of this release
+        run: scripts/build-images.sh chart
+      - name: Release script never replaces a tag
+        run: scripts/ci/test-build-images.sh
+      - name: Test helpers
         run: python -m unittest discover -s test/lib -v
-      - name: Console behavior
+      - name: Console
         run: node test/console/dashboard.js
-      - name: Markdown links and anchors
-        run: scripts/check-links.py
+      - name: Markdown links
+        run: python -m doctest scripts/check-links.py && scripts/check-links.py
       - name: Chart contracts
         run: test/chart/run.sh
