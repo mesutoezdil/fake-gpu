@@ -1,4 +1,5 @@
-# Every GPU model, scheduled by AMD's device plugin.
+# Every GPU model, scheduled by AMD's device plugin, then GPU health and
+# upgrades from one model to another.
 name: profile-e2e
 on:
   pull_request:
@@ -44,5 +45,6 @@ jobs:
           {"suite": "profile", "profile": "mi300x"},
           {"suite": "profile", "profile": "mi325x"},
           {"suite": "profile", "profile": "mi350x"},
-          {"suite": "profile", "profile": "mi355x"}
+          {"suite": "profile", "profile": "mi355x"},
+          {"suite": "switch", "allocator": "device-plugin"}
         ]
