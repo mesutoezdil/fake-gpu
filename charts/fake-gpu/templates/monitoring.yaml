@@ -172,11 +172,7 @@ spec:
           resources: {{- toYaml .Values.monitoring.grafana.resources | nindent 12 }}
           volumeMounts:
             - name: provisioning
-              mountPath: /etc/grafana/provisioning/datasources/datasources.yaml
-              subPath: datasources.yaml
-            - name: provisioning
-              mountPath: /etc/grafana/provisioning/dashboards/dashboards.yaml
-              subPath: dashboards.yaml
+              mountPath: /etc/grafana/provisioning
             - name: dashboard
               mountPath: /var/lib/grafana/dashboards
             - name: data
@@ -185,6 +181,9 @@ spec:
         - name: provisioning
           configMap:
             name: {{ $grafana }}-provisioning
+            items:
+              - {key: datasources.yaml, path: datasources/prometheus.yaml}
+              - {key: dashboards.yaml, path: dashboards/fake-gpu.yaml}
         - name: dashboard
           configMap:
             name: {{ $grafana }}-dashboard
