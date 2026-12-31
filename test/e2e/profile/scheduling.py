@@ -90,7 +90,8 @@ def main():
             print(api.sh('fakegpuctl', 'run', '/usr/share/fake-gpu/scenarios/faults.yaml'), flush=True)
             e2e.ok('overheat, ECC, page retirement, xGMI and throttling reach sysfs and recover')
             api('/api/actions/retire-page?gpu=0&count=2', post=True)
-            assert 'RETIRED: 2' in api.sh('amd-smi', 'bad-pages', '--gpu', '0')
+            e2e.wait_for(lambda: api.sh('amd-smi', 'bad-pages', '--retired', '--gpu', '0').count('PAGE_ADDRESS') == 2,
+                         'retired pages visible in amd-smi', timeout=30)
             assert api('/api/actions/throttle?gpu=0', post=True)['throttled']
             e2e.wait_for(lambda: 'THROTTLE_STATUS: THROTTLED' in api.sh('amd-smi', 'metric', '--gpu', '0'),
                          'throttle visible in amd-smi', timeout=30)
