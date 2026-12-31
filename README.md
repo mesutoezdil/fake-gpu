@@ -246,13 +246,15 @@ profile for the card with the most VRAM;
 [examples/captured/rx9070xt.yaml](examples/captured/rx9070xt.yaml) is what it
 produced on a real one. Anything it could not read is listed
 at the top of the file. A suspended card hides its power caps and sensors, so
-run it while the GPU is awake. Serial-like IDs are replaced unless you pass
-`--keep-ids`.
+run it while the GPU is awake. Unique, hive and xGMI device IDs are
+replaced unless you pass `--keep-ids`. A card split into partitions is refused;
+switch it to SPX first.
 
 ## What is in the image
 
 `node-agent` renders the tree and serves the API and dashboard. `amd-smi` and
-`rocm-smi` print a subset of the real tools' output from the same state.
+`rocm-smi` answer the read commands of the real tools from the same state, with
+their flags, JSON and CSV, and print N/A for what the mock does not have.
 `fakegpuctl` drives the faults. `libamd_smi.so` implements the calls AMD's GPU
 Agent makes and returns `NOT_SUPPORTED` for the rest.
 
