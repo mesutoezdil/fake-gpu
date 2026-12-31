@@ -71,6 +71,13 @@ async function main() {
   await context.switchTray(0, 'mi210');
   assert.match(rack.innerHTML, /MI210/, 'the rack keeps the old model after a tray switch');
 
-  console.log('dashboard: empty fleet, polling, action errors and tray switch PASS');
+  let refocused = false;
+  document.getElementById('busy-0').focus = () => { refocused = true; };
+  document.activeElement = { id: 'busy-0' };
+  await context.refresh();
+  assert.match(rack.innerHTML, /id="busy-0"/);
+  assert.ok(refocused, 'the redraw drops keyboard focus');
+
+  console.log('dashboard: empty fleet, polling, action errors, tray switch and focus PASS');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

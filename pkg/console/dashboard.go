@@ -149,7 +149,7 @@ function spark(points) {
 }
 
 function act(name, label, index, on, cls) {
-  return '<button class="' + (on ? 'on ' : '') + (cls || '') + '" onclick="fire(\'' + name + '\',' + index + ')">' + label + '</button>';
+  return '<button id="' + name + '-' + index + '" class="' + (on ? 'on ' : '') + (cls || '') + '" onclick="fire(\'' + name + '\',' + index + ')">' + label + '</button>';
 }
 
 function card(g) {
@@ -228,9 +228,12 @@ async function refresh() {
     document.getElementById('layout').textContent = trays.length + (trays.length === 1 ? ' tray' : ' trays');
 
     if (!document.querySelector('.tray-head select:focus')) {
+      var focused = document.activeElement.id;
       document.getElementById('rack').innerHTML = trays.map(function (t) {
         return tray(t, gpus.filter(function (g) { return g.index >= t.start_gpu && g.index <= t.end_gpu; }));
       }).join('');
+      var button = focused && document.getElementById(focused);
+      if (button) button.focus();   // the redraw replaced it
     }
     document.body.dataset.ready = '1';
     if (pollFailed) document.getElementById('error').hidden = true;
