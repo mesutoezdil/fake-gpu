@@ -321,6 +321,9 @@ func TestExecHoldsTheCardBusyWhileTheCommandRuns(t *testing.T) {
 	if code := run([]string{"-api", server.URL, "exec", "-gpu", "3", "--", "/no/such/binary"}, &out, &errOut); code != 127 {
 		t.Fatalf("missing binary: exit %d", code)
 	}
+	if code := run([]string{"-api", server.URL, "exec", "-gpu", "3", "--", "./main_test.go"}, &out, &errOut); code != 126 {
+		t.Fatalf("file that is not executable: exit %d", code)
+	}
 	if g, _ := state.Get(3); g.TargetUtil != 0 {
 		t.Fatal("card left busy after a command that could not start")
 	}

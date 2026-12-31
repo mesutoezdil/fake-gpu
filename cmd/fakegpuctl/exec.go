@@ -63,6 +63,9 @@ func runExec(client *http.Client, api string, index int, opts, command []string,
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintln(errOut, "fakegpuctl:", err)
+		if errors.Is(err, os.ErrPermission) {
+			return 126 // as a shell does
+		}
 		return 127
 	}
 	done := make(chan struct{})
