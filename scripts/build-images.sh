@@ -8,7 +8,8 @@
 # after all builds have succeeded.
 #
 #   CONTAINER_RUNTIME  podman (default when installed) or docker. Publishing
-#                      needs podman, which keeps both architectures in one tag.
+#                      needs podman, which keeps both architectures in one tag,
+#                      and skopeo, which asks the registry about tags.
 #   ARCHES             default "amd64 arm64" with podman, this machine's with docker
 #   IMAGE_REGISTRY     default ghcr.io/mesutoezdil
 #   REGISTRY_AUTHFILE  registry credentials for podman and helm
@@ -56,7 +57,7 @@ ref() {
 # (no network, no permission) stops the release.
 published() {
     local answer
-    if answer=$(podman manifest inspect "docker://$1" 2>&1); then return 0; fi
+    if answer=$(skopeo inspect --raw "docker://$1" 2>&1); then return 0; fi
     case $answer in
         *'manifest unknown'* | *'name unknown'*) return 1 ;;
         *) die "cannot tell whether $1 is published: $answer" ;;

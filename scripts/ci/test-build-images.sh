@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # build-images.sh --push must never replace a published tag, and must not
 # publish anything before every tag is known to be free. Runs against stand-ins
-# for podman and helm that only write down what they are asked to do.
+# for podman, skopeo and helm.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 source "$ROOT/test/lib/common.sh"
@@ -11,20 +11,20 @@ trap 'rm -rf "$WORK"' EXIT
 cat > "$WORK/podman" <<'STUB'
 #!/usr/bin/env bash
 echo "podman $*" >> "$CALLS"
-case "$1 $2" in
-    'manifest inspect')
-        case $3 in
-            *$TAKEN*) echo '{}' ;;
-            *) echo "Error: $REGISTRY_SAYS" >&2; exit 125 ;;
-        esac ;;
-    'manifest exists') exit 1 ;;
+[ "$1 $2" != 'manifest exists' ]
+STUB
+cat > "$WORK/skopeo" <<'STUB'
+#!/usr/bin/env bash
+case $* in
+    *$TAKEN*) echo '{}' ;;
+    *) echo "Error: $REGISTRY_SAYS" >&2; exit 1 ;;
 esac
 STUB
 cat > "$WORK/helm" <<'STUB'
 #!/bin/sh
 echo "helm $*" >> "$CALLS"
 STUB
-chmod +x "$WORK/podman" "$WORK/helm"
+chmod +x "$WORK/podman" "$WORK/skopeo" "$WORK/helm"
 export PATH="$WORK:$PATH" CALLS="$WORK/calls" CONTAINER_RUNTIME=podman
 
 # release TAKEN ANSWER PART...: TAKEN is a published tag, ANSWER what the
