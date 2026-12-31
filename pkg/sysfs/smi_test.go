@@ -40,7 +40,7 @@ func TestSMIStateFollowsTheRenderedProfile(t *testing.T) {
 	compare := func(p *profile.Profile) {
 		t.Helper()
 		for _, d := range p.Devices {
-			dir := card(d.Index)
+			dir := card(d.Index - d.Slice) // the kernel has these files on the first slice only
 			hex := func(name string) string { return strings.TrimPrefix(read(dir+"/"+name), "0x") }
 			snapshot := read(fmt.Sprintf("smi/gpu%d", d.Index)) + "\n"
 			for _, line := range []string{
