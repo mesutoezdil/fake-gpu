@@ -32,12 +32,13 @@ def main():
     how = os.environ.get('PROVIDER_RESTART_MODE', 'unclean')
     uid, restarts, _ = state()
     mounted = directories()
+    pid = agent.sh('pidof', 'node-agent').strip()
     # This session ends with the container, so its exit status says nothing.
-    k('exec', 'ds/fake-gpu', '-c', 'node-agent', '--', 'sh', '-c', f'kill -{SIGNALS[how]} $(pidof node-agent)', check=False)
+    k('exec', '-n', 'fake-gpu', 'ds/fake-gpu', '-c', 'node-agent', '--', 'sh', '-c', f'kill -{SIGNALS[how]} {pid}', check=False)
     e2e.wait_for(lambda: state()[1] > restarts and state()[2], 'the agent is back', timeout=180, interval=2)
     assert state()[0] == uid, 'the pod was replaced instead of restarted'
     assert directories() == mounted, f'the tree moved: {mounted} became {directories()}'
-    e2e.ok(f'after a {how} end the agent restarts in the same pod, on the same directories')
+    e2e.ok(f'after the {how} end the agent restarts in the same pod, on the same directories')
 
 
 if __name__ == '__main__':
