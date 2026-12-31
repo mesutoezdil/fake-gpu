@@ -1,81 +1,168 @@
 #!/usr/bin/env bash
-# Maintainer build: cross-compile pinned sources, assemble both architectures,
-# and optionally publish the manifests and OCI Helm chart. End users use Helm.
+# Build the release images and the Helm chart, and optionally publish them.
+#
+#   scripts/build-images.sh [--push] [dra|node|mock|exporter|driver|chart ...]
+#
+# Without names it builds everything. Versions come from scripts/release.env.
+# --push never replaces a tag: it checks every tag first and publishes only
+# after all builds have succeeded.
+#
+#   CONTAINER_RUNTIME  podman (default when installed) or docker. Publishing
+#                      needs podman, which keeps both architectures in one tag,
+#                      and skopeo, which asks the registry about tags.
+#   ARCHES             default "amd64 arm64" with podman, this machine's with docker
+#   IMAGE_REGISTRY     default ghcr.io/mesutoezdil
+#   REGISTRY_AUTHFILE  registry credentials for podman and helm
 set -euo pipefail
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# shellcheck source=scripts/release.env
-source "$REPO_ROOT/scripts/release.env"
-PUSH=false
-if [ "${1:-}" = --push ]; then PUSH=true; shift; fi
-[ "$#" -eq 0 ] || { echo "usage: $0 [--push]" >&2; exit 1; }
-RUNTIME="${CONTAINER_RUNTIME:-podman}"
-[ "$RUNTIME" = podman ] || { echo "Multiarch release builds currently require Podman" >&2; exit 1; }
-for bin in "$RUNTIME" go git helm; do command -v "$bin" >/dev/null; done
-BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/tmp/release-$RELEASE_VERSION}"
-mkdir -p "$BUILD_DIR"
-fetch() {
-    local url="$1" ref="$2" commit="$3" dest="$4"
-    if [ ! -d "$dest/.git" ]; then git clone --quiet --depth 1 --branch "$ref" "$url" "$dest"; fi
-    [ "$(git -C "$dest" rev-parse HEAD)" = "$commit" ] || { echo "Unexpected upstream commit in $dest" >&2; exit 1; }
-    [ -z "$(git -C "$dest" status --porcelain)" ] || { echo "Upstream source has modifications: $dest" >&2; exit 1; }
-}
-fetch https://github.com/ROCm/k8s-gpu-dra-driver.git "$DRA_REF" "$DRA_COMMIT" "$BUILD_DIR/dra"
-fetch https://github.com/ROCm/container-toolkit.git "$TOOLKIT_REF" "$TOOLKIT_COMMIT" "$BUILD_DIR/toolkit"
-cat > "$BUILD_DIR/Dockerfile.compiler" <<'DOCKERFILE'
-FROM docker.io/library/debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends gcc-x86-64-linux-gnu gcc-aarch64-linux-gnu libc6-dev-amd64-cross libc6-dev-arm64-cross && rm -rf /var/lib/apt/lists/*
-DOCKERFILE
-"$RUNTIME" build -f "$BUILD_DIR/Dockerfile.compiler" -t localhost/amd-mock-cross-compiler "$BUILD_DIR"
-(cd "$REPO_ROOT" && go test ./...)
-for arch in amd64 arm64; do
-    context="$BUILD_DIR/$arch"
-    mkdir -p "$context/mock/bin" "$context/mock/pkg/mocksmi" "$context/driver" "$context/node/bin"
-    cp -R "$REPO_ROOT/profiles" "$context/mock/"
-    mkdir -p "$context/mock/examples" && cp -R "$REPO_ROOT/examples/scenarios" "$context/mock/examples/"
-    (cd "$REPO_ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$context/mock/bin/node-agent" ./cmd/node-agent)
-    (cd "$REPO_ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$context/mock/bin/nri-plugin" ./cmd/nri-plugin)
-    (cd "$REPO_ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$context/mock/bin/amd-smi" ./cmd/amd-smi)
-    (cd "$REPO_ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$context/mock/bin/fakegpuctl" ./cmd/fakegpuctl)
-    compiler=x86_64-linux-gnu-gcc
-    [ "$arch" = amd64 ] || compiler=aarch64-linux-gnu-gcc
-    "$RUNTIME" run --rm -v "$REPO_ROOT/pkg/mocksmi:/src:ro" -v "$context/mock/pkg/mocksmi:/out" \
-        localhost/amd-mock-cross-compiler "$compiler" -shared -fPIC -O2 \
-        -Wl,-soname,libamd_smi.so.27 -Wl,--version-script=/src/version.map -o /out/libamd_smi.so /src/mock.c /src/unsupported.c
-    mkdir -p "$context/mock/pkg/hipshim" && cp "$REPO_ROOT/pkg/hipshim/fakehip.h" "$context/mock/pkg/hipshim/"
-    "$RUNTIME" run --rm -v "$REPO_ROOT/pkg/hipshim:/src:ro" -v "$context/mock/pkg/hipshim:/out" \
-        localhost/amd-mock-cross-compiler "$compiler" -shared -fPIC -O2 \
-        -Wl,-soname,libfakehip.so -o /out/libfakehip.so /src/fakehip.c -lpthread
-    (cd "$BUILD_DIR/dra" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -mod=vendor \
-        -ldflags "-s -w -X main.version=$DRA_REF" -o "$context/driver/gpu-kubeletplugin" ./cmd/gpu-kubeletplugin)
-    (cd "$BUILD_DIR/dra" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -mod=vendor \
-        -ldflags "-s -w -X main.version=$DRA_REF" -o "$context/driver/webhook" ./cmd/webhook)
-    cp "$BUILD_DIR/dra/LICENSE" "$context/driver/"
-    (cd "$BUILD_DIR/toolkit" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$context/node/bin/amd-container-runtime" ./cmd/container-runtime)
-    (cd "$BUILD_DIR/toolkit" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$context/node/bin/amd-ctk" ./cmd/amd-ctk)
-    cp "$REPO_ROOT"/deploy/kind-node/*.toml "$context/node/"
-    cp "$BUILD_DIR/toolkit/LICENSE" "$context/node/TOOLKIT-LICENSE"
-    "$RUNTIME" build --platform "linux/$arch" -f "$REPO_ROOT/Dockerfile.prebuilt" \
-        -t "$IMAGE_REGISTRY/fake-gpu:v${MOCK_IMAGE_VERSION:-$RELEASE_VERSION}-$arch" "$context/mock"
-    "$RUNTIME" build --platform "linux/$arch" --build-arg "UPSTREAM_COMMIT=$DRA_COMMIT" \
-        -f "$REPO_ROOT/deploy/dra/image/Dockerfile" \
-        -t "$IMAGE_REGISTRY/amd-gpu-dra-driver:$DRA_IMAGE_TAG-$arch" "$context/driver"
-    "$RUNTIME" build --platform "linux/$arch" --build-arg "BASE_IMAGE=$KIND_BASE_IMAGE" \
-        -f "$REPO_ROOT/deploy/kind-node/Dockerfile" \
-        -t "$IMAGE_REGISTRY/amd-mock-kind-node:$RELEASE_VERSION-$arch" "$context/node"
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+source "$ROOT/scripts/release.env"
+
+die() { echo "build-images: $*" >&2; exit 1; }
+
+push=false
+parts=()
+for arg; do
+    case $arg in
+        --push) push=true ;;
+        dra | node | mock | exporter | driver | chart) parts+=("$arg") ;;
+        *) die "unknown argument $arg; see the top of this script" ;;
+    esac
 done
-for artifact in fake-gpu amd-gpu-dra-driver amd-mock-kind-node; do
-    tag="$RELEASE_VERSION"
-    [ "$artifact" != amd-gpu-dra-driver ] || tag="$DRA_IMAGE_TAG"
-    [ "$artifact" != fake-gpu ] || tag="v${MOCK_IMAGE_VERSION:-$RELEASE_VERSION}"
-    manifest="$IMAGE_REGISTRY/$artifact:$tag"
-    "$RUNTIME" manifest rm "$manifest" >/dev/null 2>&1 || true
-    "$RUNTIME" manifest create "$manifest"
-    for arch in amd64 arm64; do "$RUNTIME" manifest add "$manifest" "containers-storage:$manifest-$arch"; done
-    if $PUSH; then "$RUNTIME" manifest push --all "$manifest" "docker://$manifest"; fi
-done
-helm lint "$REPO_ROOT/charts/fake-gpu"
-helm package "$REPO_ROOT/charts/fake-gpu" -d "$BUILD_DIR"
-if $PUSH; then
-    helm push "$BUILD_DIR/fake-gpu-${CHART_VERSION:-$RELEASE_VERSION}.tgz" "oci://$IMAGE_REGISTRY"
+[ ${#parts[@]} -gt 0 ] || parts=(dra node mock exporter driver chart)
+
+runtime=${CONTAINER_RUNTIME:-$(command -v podman >/dev/null && echo podman || echo docker)}
+if [ "$runtime" = podman ]; then
+    arches=${ARCHES:-amd64 arm64}
+else
+    if $push; then die "--push needs podman"; fi
+    arches=${ARCHES:-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')}
+    [[ $arches != *' '* ]] || die "docker keeps one architecture per tag; set ARCHES to one"
 fi
-echo "Built AMD64/ARM64 release $RELEASE_VERSION (published=$PUSH)."
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+ref() {
+    case $1 in
+        dra) echo "$DRA_IMAGE" ;;
+        node) echo "$NODE_IMAGE" ;;
+        mock) echo "$MOCK_IMAGE" ;;
+        exporter) echo "$EXPORTER_IMAGE" ;;
+        driver) echo "$DRIVER_IMAGE" ;;
+        chart) echo "$IMAGE_REGISTRY/fake-gpu:$CHART_VERSION" ;;
+    esac
+}
+
+# published REF: the registry has this tag. Anything but a clear yes or no
+# (no network, no permission) stops the release.
+published() {
+    local answer
+    if answer=$(skopeo inspect --raw "docker://$1" 2>&1); then return 0; fi
+    case $answer in
+        *'manifest unknown'* | *'name unknown'*) return 1 ;;
+        *) die "cannot tell whether $1 is published: $answer" ;;
+    esac
+}
+
+# The chart must install the images this release builds.
+chart_matches_release() {
+    local rendered image
+    rendered=$(helm template fake-gpu "$ROOT/charts/fake-gpu" --namespace amd-mock --kube-version 1.37.0)
+    for image in "$MOCK_IMAGE" "$DRA_IMAGE" "$EXPORTER_IMAGE"; do
+        grep -Fq "${image#"$IMAGE_REGISTRY"/}" <<< "$rendered" ||
+            die "charts/fake-gpu does not install $image from scripts/release.env"
+    done
+    grep -Fxq "version: $CHART_VERSION" "$ROOT/charts/fake-gpu/Chart.yaml" ||
+        die "charts/fake-gpu/Chart.yaml is not version $CHART_VERSION"
+}
+
+# image ARCH REF BUILD-ARGUMENT...
+image() {
+    local arch=$1 ref=$2
+    shift 2
+    echo "==> $ref ($arch)"
+    if [ "$runtime" = podman ]; then
+        podman build --platform "linux/$arch" --manifest "$ref" "$@"
+    else
+        # Attestations would turn the tag into an index kind cannot load.
+        docker buildx build --platform "linux/$arch" --provenance=false --load --tag "$ref" "$@"
+    fi
+}
+
+# amd_source NAME REPOSITORY COMMIT: check AMD's source out once.
+amd_source() {
+    local dir=$WORK/$1
+    [ ! -d "$dir" ] || return 0
+    git init --quiet "$dir"
+    git -C "$dir" fetch --quiet --depth 1 "https://github.com/$2" "$3"
+    git -C "$dir" checkout --quiet FETCH_HEAD
+}
+
+# amd_program ARCH SOURCE PACKAGE OUTPUT LDFLAGS
+amd_program() {
+    (cd "$WORK/$2" && CGO_ENABLED=0 GOOS=linux GOARCH=$1 GOTOOLCHAIN=auto \
+        go build -trimpath -ldflags "-s -w $5" -o "$4" "./cmd/$3")
+}
+
+build() {
+    local part=$1 arch=$2 context=$WORK/$1-$2
+    case $part in
+        dra)
+            amd_source dra-src ROCm/k8s-gpu-dra-driver "$DRA_COMMIT"
+            mkdir "$context"
+            for program in gpu-kubeletplugin webhook; do
+                amd_program "$arch" dra-src "$program" "$context/$program" "-X main.version=$DRA_VERSION"
+            done
+            cp "$WORK/dra-src/LICENSE" "$context/"
+            image "$arch" "$DRA_IMAGE" --build-arg "UPSTREAM_COMMIT=$DRA_COMMIT" \
+                -f "$ROOT/deploy/dra/image/Dockerfile" "$context"
+            ;;
+        node)
+            amd_source toolkit-src ROCm/container-toolkit "$TOOLKIT_COMMIT"
+            mkdir -p "$context/bin"
+            local stamp="-X main.Version=$TOOLKIT_VERSION -X main.GitCommit=$TOOLKIT_COMMIT"
+            amd_program "$arch" toolkit-src container-runtime "$context/bin/amd-container-runtime" "$stamp"
+            amd_program "$arch" toolkit-src amd-ctk "$context/bin/amd-ctk" "$stamp"
+            cp "$WORK/toolkit-src/LICENSE" "$context/TOOLKIT-LICENSE"
+            cp "$ROOT"/deploy/kind-node/*.toml "$context/"
+            image "$arch" "$NODE_IMAGE" -f "$ROOT/deploy/kind-node/Dockerfile" "$context"
+            ;;
+        mock) image "$arch" "$MOCK_IMAGE" -f "$ROOT/Dockerfile" "$ROOT" ;;
+        exporter) image "$arch" "$EXPORTER_IMAGE" -f "$ROOT/deploy/metrics-exporter/Dockerfile" "$ROOT" ;;
+        driver) image "$arch" "$DRIVER_IMAGE" -f "$ROOT/deploy/driver-mock/Dockerfile" "$ROOT" ;;
+    esac
+}
+
+todo=()
+for part in "${parts[@]}"; do
+    if [ "$part" = chart ]; then chart_matches_release; fi
+    if $push && published "$(ref "$part")"; then
+        # AMD's driver changes only with its pins, so its tag outlives releases.
+        [ "$part" = dra ] || die "$(ref "$part") is already published; raise its version in scripts/release.env"
+        echo "==> $DRA_IMAGE is already published, keeping it"
+        continue
+    fi
+    todo+=("$part")
+done
+
+for part in ${todo[@]+"${todo[@]}"}; do
+    if [ "$part" = chart ]; then
+        helm package "$ROOT/charts/fake-gpu" --destination "$ROOT/tmp/release"
+        continue
+    fi
+    # A manifest list left by an earlier build would keep its old entries.
+    if [ "$runtime" = podman ] && podman manifest exists "$(ref "$part")"; then
+        podman manifest rm "$(ref "$part")"
+    fi
+    for arch in $arches; do build "$part" "$arch"; done
+done
+
+$push || exit 0
+# The chart goes last: it must not be installable before its images are.
+for part in ${todo[@]+"${todo[@]}"}; do
+    [ "$part" = chart ] || podman manifest push --all "$(ref "$part")" "docker://$(ref "$part")"
+done
+for part in ${todo[@]+"${todo[@]}"}; do
+    [ "$part" != chart ] || helm push "$ROOT/tmp/release/fake-gpu-$CHART_VERSION.tgz" "oci://$IMAGE_REGISTRY" \
+        ${REGISTRY_AUTHFILE:+--registry-config "$REGISTRY_AUTHFILE"}
+done

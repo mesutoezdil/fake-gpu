@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+# Run one cluster suite from start to finish on a kind cluster of its own:
+# build the images from this checkout, create the cluster, install the chart,
+# run the checks, delete the cluster.
+#
+#   scripts/ci/cluster.sh allocation     dashboards, allocation and restarts
+#   scripts/ci/cluster.sh upstream-dra   AMD's DRA driver from AMD's own chart
+#   scripts/ci/cluster.sh partition      fixed MI300X DPX partitions
+#   scripts/ci/cluster.sh profile        scheduling and faults for one PROFILE
+#   scripts/ci/cluster.sh telemetry      AMD's exporter with Prometheus Operator
+#   scripts/ci/cluster.sh demo           the presenter demos
+#
+#   ALLOCATOR=dra|device-plugin   default dra; profile always uses the plugin
+#   BACKEND=nodes|cuse            cuse needs the cuse module on the host
+#   PROFILE=mi300x                GPU model for the profile suite
+#   PUBLISHED=1                   test the published release, build nothing;
+#                                 needs a docker login to its registry
+#   KEEP_CLUSTER=1                leave the cluster running
+#
+# Needs docker, kind, kubectl, helm, Python 3 and, to build, Go. Host ports
+# 3000, 8080, 13000 and 19090 must be free. Logs of a failure go to tmp/ci/logs.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+source scripts/release.env
+
+suite=${1:?usage: cluster.sh SUITE}
+allocator=${ALLOCATOR:-dra}
+backend=${BACKEND:-nodes}
+profile=${PROFILE:-mi300x}
+published=${PUBLISHED:-0}
+cluster=amd-mock # the demos expect this name
+export KUBECONFIG="$PWD/tmp/ci/kubeconfig" KIND_EXPERIMENTAL_PROVIDER=docker
+export FAKE_GPU_CHART=charts/fake-gpu
+if [ "$published" = 1 ]; then FAKE_GPU_CHART=oci://$IMAGE_REGISTRY/fake-gpu; fi
+
+# What the suite installs, and the images that takes.
+images=(node mock)
+values=()
+exporter=true # chart default: AMD exporter, Prometheus and Grafana
+case $suite in
+    allocation | demo) ;;
+    partition) values+=(--set gpu.partition=DPX) ;;
+    upstream-dra) values+=(--set dra.enabled=false) exporter=false ;;
+    profile) allocator=device-plugin values+=(--set "gpu.profile=$profile") exporter=false ;;
+    telemetry) values+=(--set monitoring.enabled=false) ;;
+    *) echo "unknown suite $suite" >&2; exit 1 ;;
+esac
+case $allocator in
+    dra) [ "$suite" = upstream-dra ] || images+=(dra) ;;
+    device-plugin) values+=(--set dra.enabled=false --set devicePlugin.enabled=true) ;;
+    *) echo "ALLOCATOR must be dra or device-plugin" >&2; exit 1 ;;
+esac
+if $exporter; then
+    images+=(exporter)
+else
+    values+=(--set monitoring.enabled=false --set metricsExporter.enabled=false)
+fi
+case $backend in
+    nodes) ;;
+    cuse)
+        [ -c /dev/cuse ] || { echo "/dev/cuse is missing; run: sudo modprobe cuse" >&2; exit 1; }
+        images[1]=driver
+        values+=(--set driverMock.enabled=true --set "image.repository=${DRIVER_IMAGE%:*}")
+        ;;
+    *) echo "BACKEND must be nodes or cuse" >&2; exit 1 ;;
+esac
+
+section() { printf '\n=== %s\n' "$*"; }
+
+forwards=()
+created=false
+finish() {
+    local status=$?
+    trap - EXIT
+    set +e
+    for pid in ${forwards[@]+"${forwards[@]}"}; do kill "$pid" 2>/dev/null; done
+    if $created && [ $status -ne 0 ]; then
+        section "Cluster state after the failure"
+        kubectl get nodes,pods,resourceclaims -A -o wide
+        kubectl get events -A --sort-by=.lastTimestamp | tail -40
+        kind export logs tmp/ci/logs --name "$cluster" >/dev/null
+    fi
+    if $created && [ "${KEEP_CLUSTER:-0}" != 1 ]; then kind delete cluster --name "$cluster"; fi
+    exit $status
+}
+trap finish EXIT
+
+create_cluster() {
+    if grep -Fxq "$cluster" <<< "$(kind get clusters 2>/dev/null)"; then
+        echo "kind cluster $cluster already exists; delete it first" >&2
+        exit 1
+    fi
+    mkdir -p tmp/ci
+    if [ "$published" != 1 ]; then
+        section "Build ${images[*]}"
+        CONTAINER_RUNTIME=docker scripts/build-images.sh "${images[@]}"
+    fi
+    created=true
+    # demo/setup.sh creates the published demo's cluster, as a reader would.
+    [ "$suite-$published" != demo-1 ] || return 0
+    section "Create the cluster"
+    kind create cluster --name "$cluster" --image "$NODE_IMAGE" --config deploy/kind-node/kind-config.yaml
+    if [ "$published" = 1 ]; then
+        scripts/ci/node-registry-auth.sh "$cluster"
+        return
+    fi
+    local part
+    for part in "${images[@]}"; do
+        case $part in
+            mock) kind load docker-image --name "$cluster" "$MOCK_IMAGE" ;;
+            driver) kind load docker-image --name "$cluster" "$DRIVER_IMAGE" ;;
+            dra) kind load docker-image --name "$cluster" "$DRA_IMAGE" ;;
+            exporter) kind load docker-image --name "$cluster" "$EXPORTER_IMAGE" ;;
+        esac
+    done
+}
+
+install() {
+    section "Install the chart"
+    helm upgrade --install fake-gpu "$FAKE_GPU_CHART" --version "$CHART_VERSION" \
+        --namespace amd-mock --create-namespace ${values[@]+"${values[@]}"} --wait --timeout 8m
+}
+
+check() {
+    section "$*"
+    env "$@"
+}
+
+# forward NAMESPACE SERVICE LOCAL:REMOTE, kept up until this script ends.
+forward() {
+    kubectl -n "$1" port-forward "svc/$2" "$3" >/dev/null &
+    forwards+=($!)
+}
+
+driver_checks() {
+    check ALLOCATOR="$allocator" DRIVER_IMAGE="$DRIVER_IMAGE" "$@" python3 -u test/e2e/driver/allocated.py
+}
+
+restart_checks() {
+    if [ "$backend" = cuse ]; then
+        driver_checks
+        check PROVIDER_RESTART_MODE=unclean python3 -u test/e2e/driver/restart.py
+        driver_checks
+    fi
+    check PROVIDER_RESTART_MODE=graceful python3 -u test/e2e/driver/restart.py
+    if [ "$backend" = cuse ]; then driver_checks; fi
+}
+
+telemetry_checks() {
+    local round
+    for round in "first start" "after an exporter restart"; do
+        section "Telemetry, $round"
+        check PROMETHEUS_URL=http://localhost:19090 GRAFANA_URL="$1" python3 -u test/e2e/telemetry/pipeline.py
+        check PROMETHEUS_URL=http://localhost:19090 ALLOCATOR="$allocator" python3 -u test/e2e/telemetry/attribution.py
+        [ "$round" = "first start" ] || break
+        kubectl -n amd-mock rollout restart ds/fake-gpu-metrics-exporter
+        kubectl -n amd-mock rollout status ds/fake-gpu-metrics-exporter --timeout=300s
+    done
+}
+
+create_cluster
+case $suite in
+    allocation)
+        install
+        check python3 -u test/e2e/demo/dashboard.py
+        check python3 -u test/e2e/demo/grafana.py
+        if [ "$allocator" = dra ]; then
+            check INSTALL_DRIVER=0 DRA_NS=amd-mock test/e2e/dra/run.sh
+            check python3 -u test/e2e/dra/constraints.py
+            check DRA_NS=amd-mock python3 -u test/e2e/dra/lifecycle.py
+        fi
+        check MODE="$allocator" python3 -u test/e2e/demo/workloads.py
+        restart_checks
+        if [ "$backend" = cuse ]; then
+            forward amd-mock fake-gpu-prometheus 19090:9090
+            telemetry_checks http://localhost:3000
+        fi
+        ;;
+    upstream-dra)
+        install
+        check test/e2e/dra/run.sh
+        ;;
+    partition)
+        install
+        check python3 -u test/e2e/dra/partitions.py
+        if [ "$backend" = cuse ]; then driver_checks PARTITION_MODE=DPX; fi
+        ;;
+    profile)
+        install
+        check PROFILE="$profile" python3 -u test/e2e/profile/scheduling.py
+        if [ "$profile-$backend" = mi300x-nodes ]; then
+            check MODE=device-plugin python3 -u test/e2e/demo/workloads.py
+        fi
+        ;;
+    telemetry)
+        install
+        section "Replace the bundled monitoring"
+        scripts/setup-monitoring.sh
+        forward monitoring monitoring-kube-prometheus-prometheus 19090:9090
+        forward monitoring monitoring-grafana 13000:80
+        telemetry_checks http://localhost:13000
+        ;;
+    demo)
+        config=$PWD/tmp/ci/demo.yaml
+        cp demo/config.yaml "$config"
+        if [ "$allocator" = device-plugin ]; then
+            sed -e '/^dra:/{n;s/true/false/;}' -e '/^devicePlugin:/{n;s/false/true/;}' demo/config.yaml > "$config"
+        fi
+        section "Set the demo up"
+        if [ "$published" = 1 ]; then
+            KIND_NODE_REGISTRY_AUTH=1 demo/setup.sh --config "$config"
+        else
+            demo/setup.sh --config "$config" --skip-cluster
+        fi
+        check python3 -u test/e2e/demo/dashboard.py
+        check python3 -u test/e2e/demo/grafana.py
+        check ALLOCATOR="$allocator" DEMO_CONFIG="$config" python3 -u test/e2e/demo/presenter.py
+        section "Turn both dashboards off and on again"
+        helm upgrade fake-gpu "$FAKE_GPU_CHART" --version "$CHART_VERSION" --namespace amd-mock --reuse-values \
+            --set dashboard.enabled=false --set monitoring.grafana.enabled=false --wait --timeout 5m
+        check python3 -u test/e2e/demo/dashboards_disabled.py
+        demo/setup.sh --config "$config" --skip-cluster
+        check python3 -u test/e2e/demo/dashboard.py
+        check python3 -u test/e2e/demo/grafana.py
+        ;;
+esac
+section "$suite passed"

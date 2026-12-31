@@ -1,39 +1,56 @@
-# Go tests and the single-machine Docker mode. No cluster, so it runs on
-# every PR that touches code.
 name: unit-and-docker
-
 on:
+  pull_request:
   push:
     branches: [main]
-    paths-ignore: ['docs/**', '**/*.md', 'mkdocs.yml', 'scripts/docs/**', 'LICENSE', 'LICENSES/**', 'NOTICE', '.github/workflows/docs-site.yaml']
-  pull_request:
-    paths-ignore: ['docs/**', '**/*.md', 'mkdocs.yml', 'scripts/docs/**', 'LICENSE', 'LICENSES/**', 'NOTICE', '.github/workflows/docs-site.yaml']
   workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test:
-    runs-on: ubuntu-24.04
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version: "1.26"
-          cache: false
-      - run: test -z "$(gofmt -l cmd pkg)"
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - run: go vet ./...
       - run: go test -race -count=1 ./...
-      - name: Device node tests that need root for mknod
-        run: |
-          go test -exec sudo -count=1 -v -run 'TestCreateDeviceNodes|TestMakedev' ./cmd/node-agent
-          go test -exec sudo -count=1 -v ./pkg/mockdriver
-      - run: test/container/docker/run.sh
-      - run: test/container/hipshim/run.sh
-      - run: test/container/hipshim/live.sh
-      - run: test/container/hipcpu/run.sh
+      # mknod needs root, so these packages skip their device tests above.
+      - name: Device node tests as root
+        run: sudo "$(command -v go)" test -count=1 ./cmd/node-agent ./pkg/mockdriver ./pkg/sysfs
+      - name: AMD SMI library
+        run: SMI_NATIVE=1 test/container/smi_abi/run.sh
+      - name: HIP library
+        run: HIPSHIM_NATIVE=1 test/container/hipshim/run.sh
+
+  docker:
+    strategy:
+      fail-fast: false
+      matrix:
+        check:
+          - test/container/docker/run.sh
+          - test/container/hipshim/live.sh
+          - test/container/hipcpu/run.sh
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ${{ matrix.check }}
