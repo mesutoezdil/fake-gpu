@@ -108,15 +108,11 @@ func LookupMode(name string) (Mode, bool) {
 func (f *Fleet) SetMode(m Mode) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.gpus) == 0 {
-		return
-	}
-	slug := f.gpus[0].Profile
-	p, ok := f.profiles[slug]
+	p, ok := f.profiles[f.slug]
 	if !ok {
 		return
 	}
-	cards := FromProfile(p, slug)
+	cards := FromProfile(p, f.slug)
 	n := max(m.Slices, 1)
 	gpus := make([]GPU, 0, n*len(cards))
 	for _, card := range cards {

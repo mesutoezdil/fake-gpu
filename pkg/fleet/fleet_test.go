@@ -343,6 +343,18 @@ func TestModes(t *testing.T) {
 	}
 }
 
+func TestModeAfterTraySwitchKeepsTheRunningProfile(t *testing.T) {
+	c := profiles(t)
+	f := New(c.Profiles["mi210"], "mi210")
+	f.AddCatalog(c)
+	f.SwitchTray(0, "mi250x")
+	f.SetMode(Modes[0])
+	gpus, _ := f.All()
+	if len(gpus) != 8 || gpus[0].Profile != "mi210" || gpus[0].Virtual() {
+		t.Fatalf("%d GPUs, first %+v", len(gpus), gpus[0])
+	}
+}
+
 func TestConcurrentUse(t *testing.T) {
 	f, _ := mi300x(t)
 	sim := NewSimulator(f)

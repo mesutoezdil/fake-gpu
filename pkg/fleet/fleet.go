@@ -48,6 +48,7 @@ type Fleet struct {
 	operations sync.Mutex
 	mu         sync.RWMutex
 	gpus       []GPU
+	slug       string // running profile; a switched tray shows another
 	sys        System
 	profiles   map[string]*profile.Profile
 	catalog    []Summary
@@ -64,6 +65,7 @@ func (f *Fleet) Serialize(do func()) {
 func New(p *profile.Profile, slug string) *Fleet {
 	return &Fleet{
 		gpus: FromProfile(p, slug),
+		slug: slug,
 		sys: System{
 			Driver:  p.Software.Driver,
 			ROCm:    p.Software.ROCm,
@@ -82,13 +84,9 @@ func New(p *profile.Profile, slug string) *Fleet {
 func (f *Fleet) AddCatalog(c *profile.Catalog) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	running := ""
-	if len(f.gpus) > 0 {
-		running = f.gpus[0].Profile
-	}
 	for _, slug := range c.Slugs {
 		p := c.Profiles[slug]
-		if slug != running {
+		if slug != f.slug {
 			f.profiles[slug] = p
 		}
 		f.catalog = append(f.catalog, Summary{
@@ -350,7 +348,7 @@ func (f *Fleet) Switch(slug string) ([]GPU, *profile.Profile, bool) {
 	if !ok {
 		return nil, nil, false
 	}
-	f.gpus = FromProfile(p, slug)
+	f.gpus, f.slug = FromProfile(p, slug), slug
 	f.sys.Profile, f.sys.Driver, f.sys.ROCm, f.sys.AMDSMI = p.Card.Name, p.Software.Driver, p.Software.ROCm, p.Software.AMDSMI
 	return append([]GPU(nil), f.gpus...), p, true
 }
