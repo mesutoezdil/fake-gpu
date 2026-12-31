@@ -182,6 +182,8 @@ func stage(root string, cuse bool) error {
 	return nil
 }
 
+// copyFile replaces dst by a rename: a process that has the old library
+// mapped keeps its inode, where truncating it in place means SIGBUS.
 func copyFile(src, dst string) error {
 	data, err := os.ReadFile(src)
 	if err != nil {
@@ -190,7 +192,10 @@ func copyFile(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(dst, data, 0o755)
+	if err := os.WriteFile(dst+".tmp", data, 0o755); err != nil {
+		return err
+	}
+	return os.Rename(dst+".tmp", dst)
 }
 
 // writeCDI puts the CDI spec in the root and where container runtimes look:
