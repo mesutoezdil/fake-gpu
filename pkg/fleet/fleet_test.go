@@ -186,7 +186,8 @@ func TestPatchRejectsInvalidStateAtomically(t *testing.T) {
 	f, _ := mi300x(t)
 	before, _ := f.Get(0)
 	for _, patch := range []string{
-		`{"index":1}`, `{"status":"unknown"}`, `{"utilization_pct":101}`,
+		`{"index":1}`, `{"PCI_BDF":"dead:00:00.0"}`, `{"UUID":"x"}`, `{"Partition":"CPX"}`, `{"Profile_slug":"zzz"}`,
+		`{"NUMA_node":7}`, `{"Memory_Partition":"NPS4"}`, `{"Partition_index":3}`, `{"Architecture":"x"}`, `{"status":"unknown"}`, `{"utilization_pct":101}`,
 		`{"target_utilization_pct":-1}`, `{"memory_used_mb":-1}`,
 		`{"memory_total_mb":1}`, `{"ecc_errors":-1}`, `{"retired_pages":-1}`,
 		`{"temperature_c":60,"power_w":-1}`, `{"clock_gfx_mhz":-1}`,
@@ -211,6 +212,11 @@ func TestPatch(t *testing.T) {
 	}
 	if g, _ := f.Get(4); g.PowerW == 1 || g.TempC != 77 {
 		t.Fatalf("a rejected patch changed the GPU: %+v", g)
+	}
+	// The API's own answer is a valid patch.
+	same, _ := json.Marshal(g)
+	if again := must(t)(f.Patch(4, same)); again != g {
+		t.Fatalf("%+v, want %+v", again, g)
 	}
 	if _, err := f.Patch(40, json.RawMessage(`{}`)); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)

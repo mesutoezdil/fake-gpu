@@ -132,25 +132,25 @@ func (f *Fleet) update(i int, change func(*GPU) error) (GPU, error) {
 	return g, nil
 }
 
+// fixed is the GPU without the fields Patch may change.
+func (g GPU) fixed() GPU {
+	g.Name, g.Status, g.Throttled = "", "", false
+	g.Util, g.TargetUtil, g.MemUsedMB, g.MemTotalMB = 0, 0, 0, 0
+	g.TempC, g.PowerW, g.PowerCapW, g.GFXClockMHz, g.MemClockMHz = 0, 0, 0, 0, 0
+	g.ECCErrors, g.RetiredPages = 0, 0
+	return g
+}
+
 // Patch overwrites the fields a JSON object names. A value of the wrong
 // type rejects the whole patch.
 func (f *Fleet) Patch(i int, patch json.RawMessage) (GPU, error) {
 	return f.update(i, func(g *GPU) error {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(patch, &fields); err != nil {
-			return err
-		}
-		for _, key := range []string{"index", "uuid", "pci_bdf", "partition_index", "partition", "memory_partition", "profile_slug", "architecture", "numa_node"} {
-			if _, present := fields[key]; present {
-				return fmt.Errorf("%s is read-only", key)
-			}
-		}
-		index := g.Index
+		old := *g
 		if err := json.Unmarshal(patch, g); err != nil {
 			return fmt.Errorf("invalid patch: %w", err)
 		}
-		if g.Index != index {
-			return errors.New("gpu index is read-only")
+		if g.fixed() != old.fixed() {
+			return errors.New("identity, topology and profile of a GPU are read-only")
 		}
 		if g.Util < 0 || g.Util > 100 || g.TargetUtil < 0 || g.TargetUtil > 100 ||
 			g.MemUsedMB < 0 || g.MemTotalMB < 0 || g.MemUsedMB > g.MemTotalMB ||
@@ -163,7 +163,7 @@ func (f *Fleet) Patch(i int, patch json.RawMessage) (GPU, error) {
 		default:
 			return fmt.Errorf("invalid GPU status: %s", g.Status)
 		}
-		if _, changed := fields["memory_used_mb"]; changed {
+		if g.MemUsedMB != old.MemUsedMB {
 			g.memoryBase = g.MemUsedMB
 		}
 		return nil
