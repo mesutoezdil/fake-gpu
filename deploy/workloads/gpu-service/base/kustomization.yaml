@@ -1,0 +1,5 @@
+# The service without a GPU request. Apply ../dra or ../device-plugin instead.
+resources: [service.yaml]
+configMapGenerator:
+  - name: gpu-service
+    files: [app.py]

@@ -1,0 +1,12 @@
+# Values for demo/setup.sh: Spur asks for amd.com/gpu, so the device plugin,
+# and nothing on host ports, so this cluster can run beside the main demo's.
+dra:
+  enabled: false
+devicePlugin:
+  enabled: true
+metricsExporter:
+  enabled: false
+monitoring:
+  enabled: false
+dashboard:
+  enabled: false

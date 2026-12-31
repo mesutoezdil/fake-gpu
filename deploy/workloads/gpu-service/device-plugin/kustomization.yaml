@@ -1,0 +1,14 @@
+# kubectl apply -k deploy/workloads/gpu-service/device-plugin
+resources: [../base]
+patches:
+  - patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: gpu-service}
+      spec:
+        template:
+          spec:
+            containers:
+              - name: app
+                resources:
+                  limits: {amd.com/gpu: 1}

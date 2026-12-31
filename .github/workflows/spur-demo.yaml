@@ -27,19 +27,14 @@ jobs:
         run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
         env:
           TOKEN: ${{ github.token }}
-      # setup.sh reuses this cluster. Creating it here leaves room to give the
-      # node its registry login first.
-      - name: Create the cluster
-        run: |
-          source scripts/release.env
-          mkdir -p "${KUBECONFIG%/*}"
-          kind create cluster --name amd-spur --image "$NODE_IMAGE" --config demo/spur/kind.yaml
-          scripts/ci/node-registry-auth.sh amd-spur
       - run: demo/spur/setup.sh
-      - run: python3 -u demo/spur/run.py
+        env:
+          FAKE_GPU_CHART: oci://ghcr.io/mesutoezdil/fake-gpu
+          KIND_NODE_REGISTRY_AUTH: 1
+      - run: demo/spur/run.sh
       - name: Cluster state after a failure
         if: failure()
         run: |
-          kubectl -n amd-demo-spur get spurjobs,pods,events -o wide
-          kubectl -n amd-demo-spur logs deployment/spurctld --tail=200
-          kubectl -n amd-demo-spur logs deployment/spur-k8s-operator --tail=200
+          kubectl -n spur get spurjobs,pods,events -o wide
+          kubectl -n spur logs statefulset/spurctld --tail=200
+          kubectl -n spur logs deployment/spur-k8s-operator --tail=200

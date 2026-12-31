@@ -1,205 +1,129 @@
-# AMD GPU mock demo room
+# Demos
 
-Open this folder when presenting. Demos use published images and CPU-only
-Kubernetes workers; no AMD source checkout, compiler or custom image build
-is needed. Most run entirely in Kind. The optional GPU/network demo adds
-a prepared ARM64 VM worker to the Kind control plane. The workload demos prove scheduling and device injection, not
-GPU inference or hardware isolation.
+Each demo is one command. It prints the `kubectl` and `helm` commands of its
+steps with their output, waits for the result it promises and exits non-zero if
+that does not come. All of them work with either allocator, share the namespace
+`fake-gpu-demo` and leave their last state there.
 
-## Start once
+## Set up
 
-Requires kind v0.33.0+, kubectl, Helm, Python 3 and running Docker/Podman.
-
-```bash
-./demo/setup.sh
-```
-
-The default setup installs DRA, the mock node agent, the real AMD exporter,
-Prometheus and a provisioned Grafana dashboard. Open:
-
-- Mock dashboard: http://localhost:8080
-- Grafana: http://localhost:3000 (`admin` / `amdmock`)
-
-No port-forward processes are needed. These endpoints survive closing the
-terminal while the container runtime and cluster keep running.
-
-`demo/setup.sh` refuses to delete an existing cluster. Use `--skip-cluster`
-to upgrade an existing compatible kind cluster, or `--teardown` explicitly.
-`CONTAINER_RUNTIME=docker` or `CONTAINER_RUNTIME=podman` overrides runtime
-autodetection.
-An older cluster without the Grafana port mapping needs recreation to expose
-Grafana on a host port. The built-in Prometheus and Grafana use ephemeral
-storage; this is a local demonstration environment.
-
-## One config for ports and enable switches
-
-Edit [config.yaml](config.yaml) **before** creating the cluster:
-
-```yaml
-kind:
-  mockDashboardPort: 8080  # Host port; change freely before cluster creation.
-  grafanaPort: 3000
-
-dashboard:
-  enabled: true           # false removes mock dashboard host exposure.
-  nodePort: 30080
-
-monitoring:
-  enabled: true           # false disables bundled Prometheus and Grafana.
-  grafana:
-    enabled: true         # false disables Grafana only.
-    nodePort: 30300
-    adminPassword: amdmock
-```
-
-Keep the other fields in the supplied config, including the allocator and
-exporter settings. The setup script renders kind mappings and installs Helm
-with the same values file. This avoids mapping one port while serving another.
-The node agent's internal API still runs when its host dashboard is disabled.
-Fault/partition/profile demos require that API's host exposure. DRA and workload
-demos work without either dashboard.
+You need Docker, kind v0.33 or newer, kubectl, Helm, Go and Python 3. From the
+repository root:
 
 ```bash
-cp demo/config.yaml /tmp/my-demo.yaml
-# Edit /tmp/my-demo.yaml, then:
-./demo/setup.sh --config /tmp/my-demo.yaml
-python3 demo/run.py telemetry --config /tmp/my-demo.yaml
+demo/setup.sh                              # AMD's DRA driver
+demo/setup.sh --allocator device-plugin    # or AMD's device plugin
 ```
 
-Use `CLUSTER_NAME=my-demo` for another cluster and `--context kind-my-demo`
-with the demo runner. Use a separate `KUBECONFIG` if you want to keep your
-current kubectl context untouched. `--skip-cluster` changes Helm workloads,
-but cannot change existing kind host-port mappings.
+This builds three images from the checkout, creates the kind cluster `amd-mock`
+and installs the chart. The first build downloads AMD's 1.3 GB exporter image.
+On an existing cluster, `--skip-cluster --allocator ...` changes the allocator.
+The console is then on [localhost:8080](http://localhost:8080) and Grafana on
+[localhost:3000](http://localhost:3000), user `admin`, password `amdmock`.
+[config.yaml](config.yaml) holds the ports; pass a copy with `--config`.
 
-For device-plugin demonstrations, edit both allocator flags:
+`FAKE_GPU_CHART=oci://ghcr.io/mesutoezdil/fake-gpu demo/setup.sh` installs the
+published release instead of building. Its packages need a registry login, and
+0.1.0 is older than these demos, so use it from the next release on.
 
-```yaml
-dra:
-  enabled: false
-devicePlugin:
-  enabled: true
-```
-
-Delete demo consumers before switching allocator. Workload demos automatically
-detect DRA versus device-plugin capacity. Do not enable both.
-
-## Pick a demo
+## Allocation
 
 ```bash
-python3 demo/run.py list
+python3 demo/run.py allocate
 ```
 
-| Folder | What to show | Command |
-| --- | --- | --- |
-| [llm](llm/README.md) | Tiny LLM scheduling and scripted output with one GPU | `python3 demo/run.py llm` |
-| [partition-allocation](partition-allocation/README.md) | Two containers, distinct 96-GiB partitions of one MI300X; requires DPX/NPS2 startup | `./demo/partition-allocation/run.sh` |
-| [partitioning](partitioning/README.md) | SPX/DPX/QPX/CPX virtual dashboard state | `python3 demo/run.py partitioning --mode CPX` |
-| [dra](dra/README.md) | ResourceSlice, ResourceClaim allocation and CDI devices | `python3 demo/run.py dra` |
-| [faults](faults/README.md) | Overheat, ECC, crash and recovery across real telemetry | `python3 demo/run.py faults --action overheat` |
-| [multi-gpu](multi-gpu/README.md) | Two GPUs in one pod, or multiple independent consumers | `python3 demo/run.py multi-gpu --count 2` |
-| [allocation](allocation/README.md) | Delete a consumer, observe release, allocate again | `python3 demo/run.py allocation` |
-| [telemetry](telemetry/README.md) | Real AMD metrics and consumer labels in Grafana | `python3 demo/run.py telemetry` |
-| [profiles](profiles/README.md) | Model catalog and physical GPU inventory | `python3 demo/run.py profiles` |
+A pod takes four GPUs and lists the four it can see. A second pod wants all
+eight and stays Pending with the scheduler's own reason:
 
-Run on a dedicated demonstration cluster. Workloads remain running so you can
-inspect them; they consume GPUs until cleanup. The main runner uses namespaces labelled `fake-gpu/demo=true`, such as
-`amd-demo-llm`. The standalone partition-allocation runner uses
-`amd-demo-partition-allocation`, which must be deleted explicitly.
+```text
+Pending: 0/1 nodes are available: 1 cannot allocate all claims. preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.
+```
 
-## How to read the evidence
+The first pod is deleted, its GPUs come back and the second one starts with
+eight. The manifests are
+[several-gpus-dra.yaml](../deploy/workloads/several-gpus-dra.yaml) and
+[several-gpus-device-plugin.yaml](../deploy/workloads/several-gpus-device-plugin.yaml).
+[dra-claim.yaml](../deploy/workloads/dra-claim.yaml) is the smallest DRA pod,
+with a second claim template that selects a GPU by model.
 
-Every demo guide explains what to watch, how to read the logs, the layers
-exercised, and the limits of the evidence. Start with [EVIDENCE.md](EVIDENCE.md)
-for provenance, allocation/CDI checks and a controlled fault traced through
-AMD SMI, the real GPU Agent/exporter, Prometheus and Grafana. Workload runners
-print `EVIDENCE` and `PASS` only for the checks they actually perform.
+## A service that uses a GPU
 
-Use `kubectl get pods -A` to see demo namespaces. Individual commands leave
-workloads running; the automated presenter suite removes them. Several demos
-only inspect or change state and create no pods.
+```bash
+python3 demo/run.py service --replicas 2
+```
 
-## Suggested ten-minute presentation
+[The service](../deploy/workloads/gpu-service/base/app.py) holds 48 GiB of its
+GPU's memory through the mock's HIP library and keeps the GPU busy while it
+answers a request. It loads no model and computes nothing. The demo sends one
+request and reads what AMD's exporter says about the pods meanwhile:
 
-1. Open both dashboards; point out eight physical MI300X devices.
-2. Run the LLM demo and show the injected card/render nodes and scripted logs.
-3. Run the DRA demo; show the allocated device names in its claim.
-4. Open Grafana and show pod/namespace/container attribution.
-5. Trigger Overheat or ECC; watch the mock dashboard change immediately and
-   Grafana follow after collection/scraping. Recover GPU 0.
-6. Clean up workloads before demonstrating virtual CPX state; reset to SPX.
-7. Show multi-GPU allocation or allocation/release if the audience asks.
+```text
+amd_gpu_gfx_activity{gpu_id="0", pod="gpu-service-67c646c6b-j95m6"} 3
+amd_gpu_gfx_activity{gpu_id="1", pod="gpu-service-67c646c6b-7s69w"} 91
+amd_gpu_used_vram{gpu_id="0", pod="gpu-service-67c646c6b-j95m6"} 49452
+amd_gpu_used_vram{gpu_id="1", pod="gpu-service-67c646c6b-7s69w"} 49152
+```
 
-Faults do not automatically revoke claims, evict pods or restart workloads.
-CPX entries are not independently schedulable hardware slices. Use the
-[ASCII architecture diagrams](../docs/reference/architecture.md) to explain these boundaries.
+The same numbers move in Grafana, on the dashboard for AMD's exporter.
+
+## Faults
+
+```bash
+python3 demo/run.py fault                  # an uncorrectable ECC error on GPU 0
+python3 demo/run.py fault crash --gpu 3
+```
+
+The demo breaks a GPU, waits until Prometheus and the scheduler know, then
+recovers it and waits again. [Faults](faults/README.md) has the six faults, the
+metric each one moves and which of them cost the cluster a GPU.
+
+## Partitions
+
+```bash
+python3 demo/run.py partitions
+```
+
+This upgrades the release to `gpu.partition=DPX`. Every MI300X becomes two 96
+GiB devices, and with DRA one pod gets both halves of a card, one for each of
+its containers:
+
+```text
+left   gpu-11-139   0000:a7:00.0
+right  gpu-10-138   0000:a7:00.0
+```
+
+With the device plugin the demo ends at 16 allocatable GPUs, since
+`amd.com/gpu` cannot ask for two halves of one card.
+
+The partition modes in the console are something else. They redraw the fleet,
+also as QPX and CPX, without changing what Kubernetes can allocate:
+
+```bash
+curl -X POST 'localhost:8080/api/partitions/set?mode=CPX'    # 64 entries, 8 GPUs to allocate
+curl -X POST 'localhost:8080/api/partitions/set?mode=SPX'
+```
+
+## Another GPU model
+
+```bash
+python3 demo/run.py profile mi355x
+python3 demo/run.py profile mi300x         # back, also from DPX
+```
+
+This too is a `helm upgrade`. The allocator offers the new cards when it
+returns: eight of 288 GiB for an MI355X, sixteen devices for `mi250x`. The
+[profile reference](../docs/reference/profiles.md) describes the models.
+
+## Elsewhere
+
+[Spur](spur/README.md) queues batch jobs on a cluster of its own.
+[openshift-local/run.sh](openshift-local/run.sh) installs the mock on OpenShift
+Local and has the service above admitted under `restricted-v2`; the
+[guide](../docs/guides/openshift-local.md) covers that cluster.
 
 ## Clean up
 
 ```bash
-python3 demo/run.py cleanup
-# Or remove the whole dedicated demo cluster:
-./demo/setup.sh --teardown
+python3 demo/run.py cleanup     # the demo namespace, and every fault
+demo/setup.sh --teardown        # the cluster
 ```
-
-Cleanup removes only demo-labelled namespaces, resets SPX and recovers the
-mock GPUs when the host API is enabled. Supply the same `--config` and context
-used during setup. It does not remove the Helm release unless the whole
-cluster is deleted.
-
-## Compatible published inputs
-
-| Component | Version |
-| --- | --- |
-| Chart (default dashboards) | 0.1.0 |
-| kind node / Kubernetes | 0.1.0 / v1.37.0 |
-| Mock node-agent image | v0.1.0 |
-| AMD exporter runtime | v1.5.2-fake.1 |
-
-These versions are independent: changing chart configuration does not require
-rebuilding an unchanged node image. The build pins are in
-[`scripts/release.env`](../scripts/release.env). The setup uses those pins.
-
-See [demo validation](../docs/contributing/testing.md#presenter-demos-and-default-dashboards)
-and [telemetry details](../docs/guides/telemetry.md) for tests and limitations.
-
-## Same-GPU allocation presentation
-
-The default presentation uses SPX whole GPUs. For the ninth demo,
-[partition allocation](partition-allocation/README.md), prepare a separate fresh
-cluster using the same setup script and published artifacts. Copy `config.yaml`
-and set `gpu.partition: DPX`; keep `gpu.profile: mi300x` and DRA enabled.
-Change both host ports if the normal demo cluster is still running.
-
-```bash
-cp demo/config.yaml /tmp/partition-demo.yaml
-# Edit gpu.partition to DPX and choose free dashboard/Grafana host ports.
-KUBECONFIG=/tmp/partition-demo.kubeconfig CLUSTER_NAME=amd-partition-demo \
-  ./demo/setup.sh --config /tmp/partition-demo.yaml
-KUBECONFIG=/tmp/partition-demo.kubeconfig ./demo/partition-allocation/run.sh
-```
-
-Show the printed ResourceClaim/ResourceSlice evidence and both container logs.
-The two consumers get distinct render devices and 96 GiB advertised capacity
-from one physical GPU. The script also demonstrates exhaustion, CDI cleanup,
-reuse and driver restart, and leaves the final two-container pod Running.
-It is a standalone runner; `demo/run.py list` lists the eight SPX presentations.
-
-For this topology, remove the demo namespace explicitly:
-
-```bash
-kubectl --kubeconfig /tmp/partition-demo.kubeconfig \
-  delete namespace amd-demo-partition-allocation
-```
-
-The generic cleanup/teardown script resets virtual SPX state and is intended
-for the normal SPX presentation. A fixed DPX cluster rejects that API request;
-after releasing its demo claims, remove the dedicated cluster directly with
-`KUBECONFIG=/tmp/partition-demo.kubeconfig kind delete cluster --name amd-partition-demo`.
-Do not change a live cluster's partition mode while claims exist.
-
-## Spur batch scheduling
-
-[Spur demo](spur/README.md) creates a separate device-plugin cluster and uses
-unchanged upstream Spur to show submission, queueing, device injection, completion
-and GPU reuse. It includes setup, inspection and cleanup.
-No computation backend is needed.

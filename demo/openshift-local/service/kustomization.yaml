@@ -1,0 +1,25 @@
+# The GPU service of deploy/workloads under OpenShift's restricted-v2 SCC.
+# That SCC allows no host path, so the service reserves no device memory here.
+namespace: fake-gpu-demo
+resources: [namespace.yaml, ../../../deploy/workloads/gpu-service/device-plugin]
+patches:
+  - patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: gpu-service}
+      spec:
+        template:
+          metadata:
+            annotations: {openshift.io/required-scc: restricted-v2}
+          spec:
+            containers:
+              - name: app
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  runAsNonRoot: true
+                  capabilities: {drop: [ALL]}
+                  seccompProfile: {type: RuntimeDefault}
+                volumeMounts:
+                  - {mountPath: /var/lib/fake-gpu, $patch: delete}
+            volumes:
+              - {name: fake-gpu, $patch: delete}
