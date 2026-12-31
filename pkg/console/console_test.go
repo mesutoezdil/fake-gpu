@@ -94,8 +94,7 @@ func TestActions(t *testing.T) {
 			t.Fatalf("recover after %s: %+v", action, g)
 		}
 	}
-	// Scripts call actions with GET as well.
-	if g := x.gpu("GET", "/api/actions/overheat?gpu=1&temp=99"); g.TempC != 99 {
+	if g := x.gpu("POST", "/api/actions/overheat?gpu=1&temp=99"); g.TempC != 99 {
 		t.Fatal(g)
 	}
 	if g := x.gpu("POST", "/api/actions/idle?gpu=1"); g.Status != fleet.Healthy {
@@ -131,6 +130,50 @@ func TestActions(t *testing.T) {
 	}
 	x.do("POST", "/api/actions/crash?gpu=99", "", 404)
 	x.do("POST", "/api/actions/typo?gpu=0", "", 404)
+}
+
+func TestOnlySameOriginPostsChangeState(t *testing.T) {
+	x := setup(t, "SPX", false)
+	before, _ := x.fleet.All()
+	unchanged := func(what string) {
+		t.Helper()
+		if after, _ := x.fleet.All(); len(after) != len(before) || after[2] != before[2] {
+			t.Fatalf("%s changed the fleet", what)
+		}
+	}
+	for _, url := range []string{
+		"/api/actions/crash?gpu=2", "/api/workloads/start?gpu=2&lease=a", "/api/profiles/switch?profile=mi250x",
+		"/api/profiles/switch-tray?gpu=2&profile=mi210", "/api/partitions/set?mode=CPX",
+	} {
+		x.do("GET", url, "", 405)
+		x.do("HEAD", url, "", 405)
+		unchanged("GET " + url)
+	}
+	for _, c := range []struct {
+		site, origin string
+		code         int
+	}{
+		{"cross-site", "http://evil.example", 403},
+		{"same-site", "", 403},
+		{"", "http://evil.example", 403},
+		{"", "null", 403},
+		{"", "http://example.com", 200}, // the host httptest requests go to
+		{"same-origin", "http://proxy.example", 200},
+	} {
+		for method, url := range map[string]string{"POST": "/api/actions/throttle?gpu=2", "PATCH": "/api/gpus/2"} {
+			r := httptest.NewRequest(method, url, strings.NewReader(`{"power_w":1}`))
+			r.Header.Set("Sec-Fetch-Site", c.site)
+			r.Header.Set("Origin", c.origin)
+			rec := httptest.NewRecorder()
+			x.srv.ServeHTTP(rec, r)
+			if rec.Code != c.code {
+				t.Fatalf("%s from %+v: HTTP %d", method, c, rec.Code)
+			}
+			if c.code != 200 {
+				unchanged(method)
+			}
+		}
+	}
 }
 
 func TestInvalidParametersChangeNothing(t *testing.T) {

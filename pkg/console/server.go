@@ -34,10 +34,18 @@ type Server struct {
 // New wires the routes.
 func New(f *fleet.Fleet, t *sysfs.Tree) *Server {
 	s := &Server{fleet: f, tree: t, mux: http.NewServeMux(), workloads: map[int]map[string][2]int{}}
-	routes := map[string]http.HandlerFunc{
-		"/api/gpus":                 s.gpus,
-		"/api/gpus/":                s.gpu,
-		"/api/system":               s.system,
+	reads := map[string]http.HandlerFunc{
+		"/api/gpus":         s.gpus,
+		"/api/gpus/":        s.gpu,
+		"/api/system":       s.system,
+		"/api/profiles":     s.profiles,
+		"/api/trays":        s.trays,
+		"/api/trays/layout": s.trayLayout,
+		"/api/partitions":   s.partitions,
+		"/metrics":          s.metrics,
+		"/":                 s.console,
+	}
+	changes := map[string]http.HandlerFunc{
 		"/api/actions/crash":        s.act(func(i int, _ args) (fleet.GPU, error) { return f.Crash(i) }),
 		"/api/actions/recover":      s.act(func(i int, _ args) (fleet.GPU, error) { return f.Recover(i) }),
 		"/api/actions/idle":         s.act(func(i int, _ args) (fleet.GPU, error) { return f.Recover(i) }),
@@ -49,18 +57,15 @@ func New(f *fleet.Fleet, t *sysfs.Tree) *Server {
 		"/api/actions/xgmi-down":    s.act(func(i int, _ args) (fleet.GPU, error) { return f.XGMIDown(i) }),
 		"/api/workloads/start":      s.workload,
 		"/api/workloads/idle":       s.workload,
-		"/api/profiles":             s.profiles,
 		"/api/profiles/switch":      s.fixed(s.switchProfile),
 		"/api/profiles/switch-tray": s.fixed(s.switchTray),
-		"/api/trays":                s.trays,
-		"/api/trays/layout":         s.trayLayout,
-		"/api/partitions":           s.partitions,
 		"/api/partitions/set":       s.fixed(s.setPartition),
-		"/metrics":                  s.metrics,
-		"/":                         s.console,
 	}
-	for pattern, h := range routes {
+	for pattern, h := range reads {
 		s.mux.HandleFunc(pattern, h)
+	}
+	for pattern, h := range changes {
+		s.mux.HandleFunc(pattern, postOnly(h))
 	}
 	return s
 }
@@ -68,8 +73,8 @@ func New(f *fleet.Fleet, t *sysfs.Tree) *Server {
 func (s *Server) workload(w http.ResponseWriter, r *http.Request) {
 	i, ok := index(r)
 	id := r.URL.Query().Get("lease")
-	if r.Method != http.MethodPost || !ok || id == "" {
-		http.Error(w, "POST with gpu and lease required", http.StatusBadRequest)
+	if !ok || id == "" {
+		http.Error(w, "?gpu=N&lease=ID required", http.StatusBadRequest)
 		return
 	}
 	loads := s.workloads[i]
@@ -136,6 +141,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.healthz(w, r)
 		return
 	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && crossOrigin(r) {
+		http.Error(w, "cross-origin changes are refused", http.StatusForbidden)
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -146,6 +155,33 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.fleet.Serialize(func() { s.mux.ServeHTTP(held, r) })
 	w.WriteHeader(held.code)
 	w.Write(held.body.Bytes())
+}
+
+// postOnly keeps links, images and prefetches from changing state.
+func postOnly(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "POST required", http.StatusMethodNotAllowed)
+			return
+		}
+		h(w, r)
+	}
+}
+
+// crossOrigin reports a request another site's page sent. Programs send
+// neither header. With go 1.25 in go.mod, http.CrossOriginProtection can
+// take this over.
+func crossOrigin(r *http.Request) bool {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
+		return site != "same-origin" && site != "none"
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	return err != nil || u.Host != r.Host
 }
 
 // heldResponse keeps a reply in memory until the lock is released.
