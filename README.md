@@ -9,7 +9,7 @@ stack looks for: the KFD topology, the `amdgpu` sysfs attributes, `/dev/kfd`,
 a `libamd_smi.so`, an `amd-smi`. AMD's own device plugin, DRA driver and
 metrics exporter then run against it unmodified, so you can test scheduling,
 monitoring and failure handling on a laptop or in CI. Nothing is computed:
-there is no HIP, no VRAM behind the numbers, no ioctl that does anything.
+no GPU code runs, there is no VRAM behind the numbers, no ioctl that does anything.
 
 ![the fake-gpu console: two cards under load, one throttling, one with retired pages, one with its xGMI link down](docs/img/console.png)
 
@@ -68,7 +68,7 @@ published by AMD's DRA driver. The [DRA guide](docs/guides/dra.md) requests one
 from a pod. If you would rather schedule with `amd.com/gpu`, the
 [device-plugin guide](docs/guides/device-plugin.md) swaps the allocator. For
 Prometheus and Grafana fed by AMD's real exporter, follow the
-[telemetry guide](docs/guides/telemetry.md); it needs two more images.
+[install guide](docs/guides/install.md); it needs two more images.
 
 `kind delete cluster --name fake-gpu` removes everything.
 
@@ -296,5 +296,5 @@ prerequisites and the CI workflow that runs it.
 
 ## License
 
-GNU Affero General Public License v3.0, see [LICENSE](LICENSE). Two AMD files
-keep their own licenses; [NOTICE](NOTICE) lists them.
+GNU Affero General Public License v3.0, see [LICENSE](LICENSE). AMD's SMI header
+and DRA chart keep their own licenses; [NOTICE](NOTICE) lists them.

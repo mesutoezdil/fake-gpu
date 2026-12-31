@@ -1,38 +1,38 @@
-# Fake GPU
+# fake-gpu
 
-Explore AMD GPU allocation, operators, telemetry, and fault injection on CPU-only
-Kubernetes nodes. Real Kubernetes components work against synthetic GPU discovery
-and management interfaces.
+fake-gpu gives a machine without a GPU the files, device nodes and libraries of
+AMD Instinct cards. AMD's device plugin, DRA driver and metrics exporter run
+against them unmodified, so Kubernetes schedules the cards and Prometheus sees
+them heat up, throttle and fail.
 
-Start with the [quick start](getting-started.md), then
-[choose a demo](demos.md) or browse the [guides](guides/index.md). The mock dashboard and Grafana are available through
-the quick start's port mappings.
+No GPU code runs. A pod gets `/dev/kfd` and a render node, and a program that
+expects a working driver behind them stops there.
+[Simulation depth](reference/simulation-depth.md) says for every surface where
+that line is.
 
-## What you can demonstrate
+## Start
 
-| Scenario | What it establishes |
+- On one machine, without a cluster: the Docker commands at the top of the
+  [README](../README.md#one-minute-no-cluster).
+- On a kind cluster, scheduling only: the [quick start](getting-started.md).
+- With Prometheus and Grafana, other cards or your own cluster:
+  [Install on Kubernetes](guides/install.md).
+
+## Find a page
+
+| Question | Page |
 | --- | --- |
-| DRA | ResourceSlices, selectors, ResourceClaims, CDI injection and claim lifecycle |
-| Same-GPU partition allocation | Fixed MI300X DPX/NPS2 siblings allocated through the real AMD DRA driver |
-| Device plugin | Whole-GPU allocation through `amd.com/gpu` |
-| Telemetry and faults | Dashboard state flowing through mock AMD SMI, the real exporter, Prometheus and Grafana |
-| Spur batch scheduling | Unchanged upstream queueing, device-plugin GPU allocation, completion and reuse |
+| How does a pod ask for a GPU? | [Device plugin](guides/device-plugin.md) with `amd.com/gpu`, or [DRA](guides/dra.md) with a claim |
+| Can two containers share one MI300X? | [Partitions of one card](guides/partition-allocation.md) |
+| How do I break a card, by hand or from CI? | [Faults](guides/faults.md) |
+| What ends up in Prometheus and Grafana? | [Telemetry](guides/telemetry.md) |
+| Can a HIP program run? | [HIP programs](guides/hip.md) |
+| Can a program open the device nodes? | [CUSE and libdrm](guides/driver-mock.md) |
+| Does it work on OpenShift? | [OpenShift Local](guides/openshift-local.md) |
+| Which HTTP calls and metrics are there? | [API and metrics](reference/api.md) |
+| How do the parts fit together? | [Architecture](reference/architecture.md) |
+| Which cards are there, and which numbers are estimates? | [GPU profiles](reference/profiles.md) |
+| Something does not work | [Troubleshooting](troubleshooting.md) |
 
-The GPU mock does not execute HIP kernels, implement DMA, or establish hardware
-memory isolation or performance. The Tiny LLM presentation demonstrates application
-and allocation integration; it does not prove GPU inference.
-
-## Understand the layers
-
-Read the [architecture diagrams](reference/architecture.md) and
-[mock interface responsibilities](reference/how-it-works.md) to follow discovery,
-allocation, device injection and telemetry. Each demo explains its assertions.
-
-## Current scope
-
-The default setup uses Kubernetes 1.37 and DRA. Device-plugin allocation is an
-alternative installation mode; the two allocators must not hand out the same
-GPU pool simultaneously. Schedulable partitioning uses a fixed startup topology.
-
-See [testing](contributing/testing.md) for executable checks and validation limits.
-This project was inspired by [NVIDIA Mokka](https://github.com/NVIDIA/k8s-test-infra).
+The [demos](../demo/README.md) are scripted walkthroughs for showing any of
+this to other people.
