@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
@@ -37,6 +38,9 @@ func rendered(t *testing.T, p *profile.Profile) (*Tree, func(string) string) {
 		return string(b)
 	}
 }
+
+// card is where consumers read a card's attributes.
+func card(index int) string { return fmt.Sprintf("%s/card%d/device", drmClass, index) }
 
 func exists(t *testing.T, tree *Tree, rel string) bool {
 	t.Helper()
@@ -89,6 +93,32 @@ func TestKFDTopology(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// KFD prints every property in decimal, and libhsakmt stops at the first
+// value sscanf cannot read as one.
+func TestKFDPropertiesAreDecimal(t *testing.T) {
+	tree, read := rendered(t, catalog(t).Profiles["mi300x"])
+	files := 0
+	filepath.WalkDir(tree.path(topology), func(path string, _ os.DirEntry, err error) error {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Base(path) != "properties" {
+			return nil
+		}
+		files++
+		rel, _ := filepath.Rel(tree.Root(), path)
+		for key, value := range props(read(rel)) {
+			if _, err := strconv.ParseUint(value, 10, 64); err != nil {
+				t.Errorf("%s: %s %s", rel, key, value)
+			}
+		}
+		return nil
+	})
+	if files < 9 {
+		t.Fatalf("%d property files", files)
 	}
 }
 
@@ -163,6 +193,16 @@ func TestDiscoveryPaths(t *testing.T) {
 		if read(module+"/initstate") != "live\n" {
 			t.Fatal("amd-smi needs initstate live")
 		}
+	}
+}
+
+// A profile whose topology misses a card still renders it.
+func TestCardOutsideTheTopology(t *testing.T) {
+	p := *catalog(t).Profiles["mi210"]
+	p.Topology = profile.Topology{}
+	_, read := rendered(t, &p)
+	if read("sys/bus/pci/devices/"+p.Devices[0].BDF+"/numa_node") != "-1\n" || read(card(0)+"/vendor") != "0x1002\n" {
+		t.Fatal("card without a root complex")
 	}
 }
 
@@ -275,14 +315,68 @@ func TestSchedulablePartitions(t *testing.T) {
 				t.Fatal("first slice is the PCI device")
 			}
 		} else {
-			if read(xcp(d.Index)+render) != "0x1002\n" || exists(t, tree, parent+fmt.Sprintf("/drm/card%d", d.Index)) {
+			if !exists(t, tree, xcp(d.Index)+fmt.Sprintf("/drm/renderD%d", d.RenderMinor)) || exists(t, tree, parent+fmt.Sprintf("/drm/card%d", d.Index)) {
 				t.Fatal("second slice is an amdgpu_xcp platform device, not another PCI function")
 			}
 		}
-		// Slices of one card share no xGMI link.
-		if n := props(read(node(d.Index+1) + "/properties"))["io_links_count"]; n != "15" {
-			t.Fatalf("io_links_count %s", n)
+		// rocm_smi takes a card with a vendor file for a PCI device and
+		// searches its path for the address forever.
+		if exists(t, tree, card(d.Index)+"/vendor") != (d.Slice == 0) || exists(t, tree, card(d.Index)+"/driver") != (d.Slice == 0) {
+			t.Fatalf("card%d: only the first slice has the attributes of a PCI device", d.Index)
 		}
+		// One link to the CPU, one to the sibling, one to each slice elsewhere.
+		k := props(read(node(d.Index+1) + "/properties"))
+		if want := profile.ParseBDF(d.BDF).Location() + uint32(d.Slice); k["io_links_count"] != "16" || k["location_id"] != fmt.Sprint(want) {
+			t.Fatalf("GPU %d: io_links_count %s, location_id %s", d.Index, k["io_links_count"], k["location_id"])
+		}
+	}
+
+	g := fleet.FromProfile(p, "mi300x")[0]
+	for _, status := range []fleet.Status{fleet.Healthy, fleet.XGMIDown} {
+		apply(t, tree, g, func(g *fleet.GPU) { g.Status = status })
+		outside := map[fleet.Status]string{fleet.Healthy: "1", fleet.XGMIDown: "0"}[status]
+		for link, want := range map[int][5]string{1: {"2", "13", "819200", "819200", "1"}, 2: {"3", "41", "0", "0", outside}} {
+			k := props(read(fmt.Sprintf("%s/io_links/%d/properties", node(1), link)))
+			if got := [5]string{k["node_to"], k["weight"], k["min_bandwidth"], k["max_bandwidth"], k["flags"]}; got != want {
+				t.Errorf("%s: link %d of GPU 0 = %v, want %v", status, link, got, want)
+			}
+		}
+	}
+}
+
+// rocm_smi reads the modes from the card, AMD's node labeller from the module
+// and only looks whether the available_* files exist.
+func TestPartitionModes(t *testing.T) {
+	c := catalog(t).Profiles
+	dpx, err := profile.Partition(c["mi300x"], "DPX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		p                                 *profile.Profile
+		current, compute, nps, memoryList string
+	}{
+		{c["mi300x"], "SPX", "SPX, DPX, QPX, CPX", "NPS1", "NPS1, NPS2, NPS4"},
+		{c["mi300a"], "SPX", "SPX, TPX, CPX", "NPS1", ""},
+		{c["mi355x"], "SPX", "SPX, DPX, QPX, CPX", "NPS1", "NPS1, NPS2"},
+		{dpx, "DPX", "DPX", "NPS2", "NPS1, NPS2, NPS4"},
+	} {
+		_, read := rendered(t, x.p)
+		for _, dir := range []string{card(0), bound + "/" + x.p.Devices[0].BDF} {
+			for name, want := range map[string]string{"current_compute_partition": x.current, "available_compute_partition": x.compute,
+				"current_memory_partition": x.nps, "available_memory_partition": x.memoryList} {
+				if got := read(dir + "/" + name); got != want+"\n" {
+					t.Errorf("%s: %s/%s = %q, want %q", x.p.Card.Name, dir, name, got, want)
+				}
+			}
+		}
+	}
+	tree, read := rendered(t, c["mi210"])
+	if exists(t, tree, bound+"/"+c["mi210"].Devices[0].BDF+"/available_compute_partition") || exists(t, tree, card(0)+"/current_compute_partition") {
+		t.Fatal("MI210 has no partitions")
+	}
+	if !regexp.MustCompile(`^[0-9A-F]{24}\n$`).MatchString(read(card(0) + "/driver/module/srcversion")) {
+		t.Fatal("module srcversion")
 	}
 }
 
@@ -300,14 +394,14 @@ func TestDPXRecoveryKeepsTheSibling(t *testing.T) {
 		if exists(t, tree, tree.binding(p.Devices[i])) {
 			t.Fatalf("slice %d still bound", i)
 		}
-		if i == 0 && !exists(t, tree, xcp(1)) {
+		if i == 0 && !exists(t, tree, tree.binding(p.Devices[1])) {
 			t.Fatal("crashing the first slice unbound the second")
 		}
 		g.Status = fleet.Healthy
 		tree.Apply(&g)
 	}
 	parent := bound + "/" + p.Devices[0].BDF
-	if read(parent+"/drm/renderD128/device/vendor") != "0x1002\n" || read(xcp(1)+"/drm/renderD129/device/vendor") != "0x1002\n" || read(parent+"/current_memory_partition") != "NPS2\n" {
+	if read(parent+"/drm/renderD128/device/vendor") != "0x1002\n" || read(xcp(1)+"/drm/renderD129/device/modalias") != "platform:amdgpu_xcp_1\n" || read(parent+"/current_memory_partition") != "NPS2\n" {
 		t.Fatal("recovery did not restore both slices")
 	}
 	if exists(t, tree, parent+"/drm/renderD129") {
@@ -330,6 +424,10 @@ func TestFaultsReachTheTree(t *testing.T) {
 	g := fleet.FromProfile(p, "mi300x")[0]
 	ras := node(1) + "/ras/"
 	pages := card(0) + "/ras/gpu_vram_bad_pages"
+	umc := card(0) + "/ras/umc_err_count"
+	if read(umc) != "ue: 0\nce: 0\nde: 0\n" || read(card(0)+"/ras/features") != "feature mask: 0x1\n" {
+		t.Fatal("the driver's RAS files at boot")
+	}
 
 	g = apply(t, tree, g, func(g *fleet.GPU) { g.Status, g.RetiredPages = fleet.PageRetired, 3 })
 	if strings.Count(read(pages), " : 0x00001000 : R\n") != 3 || read(ras+"fatal_error") != "0\n" {
@@ -340,7 +438,7 @@ func TestFaultsReachTheTree(t *testing.T) {
 		t.Fatal("the bad page list is bounded")
 	}
 	g = apply(t, tree, g, func(g *fleet.GPU) { g.Status, g.RetiredPages, g.ECCErrors = fleet.ECCError, 0, 2 })
-	if read(ras+"fatal_error") != "1\n" || read(ras+"ecc_uncorrectable") != "2\n" || read(pages) != "" {
+	if read(ras+"fatal_error") != "1\n" || read(ras+"ecc_uncorrectable") != "2\n" || read(umc) != "ue: 2\nce: 0\nde: 0\n" || read(pages) != "" {
 		t.Fatal("ECC")
 	}
 	g = apply(t, tree, g, func(g *fleet.GPU) { g.Status, g.ECCErrors = fleet.Crashed, 0 })
@@ -349,9 +447,88 @@ func TestFaultsReachTheTree(t *testing.T) {
 		t.Fatal("a crash unbinds the device")
 	}
 	apply(t, tree, g, func(g *fleet.GPU) { g.Status = fleet.Healthy })
-	if read(ras+"fatal_error") != "0\n" || !strings.Contains(read(binding+"/uevent"), "PCI_SLOT_NAME="+g.BDF) || read(binding+"/current_compute_partition") != "SPX\n" {
+	if read(ras+"fatal_error") != "0\n" || read(umc) != "ue: 0\nce: 0\nde: 0\n" || !strings.Contains(read(binding+"/uevent"), "PCI_SLOT_NAME="+g.BDF) || read(binding+"/current_compute_partition") != "SPX\n" {
 		t.Fatal("recovery rebinds the device as rendered")
 	}
+}
+
+// A crashed card is off the driver and has no DRM node anywhere, while its
+// PCI device stays on the bus. Partitions share the PCI function, so one of
+// them going away must not unbind the other.
+func TestCrashUnbindsTheDriver(t *testing.T) {
+	spx := catalog(t).Profiles["mi300x"]
+	dpx, err := profile.Partition(spx, "DPX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		p            *profile.Profile
+		index        int
+		gone, remain []string
+	}{
+		{spx, 1, []string{"sys/bus/pci/drivers/amdgpu/0000:26:00.0", "sys/devices/pci0000:00/0000:26:00.0/driver",
+			"sys/devices/pci0000:00/0000:26:00.0/drm", "sys/class/drm/card1", "sys/class/drm/renderD129", "dev/dri/renderD129"},
+			[]string{"sys/bus/pci/devices/0000:26:00.0/vendor", "sys/class/drm/card0", "dev/dri/renderD128"}},
+		{dpx, 0, []string{"sys/class/drm/card0", "dev/dri/renderD128"},
+			[]string{"sys/bus/pci/drivers/amdgpu/0000:05:00.0", card(1) + "/uevent", "dev/dri/renderD129"}},
+		{dpx, 1, []string{"sys/class/drm/card1", "sys/devices/platform/amdgpu_xcp_1", "dev/dri/renderD129"},
+			[]string{"sys/bus/pci/drivers/amdgpu/0000:05:00.0", card(0) + "/driver/module/version", "dev/dri/renderD128"}},
+	} {
+		tree, _ := rendered(t, c.p)
+		g := apply(t, tree, fleet.FromProfile(c.p, "mi300x")[c.index], func(g *fleet.GPU) { g.Status = fleet.Crashed })
+		for _, rel := range c.gone {
+			if exists(t, tree, rel) {
+				t.Errorf("%s GPU %d: %s survived the crash", c.p.Card.Partition.Compute, c.index, rel)
+			}
+		}
+		for _, rel := range c.remain {
+			if !exists(t, tree, rel) {
+				t.Errorf("%s GPU %d: the crash took %s", c.p.Card.Partition.Compute, c.index, rel)
+			}
+		}
+		apply(t, tree, g, func(g *fleet.GPU) { g.Status = fleet.Healthy })
+		for _, rel := range append(c.gone, c.remain...) {
+			if !exists(t, tree, rel) {
+				t.Errorf("%s GPU %d: recovery did not restore %s", c.p.Card.Partition.Compute, c.index, rel)
+			}
+		}
+	}
+}
+
+// Exporters poll these files while the simulator rewrites them every second.
+func TestReadersNeverSeeAnEmptyFile(t *testing.T) {
+	p := catalog(t).Profiles["mi300x"]
+	tree, _ := rendered(t, p)
+	g := apply(t, tree, fleet.FromProfile(p, "mi300x")[0], func(*fleet.GPU) {}) // creates the ras files
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	for _, rel := range []string{node(1) + "/ras/fatal_error", node(1) + "/ras/ecc_uncorrectable",
+		node(2) + "/io_links/1/properties", card(0) + "/xgmi_error", card(0) + "/gpu_busy_percent"} {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for reads := 0; ; reads++ {
+				if b, err := os.ReadFile(tree.path(rel)); err != nil || len(b) == 0 {
+					t.Errorf("%s: read %d: %q, %v", rel, reads, b, err)
+					return
+				}
+				select {
+				case <-stop:
+					return
+				default:
+				}
+			}
+		}()
+	}
+	for i := range 100 {
+		g.Status = []fleet.Status{fleet.Healthy, fleet.XGMIDown}[i%2]
+		if err := tree.Apply(&g); err != nil {
+			t.Error(err)
+			break
+		}
+	}
+	close(stop)
+	readers.Wait()
 }
 
 func TestXGMILinksNeedBothEnds(t *testing.T) {
@@ -363,7 +540,7 @@ func TestXGMILinksNeedBothEnds(t *testing.T) {
 		for i := 1; i < len(p.Devices); i++ {
 			k := props(read(fmt.Sprintf("%s/io_links/%d/properties", node(from+1), i)))
 			if k["node_to"] == strconv.Itoa(to+1) {
-				return k["flags"] == "0x0000000000000001"
+				return k["flags"] == "1"
 			}
 		}
 		t.Fatalf("no link %d-%d", from, to)
@@ -375,7 +552,7 @@ func TestXGMILinksNeedBothEnds(t *testing.T) {
 	if up(0, 1) || up(1, 0) || !up(1, 2) || read(card(0)+"/xgmi_error") != "1\n" {
 		t.Fatal("GPU 0 down")
 	}
-	if !strings.Contains(read(node(1)+"/io_links/0/properties"), "flags 0x0000000000000001") {
+	if !strings.Contains(read(node(1)+"/io_links/0/properties"), "flags 1\n") {
 		t.Fatal("PCIe link to the CPU went down")
 	}
 	set(1, fleet.XGMIDown)
@@ -505,21 +682,45 @@ func TestTelemetry(t *testing.T) {
 		}
 	}
 	g := fleet.FromProfile(p, "mi300x")[0]
-	g.Util, g.MemUsedMB, g.TempC, g.PowerW, g.GFXClockMHz = 91, 4096, 70, 600, 2050
+	g.Util, g.MemUsedMB, g.TempC, g.PowerW, g.GFXClockMHz, g.MemClockMHz = 91, 4096, 70, 600, 2050, 1100
 	if err := tree.Telemetry(&g); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{
 		"gpu_busy_percent": "91", "mem_info_vram_used": "4294967296", "mem_info_vis_vram_used": "4294967296",
 		"hwmon/hwmon0/temp1_input": "70000", "hwmon/hwmon0/temp2_input": "76000", "hwmon/hwmon0/temp3_input": "66000",
-		"hwmon/hwmon0/power1_average": "600000000", "hwmon/hwmon0/freq1_input": "2050000000", "pp_dpm_sclk": "0: 500Mhz\n1: 2100Mhz *",
+		"hwmon/hwmon0/power1_input": "600000000", "hwmon/hwmon0/freq1_input": "2050000000", "pp_dpm_sclk": "0: 500Mhz\n1: 2050Mhz *\n2: 2100Mhz",
+		"pp_dpm_mclk": "0: 900Mhz\n1: 1100Mhz *\n2: 1300Mhz", "hwmon/hwmon0/freq2_input": "1100000000",
 	} {
 		if got := attr(name); got != want {
 			t.Errorf("live %s = %q, want %q", name, got, want)
 		}
 	}
+	if exists(t, tree, card(0)+"/hwmon/hwmon0/power1_average") {
+		t.Error("amdgpu hides power1_average on MI300X")
+	}
+	mi210, _ := rendered(t, catalog(t).Profiles["mi210"])
+	if !exists(t, mi210, card(0)+"/hwmon/hwmon0/power1_average") || exists(t, mi210, card(0)+"/hwmon/hwmon0/power1_input") {
+		t.Error("MI210 reports average power")
+	}
 	if tmp, _ := filepath.Glob(filepath.Join(tree.Root(), card(0), "*.tmp")); len(tmp) != 0 {
 		t.Fatalf("temporary files left: %v", tmp)
+	}
+}
+
+func TestKernelFormats(t *testing.T) {
+	p := *catalog(t).Profiles["mi300x"]
+	p.Card.SubsystemVendor = 0x1028
+	_, read := rendered(t, &p)
+	const event = "DRIVER=amdgpu\nPCI_CLASS=38000\nPCI_ID=1002:74A1\nPCI_SUBSYS_ID=1028:74A1\nPCI_SLOT_NAME=0000:05:00.0\n"
+	for rel, want := range map[string]string{
+		card(0) + "/uevent":                      event,
+		bound + "/0000:05:00.0/uevent":           event,
+		card(0) + "/xgmi_hive_info/xgmi_hive_id": "1311768467294899695\n", // 0x1234567890abcdef
+	} {
+		if got := read(rel); got != want {
+			t.Errorf("%s = %q, want %q", rel, got, want)
+		}
 	}
 }
 
@@ -532,7 +733,7 @@ func TestFormatting(t *testing.T) {
 	for _, c := range []struct {
 		lo, hi, cur uint32
 		want        string
-	}{{0, 2100, 0, "0: 2100Mhz *"}, {2100, 2100, 0, "0: 2100Mhz *"}, {500, 2100, 500, "0: 500Mhz *\n1: 2100Mhz"}, {500, 2100, 1300, "0: 500Mhz\n1: 2100Mhz *"}} {
+	}{{0, 2100, 0, "0: 2100Mhz *"}, {2100, 2100, 0, "0: 2100Mhz *"}, {500, 2100, 500, "0: 500Mhz *\n1: 2100Mhz"}, {500, 2100, 1400, "0: 500Mhz\n1: 1400Mhz *\n2: 2100Mhz"}, {500, 2100, 2200, "0: 500Mhz\n1: 2100Mhz *"}} {
 		if got := dpm(c.lo, c.hi, c.cur); got != c.want {
 			t.Errorf("dpm(%d, %d, %d) = %q", c.lo, c.hi, c.cur, got)
 		}

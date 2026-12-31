@@ -20,7 +20,7 @@ func TestSpec(t *testing.T) {
 		t.Fatalf("%+v", spec)
 	}
 	all := spec.Devices[0]
-	if all.Name != "all" || len(all.Edits.Nodes) != 9 || all.Edits.Env[0] != "ROCR_VISIBLE_DEVICES=all" {
+	if all.Name != "all" || len(all.Edits.Nodes) != 9 || len(all.Edits.Env) != 0 {
 		t.Fatalf("%+v", all)
 	}
 	one := spec.Devices[4]

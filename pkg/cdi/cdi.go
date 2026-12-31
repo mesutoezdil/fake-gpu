@@ -1,7 +1,8 @@
-// Package cdi writes the Container Device Interface spec for the mock GPUs,
-// in the shape AMD's amd-ctk (ROCm/container-toolkit) generates: an "all"
-// device plus one device per GPU index, each with /dev/kfd and its render
-// node, and ROCR_VISIBLE_DEVICES saying which GPUs the ROCm runtime sees.
+// Package cdi writes the Container Device Interface spec for the mock GPUs:
+// like AMD's amd-ctk (ROCm/container-toolkit), an "all" device plus one per
+// GPU index, each with /dev/kfd and its render node. The single ones also set
+// ROCR_VISIBLE_DEVICES. "all" does not: ROCr knows no such value and would
+// hide every GPU, while an unset variable shows them all.
 package cdi
 
 import (
@@ -44,7 +45,7 @@ func Generate(p *profile.Profile, root string) *Spec {
 	render := func(d profile.Device) Node { return node(fmt.Sprintf("dev/dri/renderD%d", d.RenderMinor)) }
 	kfd := node("dev/kfd")
 
-	all := Device{Name: "all", Edits: Edits{Nodes: []Node{kfd}, Env: []string{"ROCR_VISIBLE_DEVICES=all"}}}
+	all := Device{Name: "all", Edits: Edits{Nodes: []Node{kfd}}}
 	for _, d := range p.Devices {
 		all.Edits.Nodes = append(all.Edits.Nodes, render(d))
 	}

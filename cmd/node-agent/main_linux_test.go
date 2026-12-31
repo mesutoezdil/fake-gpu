@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/mesutoezdil/fake-gpu/pkg/cdi"
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
+	"github.com/mesutoezdil/fake-gpu/pkg/sysfs"
 	"golang.org/x/sys/unix"
 )
 
@@ -15,6 +17,50 @@ func TestMakedevMatchesKernelEncoding(t *testing.T) {
 	for _, dev := range [][2]uint32{{234, 0}, {226, 0}, {226, 127}, {226, 128}, {226, 191}} {
 		if got, want := makedev(dev[0], dev[1]), unix.Mkdev(dev[0], dev[1]); got != want {
 			t.Errorf("makedev(%d, %d) = %#x, unix.Mkdev = %#x", dev[0], dev[1], got, want)
+		}
+	}
+}
+
+// A live switch to a larger profile must give the CDI spec character devices
+// to point at, and a switch back must not leave the extra ones behind.
+func TestCreateDeviceNodesOnProfileSwitch(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("mknod needs root")
+	}
+	root := t.TempDir()
+	small, err := profile.Load("../../profiles/mi300a.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	large, err := profile.Load("../../profiles/mi250x.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := sysfs.New(small, root)
+	if err := tree.Render(); err != nil {
+		t.Fatal(err)
+	}
+	if err := createDeviceNodes(small, root); err != nil {
+		t.Fatal(err)
+	}
+	old := small
+	for _, p := range []*profile.Profile{large, small} {
+		if err := tree.Switch(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := switchDeviceNodes(p, old, root); err != nil {
+			t.Fatal(err)
+		}
+		old = p
+		for _, device := range cdi.Generate(p, root).Devices {
+			for _, node := range device.Edits.Nodes {
+				if info, err := os.Stat(node.HostPath); err != nil || info.Mode()&os.ModeCharDevice == 0 {
+					t.Errorf("%s: CDI device %s: %s is no character device (%v)", p.Card.Name, device.Name, node.HostPath, err)
+				}
+			}
+		}
+		if entries, _ := os.ReadDir(filepath.Join(root, "dev/dri")); len(entries) != 2*len(p.Devices) {
+			t.Errorf("%s: %d nodes for %d cards", p.Card.Name, len(entries), len(p.Devices))
 		}
 	}
 }
