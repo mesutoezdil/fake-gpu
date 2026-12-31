@@ -279,7 +279,7 @@ surface and names the test that guards it.
 | `test/` | `lib/` shared helpers, `chart/` render-only checks, `container/` Docker checks, `e2e/` cluster suites |
 | `docs/` | Guides, reference and contributor pages |
 | `demo/` | Presenter walkthroughs |
-| `scripts/` | Image and chart builds, docs site, link and chart snapshot checks |
+| `scripts/` | Image and chart builds, docs site, repository and link checks |
 
 ## Tests
 
