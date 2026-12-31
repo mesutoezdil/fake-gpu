@@ -62,9 +62,6 @@ dra:
     nodeSelector: {}
     tolerations:
       - operator: Exists
-    containers:
-      init:
-        image: public.ecr.aws/docker/library/busybox:1.36
 
 # Allocator, choice two: AMD's device plugin, which serves amd.com/gpu.
 devicePlugin:

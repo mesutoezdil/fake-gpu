@@ -19,6 +19,10 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{ .Values.gpu.partition | default "SPX" }}
 {{- end }}
 
+{{- define "fake-gpu.image" -}}
+{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
+{{- end }}
+
 {{/* Changes exactly when the GPUs on the node do. */}}
 {{- define "fake-gpu.configHash" -}}
 {{- $profile := .Files.Get (printf "profiles/%s.yaml" .Values.gpu.profile) -}}
@@ -29,11 +33,13 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 AMD's device plugin and GPU Agent look for GPUs once, at startup. Hold them
 back until this node's agent has rendered the current configuration. The
 Service name carries the configuration hash, so an agent that still serves the
-previous profile does not count, and a new profile restarts the pod.
+previous profile does not count, and a new profile restarts the pod. The
+agent's own image does the waiting, as the node has it already.
 */}}
 {{- define "fake-gpu.waitForAgent" -}}
 - name: wait-for-agent
-  image: public.ecr.aws/docker/library/busybox:1.36
+  image: {{ include "fake-gpu.image" . }}
+  imagePullPolicy: {{ .Values.image.pullPolicy }}
   command:
     - sh
     - -c

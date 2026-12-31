@@ -42,7 +42,7 @@ kubeletPlugin:
   kubeletPluginsDirectoryPath: /var/lib/kubelet/plugins
   containers:
     init:
-      image: docker.io/busybox:1.36
+      image: ""  # empty: the driver's own
       securityContext:
         privileged: true
       resources: {}

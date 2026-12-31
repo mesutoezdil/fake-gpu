@@ -38,7 +38,7 @@ spec:
         {{- toYaml .Values.kubeletPlugin.podSecurityContext | nindent 8 }}
       initContainers:
       - name: driver-init
-        image: {{ .Values.kubeletPlugin.containers.init.image | quote }}
+        image: {{ .Values.kubeletPlugin.containers.init.image | default (include "k8s-gpu-dra-driver.fullimage" .) | quote }}
         command: ["sh", "-c", "while [ ! -d /sys/class/kfd ] || [ ! -d /sys/module/amdgpu/drivers/ ]; do echo 'amdgpu driver is not loaded'; sleep 2; done"]
         securityContext:
           {{- toYaml .Values.kubeletPlugin.containers.init.securityContext | nindent 10 }}

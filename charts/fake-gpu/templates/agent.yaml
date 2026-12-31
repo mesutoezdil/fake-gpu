@@ -1,6 +1,6 @@
 {{- $name := include "fake-gpu.fullname" . }}
 {{- $hash := include "fake-gpu.configHash" . }}
-{{- $image := printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) }}
+{{- $image := include "fake-gpu.image" . }}
 {{- $root := .Values.mockRootDir }}
 apiVersion: v1
 kind: ConfigMap
