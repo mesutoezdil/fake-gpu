@@ -1,33 +1,26 @@
 #!/usr/bin/env bash
+# Move an installed fake-gpu from the bundled Prometheus and Grafana to
+# kube-prometheus-stack. Works on the current kubectl context.
+#
+#   GRAFANA_ADMIN_PASSWORD  password of the new Grafana (default amdmock)
+#   FAKE_GPU_CHART          chart to install, default the published release
 set -euo pipefail
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$ROOT/scripts/release.env"
-MOCK_RELEASE="${MOCK_RELEASE:-fake-gpu}"
-MOCK_NAMESPACE="${MOCK_NAMESPACE:-amd-mock}"
-MONITORING_NAMESPACE="${MONITORING_NAMESPACE:-monitoring}"
-CHART="${MOCK_CHART:-oci://$IMAGE_REGISTRY/fake-gpu}"
-helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
-helm repo update prometheus-community
-helm upgrade --install monitoring prometheus-community/kube-prometheus-stack \
- --version 92.0.0 -f "$ROOT/deploy/metrics-exporter/monitoring-values.yaml" --namespace "$MONITORING_NAMESPACE" --create-namespace \
- --set grafana.adminPassword="${GRAFANA_ADMIN_PASSWORD:-amdmock}" \
- --set grafana.sidecar.dashboards.searchNamespace=ALL \
- --set prometheus.prometheusSpec.serviceMonitorSelectorNilUsesHelmValues=false \
- --wait --timeout 10m
-values="$(mktemp)"
-trap 'rm -f "$values"' EXIT
-helm get values "$MOCK_RELEASE" -n "$MOCK_NAMESPACE" -o yaml > "$values"
-args=()
-[[ "$CHART" != oci://* ]] || args+=(--version "$CHART_VERSION")
-helm upgrade "$MOCK_RELEASE" "$CHART" "${args[@]}" --namespace "$MOCK_NAMESPACE" --reset-values -f "$values" \
- --set image.tag="v$MOCK_IMAGE_VERSION" \
- --set monitoring.enabled=false \
- --set metricsExporter.enabled=true \
- --set metricsExporter.image="$IMAGE_REGISTRY/amd-device-metrics-exporter:$METRICS_EXPORTER_TAG" \
- --set metricsExporter.serviceMonitor.enabled=true \
- --set prometheus.serviceMonitor.enabled=false \
- --wait --timeout 5m
-# Rewrite the ConfigMap namespace when users choose a custom monitoring namespace.
-sed "s/namespace: monitoring/namespace: $MONITORING_NAMESPACE/" "$ROOT/deploy/metrics-exporter/grafana-dashboard.yaml" | kubectl apply -f -
-printf '\nMonitoring installed. Grafana dashboard: AMD GPU Fleet: Device Metrics Exporter\n'
-printf 'Access: kubectl -n %s port-forward svc/monitoring-grafana 3000:80\n' "$MONITORING_NAMESPACE"
+
+# First, because it brings the ServiceMonitor CRD the fake-gpu chart then uses.
+helm upgrade --install monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack \
+    --version 92.0.0 --namespace monitoring --create-namespace \
+    --values "$ROOT/deploy/metrics-exporter/monitoring-values.yaml" \
+    --set-file grafana.adminPassword=<(printf %s "${GRAFANA_ADMIN_PASSWORD:-amdmock}") \
+    --wait --timeout 10m
+kubectl apply -f "$ROOT/deploy/metrics-exporter/grafana-dashboard.yaml"
+
+# Keeps the profile, allocator and anything else set at install time.
+helm upgrade --install fake-gpu "${FAKE_GPU_CHART:-oci://$IMAGE_REGISTRY/fake-gpu}" \
+    --version "$CHART_VERSION" --namespace amd-mock --create-namespace --reset-then-reuse-values \
+    --set monitoring.enabled=false \
+    --set metricsExporter.enabled=true --set metricsExporter.serviceMonitor.enabled=true \
+    --wait --timeout 10m
+
+echo "Grafana: kubectl -n monitoring port-forward svc/monitoring-grafana 3000:80"
