@@ -39,7 +39,10 @@ check release ""
 gcc -E -P "$lib/amdsmi.h" | grep -oE 'amdsmi_[A-Za-z0-9_]+ *\(' | tr -d ' (' | sort -u >"$work/declared"
 nm -D --defined-only "$work/release/libamd_smi.so.27" | grep -oE 'amdsmi_[A-Za-z0-9_]+' | sort -u >"$work/exported"
 missing="$(comm -23 "$work/declared" "$work/exported")"
-[ -s "$work/declared" ] && [ -z "$missing" ] || { echo "not exported: $missing" >&2; exit 1; }
+if [ ! -s "$work/declared" ] || [ -n "$missing" ]; then
+    echo "not exported: $missing" >&2
+    exit 1
+fi
 echo "all $(wc -l <"$work/declared") declared calls are exported"
 
 check address "-fsanitize=address,undefined -fno-sanitize-recover=all"
