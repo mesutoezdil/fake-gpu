@@ -40,8 +40,9 @@ def reserve(gpu, gib):
     if not os.path.exists(LIBRARY):
         STATUS['reserved_gib'] = 0
         return
-    # HIP sees every card of the node, so narrow it to the allocated one.
-    os.environ['HIP_VISIBLE_DEVICES'] = str(gpu)
+    # With this the library offers only the container's own cards. The NRI plugin
+    # sets it too, where that runs.
+    os.environ['FAKE_GPU'] = '1'
     hip = ctypes.CDLL(LIBRARY)
     error = hip.hipMalloc(ctypes.byref(ctypes.c_void_p()), ctypes.c_size_t(gib << 30))
     if error:

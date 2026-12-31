@@ -70,18 +70,9 @@ nav:
       - CUSE and libdrm: docs/guides/driver-mock.md
       - OpenShift Local: docs/guides/openshift-local.md
   - Demos:
-      - Setup: demo/README.md
-      - Tiny LLM: demo/llm/README.md
-      - DRA claim: demo/dra/README.md
-      - Allocate and release: demo/allocation/README.md
-      - Several GPUs: demo/multi-gpu/README.md
-      - Two containers, one GPU: demo/partition-allocation/README.md
-      - Partition display: demo/partitioning/README.md
+      - Every demo: demo/README.md
       - Faults: demo/faults/README.md
-      - Telemetry: demo/telemetry/README.md
-      - GPU models: demo/profiles/README.md
       - Spur batch jobs: demo/spur/README.md
-      - Checking a demo's path: demo/EVIDENCE.md
   - Reference:
       - Architecture: docs/reference/architecture.md
       - API and metrics: docs/reference/api.md

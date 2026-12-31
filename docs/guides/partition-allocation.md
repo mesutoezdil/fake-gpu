@@ -66,7 +66,7 @@ spec:
 
 `kubectl logs one-card -c left` and `-c right` show different render nodes, and
 the claim's status names two devices with one PCI address. The
-[demo](../../demo/partition-allocation/README.md) runs the same thing with a
+[demo](../../demo/README.md#partitions) runs the same thing with a
 check at the end.
 
 <a id="responsibilities-of-each-layer"></a>
