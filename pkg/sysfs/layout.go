@@ -296,7 +296,7 @@ func drm(l *layout, p *profile.Profile, d profile.Device) error {
 		"hwmon/hwmon0/temp3_crit":         fmt.Sprint(c.Thermal.Slowdown * mC),
 		"hwmon/hwmon0/temp1_emergency":    fmt.Sprint(c.Thermal.Shutdown * mC),
 		"hwmon/hwmon0/power1_label":       "PPT",
-		"hwmon/hwmon0/power1_average":     fmt.Sprint(uint64(c.Power.Socket) * uW),
+		"hwmon/hwmon0/" + powerSensor(c):  fmt.Sprint(uint64(c.Power.Socket) * uW),
 		"hwmon/hwmon0/power1_cap":         fmt.Sprint(uint64(c.Power.DefaultCap) * uW),
 		"hwmon/hwmon0/power1_cap_default": fmt.Sprint(uint64(c.Power.DefaultCap) * uW),
 		"hwmon/hwmon0/power1_cap_max":     fmt.Sprint(uint64(c.Power.MaxCap) * uW),
@@ -412,6 +412,15 @@ func host(l *layout, p *profile.Profile) {
 	l.line("sys/class/dmi/id/product_uuid", zero)
 	l.line("sys/devices/virtual/dmi/id/product_uuid", zero) // kind mounts the host UUID here
 	l.line("sys/devices/system/node/node0/cpulist", "0-127")
+}
+
+// powerSensor is the hwmon file with the socket power. From GC 9.4.3 on the
+// Instinct SMU knows no average, and amdgpu hides power1_average.
+func powerSensor(c profile.Card) string {
+	if c.GFXTarget >= 90402 && c.GFXTarget < 100000 {
+		return "power1_input"
+	}
+	return "power1_average"
 }
 
 // linkSpeed is a PCIe generation as sysfs prints link speed.

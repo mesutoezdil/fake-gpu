@@ -56,17 +56,17 @@ func (t *Tree) telemetry(g *fleet.GPU, d profile.Device) error {
 	clocks := t.prof.Card.Clocks
 	// Hotspot and memory run 6 above and 4 below edge, as in libamd_smi.so.
 	for name, v := range map[string]string{
-		"gpu_busy_percent":            fmt.Sprint(g.Util),
-		"mem_info_vram_used":          fmt.Sprint(uint64(g.MemUsedMB) << 20),
-		"mem_info_vis_vram_used":      fmt.Sprint(uint64(g.MemUsedMB) << 20),
-		"pp_dpm_sclk":                 dpm(clocks.GFXMin, clocks.GFXMax, uint32(g.GFXClockMHz)),
-		"pp_dpm_mclk":                 dpm(clocks.MemMin, clocks.MemMax, uint32(g.MemClockMHz)),
-		"hwmon/hwmon0/temp1_input":    fmt.Sprint(g.TempC * 1000),
-		"hwmon/hwmon0/temp2_input":    fmt.Sprint(hotspot(g.TempC) * 1000),
-		"hwmon/hwmon0/temp3_input":    fmt.Sprint(max(g.TempC-4, 0) * 1000),
-		"hwmon/hwmon0/power1_average": fmt.Sprint(uint64(g.PowerW) * 1_000_000),
-		"hwmon/hwmon0/freq1_input":    fmt.Sprint(uint64(g.GFXClockMHz) * 1_000_000),
-		"hwmon/hwmon0/freq2_input":    fmt.Sprint(uint64(g.MemClockMHz) * 1_000_000),
+		"gpu_busy_percent":                         fmt.Sprint(g.Util),
+		"mem_info_vram_used":                       fmt.Sprint(uint64(g.MemUsedMB) << 20),
+		"mem_info_vis_vram_used":                   fmt.Sprint(uint64(g.MemUsedMB) << 20),
+		"pp_dpm_sclk":                              dpm(clocks.GFXMin, clocks.GFXMax, uint32(g.GFXClockMHz)),
+		"pp_dpm_mclk":                              dpm(clocks.MemMin, clocks.MemMax, uint32(g.MemClockMHz)),
+		"hwmon/hwmon0/temp1_input":                 fmt.Sprint(g.TempC * 1000),
+		"hwmon/hwmon0/temp2_input":                 fmt.Sprint(hotspot(g.TempC) * 1000),
+		"hwmon/hwmon0/temp3_input":                 fmt.Sprint(max(g.TempC-4, 0) * 1000),
+		"hwmon/hwmon0/" + powerSensor(t.prof.Card): fmt.Sprint(uint64(g.PowerW) * 1_000_000),
+		"hwmon/hwmon0/freq1_input":                 fmt.Sprint(uint64(g.GFXClockMHz) * 1_000_000),
+		"hwmon/hwmon0/freq2_input":                 fmt.Sprint(uint64(g.MemClockMHz) * 1_000_000),
 	} {
 		if err := writeFile(dir+"/"+name, v+"\n"); err != nil {
 			return err

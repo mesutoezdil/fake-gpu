@@ -721,12 +721,19 @@ func TestTelemetry(t *testing.T) {
 	for name, want := range map[string]string{
 		"gpu_busy_percent": "91", "mem_info_vram_used": "4294967296", "mem_info_vis_vram_used": "4294967296",
 		"hwmon/hwmon0/temp1_input": "70000", "hwmon/hwmon0/temp2_input": "76000", "hwmon/hwmon0/temp3_input": "66000",
-		"hwmon/hwmon0/power1_average": "600000000", "hwmon/hwmon0/freq1_input": "2050000000", "pp_dpm_sclk": "0: 500Mhz\n1: 2050Mhz *\n2: 2100Mhz",
+		"hwmon/hwmon0/power1_input": "600000000", "hwmon/hwmon0/freq1_input": "2050000000", "pp_dpm_sclk": "0: 500Mhz\n1: 2050Mhz *\n2: 2100Mhz",
 		"pp_dpm_mclk": "0: 900Mhz\n1: 1100Mhz *\n2: 1300Mhz", "hwmon/hwmon0/freq2_input": "1100000000",
 	} {
 		if got := attr(name); got != want {
 			t.Errorf("live %s = %q, want %q", name, got, want)
 		}
+	}
+	if exists(t, tree, card(0)+"/hwmon/hwmon0/power1_average") {
+		t.Error("amdgpu hides power1_average on MI300X")
+	}
+	mi210, _ := rendered(t, catalog(t).Profiles["mi210"])
+	if !exists(t, mi210, card(0)+"/hwmon/hwmon0/power1_average") || exists(t, mi210, card(0)+"/hwmon/hwmon0/power1_input") {
+		t.Error("MI210 reports average power")
 	}
 	if tmp, _ := filepath.Glob(filepath.Join(tree.Root(), card(0), "*.tmp")); len(tmp) != 0 {
 		t.Fatalf("temporary files left: %v", tmp)
