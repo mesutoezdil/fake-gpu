@@ -138,15 +138,21 @@ static size_t allocated(int gpu) {
   DIR *d = opendir(dir);
   if (!d)
     return gpus[gpu].used;
-  size_t sum = 0;
+  size_t sum = usage_fd < 0 ? gpus[gpu].used : 0; // no file to find it in
   struct dirent *entry;
   while ((entry = readdir(d))) {
     if (entry->d_name[0] == '.')
       continue;
     snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name);
-    FILE *f = fopen(path, "r");
-    if (!f)
+    // Any user can put anything here: never follow a link or wait on a FIFO.
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    struct stat st;
+    FILE *f = fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? fdopen(fd, "r") : NULL;
+    if (!f) {
+      if (fd >= 0)
+        close(fd);
       continue;
+    }
     if (flock(fileno(f), LOCK_EX | LOCK_NB) == 0) {
       unlink(path);
     } else if (errno == EWOULDBLOCK) {

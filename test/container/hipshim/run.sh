@@ -27,11 +27,15 @@ CHECK='
   trap '\''rm -rf "$build"'\'' EXIT
   cd "$build"
   gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o libfakehip.so "$src/pkg/hipshim/fakehip.c" -lpthread
-  for test in alloc bounds visibility shared fork sticky; do
+  for test in alloc bounds visibility shared fork sticky unlisted; do
     gcc -Wall -Wextra -Werror -I"$src/pkg/hipshim" "$src/test/container/hipshim/$test.c" -L. -lfakehip -o "$test"
   done
   g++ -Wall -Wextra -Werror -I"$src/pkg/hipshim" "$src/test/container/hipshim/typed.cpp" -L. -lfakehip -o typed
   export LD_LIBRARY_PATH=.
+  ./unlisted
+  cp -R "$FAKE_GPU_STATE_DIR" fifo
+  mkfifo fifo/hip/fifo
+  FAKE_GPU_STATE_DIR=$PWD/fifo timeout 20 ./typed
   ./sticky
   HIP_VISIBLE_DEVICES=5,2 ./alloc
   ./typed
