@@ -6,14 +6,14 @@
 package profile
 
 import (
+	"cmp"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 )
 
 // Profile is one YAML file under profiles/.
@@ -154,7 +154,10 @@ type Modes struct {
 }
 
 type XGMI struct {
-	Hive         string `yaml:"hive_id"`
+	Hive string `yaml:"hive_id"`
+	// GPUsPerHive splits the cards, in order, into hives numbered from
+	// Hive. Zero puts all of them in one.
+	GPUsPerHive  uint32 `yaml:"gpus_per_hive,omitempty"`
 	LinksPerGPU  uint32 `yaml:"links_per_gpu"`
 	LanesPerLink uint32 `yaml:"lanes_per_link"`
 	LinkGBps     uint32 `yaml:"bandwidth_per_link_gbps"`
@@ -181,19 +184,8 @@ type Device struct {
 	RenderMinor int    `yaml:"drm_render_minor"`
 	UniqueID    string `yaml:"unique_id"`
 	XGMIID      string `yaml:"xgmi_device_id"`
-}
-
-// Load reads one profile file.
-func Load(path string) (*Profile, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var p Profile
-	if err := yaml.Unmarshal(data, &p); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return &p, nil
+	// Hive overrides the profile's hive_id; read it through HiveID.
+	Hive string `yaml:"xgmi_hive_id,omitempty"`
 }
 
 // Catalog is every profile of a directory, keyed by file name without .yaml.
@@ -202,8 +194,8 @@ type Catalog struct {
 	Profiles map[string]*Profile
 }
 
-// LoadDir reads every *.yaml file in dir. Files that do not parse are left
-// out, so one broken profile does not take the others down.
+// LoadDir reads every *.yaml file in dir. A broken file is logged and left
+// out, so it does not take the others down.
 func LoadDir(dir string) (*Catalog, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -215,10 +207,13 @@ func LoadDir(dir string) (*Catalog, error) {
 		if e.IsDir() || !ok {
 			continue
 		}
-		if p, err := Load(filepath.Join(dir, e.Name())); err == nil {
-			c.Slugs = append(c.Slugs, slug)
-			c.Profiles[slug] = p
+		p, err := Load(filepath.Join(dir, e.Name()))
+		if err != nil {
+			log.Printf("warning: profile left out: %v", err)
+			continue
 		}
+		c.Slugs = append(c.Slugs, slug)
+		c.Profiles[slug] = p
 	}
 	sort.Strings(c.Slugs)
 	return c, nil
@@ -242,6 +237,21 @@ func (p *Profile) NUMA(bdf string) int {
 		return rc.NUMA
 	}
 	return -1
+}
+
+// HiveID is the xGMI hive of a device, empty when it has none.
+func (p *Profile) HiveID(d Device) string { return cmp.Or(d.Hive, p.XGMI.Hive) }
+
+// Peers are the devices d reaches over xGMI: the other cards of its hive.
+// Partitions of one card share no xGMI link.
+func (p *Profile) Peers(d Device) []Device {
+	var out []Device
+	for _, o := range p.Devices {
+		if hive := p.HiveID(d); hive != "" && hive == p.HiveID(o) && o.BDF != d.BDF {
+			out = append(out, o)
+		}
+	}
+	return out
 }
 
 // Device returns the device at a card index.
