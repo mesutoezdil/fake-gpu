@@ -114,7 +114,7 @@ func run(c config) error {
 		writeCDI(p, c.root)
 		return cdi.Generate(p, c.root).Write(filepath.Join(c.root, "cdi/amd.json"))
 	}
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

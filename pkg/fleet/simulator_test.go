@@ -162,3 +162,53 @@ func TestHIPMemoryTracksCurrentBaseline(t *testing.T) {
 		t.Fatalf("free restored old profile memory: %+v", g)
 	}
 }
+
+func TestHIPClientsCannotStallATick(t *testing.T) {
+	for name, block := range map[string]func(dir string) error{
+		"held lock": func(dir string) error {
+			lock, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_RDWR|os.O_CREATE, 0o666)
+			if err != nil {
+				return err
+			}
+			t.Cleanup(func() { lock.Close() })
+			return syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+		},
+		"fifo as lock":   func(dir string) error { return syscall.Mkfifo(filepath.Join(dir, ".lock"), 0o666) },
+		"fifo as client": func(dir string) error { return syscall.Mkfifo(filepath.Join(dir, "host-1"), 0o666) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := mi300x(t)
+			root := t.TempDir()
+			dir := filepath.Join(root, "hip")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			s := seeded(f)
+			s.TrackHIP(root)
+			client, err := os.Create(filepath.Join(dir, "host-2"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			if err := syscall.Flock(int(client.Fd()), syscall.LOCK_EX); err != nil {
+				t.Fatal(err)
+			}
+			client.WriteString("0 1073741824\n")
+			s.Step()
+			before, _ := f.Get(0)
+			if err := block(dir); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() { s.Step(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("the tick waits on a client")
+			}
+			if after, _ := f.Get(0); after.MemUsedMB != before.MemUsedMB || after.MemUsedMB < 1024 {
+				t.Fatalf("VRAM in use went from %d to %d MB", before.MemUsedMB, after.MemUsedMB)
+			}
+		})
+	}
+}

@@ -3,12 +3,15 @@ package console
 import (
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/cdi"
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
@@ -371,5 +374,44 @@ func TestTickRetriesFailedFaultSync(t *testing.T) {
 	path := filepath.Join(x.srv.tree.Root(), "sys/module/amdgpu/drivers/pci:amdgpu/0000:05:00.0")
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("failed crash was not reconciled: %v", err)
+	}
+}
+
+func TestSlowClientsDoNotBlockOthers(t *testing.T) {
+	for name, slow := range map[string]func(net.Conn){
+		"unfinished body": func(c net.Conn) {
+			fmt.Fprint(c, "PATCH /api/gpus/0 HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{")
+		},
+		"unread replies": func(c net.Conn) {
+			c.SetWriteDeadline(time.Now().Add(time.Second))
+			for {
+				if _, err := fmt.Fprint(c, "GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n"); err != nil {
+					return
+				}
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(setup(t, "SPX", false).srv)
+			defer server.Close()
+			conn, err := net.Dial("tcp", server.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			slow(conn)
+			time.Sleep(100 * time.Millisecond)
+			client := &http.Client{Timeout: 2 * time.Second}
+			for _, path := range []string{"/healthz", "/api/system"} {
+				reply, err := client.Get(server.URL + path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				reply.Body.Close()
+				if reply.StatusCode != http.StatusOK {
+					t.Fatalf("%s: HTTP %d", path, reply.StatusCode)
+				}
+			}
+		})
 	}
 }

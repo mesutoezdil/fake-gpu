@@ -29,7 +29,8 @@ type Simulator struct {
 	// it makes are ordered with the API's.
 	OnTick func(*GPU)
 
-	hipRoot string // state directory of libfakehip clients; empty: off
+	hipRoot string         // state directory of libfakehip clients; empty: off
+	hip     map[int]uint64 // their last readable usage; only Step touches it
 
 	mu   sync.Mutex
 	stop chan struct{}
@@ -79,6 +80,11 @@ func (s *Simulator) Stop() {
 
 // Step runs one tick.
 func (s *Simulator) Step() {
+	if s.hipRoot != "" {
+		if usage, ok := ReadHIPUsage(s.hipRoot); ok {
+			s.hip = usage
+		}
+	}
 	s.fleet.Serialize(s.step)
 }
 
@@ -86,14 +92,10 @@ func (s *Simulator) step() {
 	f := s.fleet
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var hip map[int]uint64
-	if s.hipRoot != "" {
-		hip = ReadHIPUsage(s.hipRoot)
-	}
 	for i := range f.gpus {
 		g := &f.gpus[i]
 		if g.Status != Crashed {
-			s.hold(g, hip)
+			s.hold(g, s.hip)
 			s.load(g)
 			if g.PowerCapW > 0 {
 				s.power(g)

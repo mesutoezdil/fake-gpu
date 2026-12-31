@@ -4,9 +4,11 @@
 package console
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -54,7 +56,6 @@ func New(f *fleet.Fleet, t *sysfs.Tree) *Server {
 		"/api/partitions":           s.partitions,
 		"/api/partitions/set":       s.fixed(s.setPartition),
 		"/metrics":                  s.metrics,
-		"/healthz":                  s.healthz,
 		"/":                         s.console,
 	}
 	for pattern, h := range routes {
@@ -115,9 +116,35 @@ func (s *Server) workload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, g)
 }
 
+// ServeHTTP runs requests one at a time under the lock the simulator ticks
+// with. The client is read before and written to after, so a slow one holds
+// up nobody else.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.fleet.Serialize(func() { s.mux.ServeHTTP(w, r) })
+	if r.URL.Path == "/healthz" {
+		s.healthz(w, r)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	held := &heldResponse{ResponseWriter: w, code: http.StatusOK}
+	s.fleet.Serialize(func() { s.mux.ServeHTTP(held, r) })
+	w.WriteHeader(held.code)
+	w.Write(held.body.Bytes())
 }
+
+// heldResponse keeps a reply in memory until the lock is released.
+type heldResponse struct {
+	http.ResponseWriter
+	code int
+	body bytes.Buffer
+}
+
+func (h *heldResponse) WriteHeader(code int)        { h.code = code }
+func (h *heldResponse) Write(b []byte) (int, error) { return h.body.Write(b) }
 
 // ListenAndServe serves on addr until it fails.
 func (s *Server) ListenAndServe(addr string) error {
