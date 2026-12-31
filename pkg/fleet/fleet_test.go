@@ -172,7 +172,11 @@ func TestBusyRejectsInvalidPercentages(t *testing.T) {
 func TestRetirementLimitAndTemperatureValidation(t *testing.T) {
 	f, _ := mi300x(t)
 	must(t)(f.RetirePages(0, 1024))
-	must(t)(f.Busy(0, 90, 50))
+	if g := must(t)(f.RetirePages(0, 1)); g.Status != Healthy || g.RetiredPages != 0 {
+		t.Fatalf("a second call recovers at the limit too: %+v", g)
+	}
+	must(t)(f.RetirePages(0, 1024))
+	must(t)(f.Throttle(0))
 	if _, err := f.RetirePages(0, 1); err == nil {
 		t.Fatal("retirement exceeded the sysfs page limit")
 	}

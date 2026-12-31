@@ -315,14 +315,14 @@ func (f *Fleet) RetirePages(i, count int) (GPU, error) {
 		if g.Status == Crashed {
 			return ErrCrashed
 		}
+		if g.Status == PageRetired {
+			f.idle(g)
+			return nil
+		}
 		if count < 1 || count > 1024-g.RetiredPages {
 			return errors.New("retired pages cannot exceed 1024")
 		}
-		if g.Status == PageRetired {
-			f.idle(g)
-		} else {
-			g.Status, g.RetiredPages = PageRetired, g.RetiredPages+count
-		}
+		g.Status, g.RetiredPages = PageRetired, g.RetiredPages+count
 		return nil
 	})
 }
