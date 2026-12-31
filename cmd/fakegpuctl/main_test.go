@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -31,6 +33,62 @@ func TestExecReportsIdleFailure(t *testing.T) {
 		code := run([]string{"-api", server.URL, "exec", "-gpu", "0", "--", "sh", "-c", "exit " + exit}, &out, &errOut)
 		if (exit == "0" && code != 1) || (exit == "3" && code != 3) || !strings.Contains(errOut.String(), "restoring idle") {
 			t.Fatalf("command exit %s: code %d, %s", exit, code, errOut.String())
+		}
+	}
+}
+
+// TestMain lets a test run this binary as fakegpuctl.
+func TestMain(m *testing.M) {
+	if os.Getenv("RUN_FAKEGPUCTL") != "" {
+		main()
+	}
+	os.Exit(m.Run())
+}
+
+// leases serves the workload API and reports each released lease.
+func leases(t *testing.T) (url string, released chan string) {
+	released = make(chan string, 8)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/idle") {
+			released <- r.URL.Query().Get("lease")
+		}
+		w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(server.Close)
+	return server.URL, released
+}
+
+func waitFor(t *testing.T, path, want string) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		got, _ := os.ReadFile(path)
+		if string(got) == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s holds %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestExecReleasesTheCardWhenKilled(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGINT} {
+		url, released := leases(t)
+		marker := filepath.Join(t.TempDir(), "started")
+		cmd := exec.Command(os.Args[0], "-api", url, "exec", "-gpu", "0", "--", "sh", "-c", "printf up > "+marker+"; exec sleep 30")
+		cmd.Env = append(os.Environ(), "RUN_FAKEGPUCTL=1")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // no terminal
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, marker, "up")
+		cmd.Process.Signal(sig)
+		cmd.Wait()
+		if code := cmd.ProcessState.ExitCode(); code != 128+int(sig) {
+			t.Errorf("%v: exit code %d", sig, code)
+		}
+		if len(released) != 1 {
+			t.Errorf("%v left the card busy", sig)
 		}
 	}
 }
