@@ -554,7 +554,7 @@ var columns = []column{
 		if total == 0 {
 			return na
 		}
-		return quantity{math.Round(float64(used)/float64(total)*100) / 100, "%"}
+		return quantity{math.Round(float64(used)/float64(total)*1e4) / 100, "%"}
 	}},
 	{"pcie", "pcie_bw", "PCIE_BW", 12, true, unknown},
 	{"violation", "pviol", "PVIOL", 7, true, unknown},

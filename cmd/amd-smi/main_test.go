@@ -477,3 +477,10 @@ func TestHumanListsPlainValues(t *testing.T) {
 		t.Errorf("got\n%swant\n%s", b.String(), want)
 	}
 }
+
+func TestMonitorVRAMPercent(t *testing.T) {
+	state(t, "SPX", nil) // 300 of 196608 MB in use
+	if out := must(t, "amd-smi monitor -v -g 0 --json"); !strings.Contains(out, `"value": 0.15,`) {
+		t.Errorf("VRAM%% of an idle MI300X: %s", out)
+	}
+}
