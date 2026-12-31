@@ -446,8 +446,8 @@ amdsmi_status_t amdsmi_gpu_xgmi_error_status(amdsmi_processor_handle handle, amd
   return AMDSMI_STATUS_SUCCESS;
 }
 
-// A throttled GPU reports the simulator's thermal cause. There are no
-// accumulated counters behind it.
+// A throttled GPU reports the simulator's thermal cause, held for the whole
+// interval. There are no accumulated counters behind it.
 amdsmi_status_t amdsmi_get_violation_status(amdsmi_processor_handle handle, amdsmi_violation_status_t *info) {
   QUERY(handle, info);
   struct timespec now;
@@ -457,7 +457,7 @@ amdsmi_status_t amdsmi_get_violation_status(amdsmi_processor_handle handle, amds
   info->reference_timestamp = ns / 1000;
   info->violation_timestamp = ns;
   info->active_prochot_thrm = info->active_socket_thrm = g.throttled;
-  info->per_prochot_thrm = info->per_socket_thrm = g.throttled ? 64 : 0;
+  info->per_prochot_thrm = info->per_socket_thrm = g.throttled ? 100 : 0;
   info->active_ppt_pwr = info->active_vr_thrm = info->active_hbm_thrm = 0;
   info->per_ppt_pwr = info->per_vr_thrm = info->per_hbm_thrm = 0;
   return AMDSMI_STATUS_SUCCESS;

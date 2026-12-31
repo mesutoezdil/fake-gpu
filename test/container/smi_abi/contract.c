@@ -277,6 +277,8 @@ static void sensors(void) {
   amdsmi_violation_status_t violation;
   OK(amdsmi_get_violation_status(gpu[1], &violation));
   EQ(violation.active_socket_thrm, 1);
+  EQ(violation.per_socket_thrm, 100);
+  EQ(violation.per_prochot_thrm, 100);
   EQ(violation.acc_ppt_pwr, UINT64_MAX);
   OK(amdsmi_get_violation_status(gpu[0], &violation));
   EQ(violation.active_socket_thrm, 0);
