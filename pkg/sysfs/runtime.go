@@ -44,14 +44,15 @@ func (t *Tree) SMI(g *fleet.GPU) error {
 func (t *Tree) Telemetry(g *fleet.GPU) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if _, _, ok := t.device(g); !ok {
+	_, d, ok := t.device(g)
+	if !ok {
 		return nil
 	}
-	return t.telemetry(g)
+	return t.telemetry(g, d)
 }
 
-func (t *Tree) telemetry(g *fleet.GPU) error {
-	dir := t.path(card(g.Index))
+func (t *Tree) telemetry(g *fleet.GPU, d profile.Device) error {
+	dir := t.path(home(t.prof, d))
 	clocks := t.prof.Card.Clocks
 	// Hotspot and memory run 6 above and 4 below edge, as in libamd_smi.so.
 	for name, v := range map[string]string{
@@ -110,13 +111,13 @@ func (t *Tree) Apply(g *fleet.GPU) error {
 	for i := range min(g.RetiredPages, MaxBadPages) {
 		fmt.Fprintf(&pages, "0x%08x : 0x00001000 : R\n", 0x1000+i)
 	}
-	if err := writeFile(t.path(card(g.Index)+"/ras/gpu_vram_bad_pages"), pages.String()); err != nil {
+	if err := writeFile(t.path(home(t.prof, d)+"/ras/gpu_vram_bad_pages"), pages.String()); err != nil {
 		return err
 	}
-	if err := t.setXGMI(g.Index, g.Status == fleet.XGMIDown || g.Status == fleet.Crashed); err != nil {
+	if err := t.setXGMI(d, g.Status == fleet.XGMIDown || g.Status == fleet.Crashed); err != nil {
 		return err
 	}
-	if err := t.telemetry(g); err != nil {
+	if err := t.telemetry(g, d); err != nil {
 		return err
 	}
 	if g.Status == fleet.Crashed {
@@ -130,11 +131,22 @@ func (t *Tree) Apply(g *fleet.GPU) error {
 func (t *Tree) binding(d profile.Device) string {
 	switch {
 	case d.Slice > 0:
-		return xcp(d.Index)
+		return xcp(d.Index) + "/drm"
 	case t.prof.Card.Partition.Compute == "DPX":
 		return bound + "/" + d.BDF + "/drm" // keep the parent while its sibling lives
 	}
 	return bound + "/" + d.BDF
+}
+
+// attached is everything bind creates that goes away with the driver. The
+// device itself stays on the bus.
+func (t *Tree) attached(d profile.Device) []string {
+	dev := home(t.prof, d)
+	paths := []string{t.binding(d), dev + "/drm"}
+	for _, name := range drmNames(d) {
+		paths = append(paths, drmClass+"/"+name)
+	}
+	return paths
 }
 
 func (t *Tree) nodes(d profile.Device) (render, cardNode string) {
@@ -153,7 +165,12 @@ func (t *Tree) unplug(d profile.Device) error {
 		os.Remove(render)
 		os.Remove(cardNode)
 	}
-	return os.RemoveAll(t.path(t.binding(d)))
+	for _, rel := range t.attached(d) {
+		if err := os.RemoveAll(t.path(rel)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // replug brings a recovered device back.
@@ -168,12 +185,14 @@ func (t *Tree) replug(d profile.Device) error {
 		mknod(render, d.RenderMinor)
 		mknod(cardNode, d.Index)
 	}
-	if _, err := os.Stat(t.path(t.binding(d))); !os.IsNotExist(err) {
-		return nil
+	for _, rel := range t.attached(d) {
+		if _, err := os.Lstat(t.path(rel)); os.IsNotExist(err) {
+			l := newLayout()
+			bind(l, t.prof, d)
+			return t.write(l)
+		}
 	}
-	l := newLayout()
-	bind(l, t.prof, d)
-	return t.write(l)
+	return nil
 }
 
 // mknod creates a DRM character device unless something is there.
@@ -186,17 +205,17 @@ func mknod(path string, minor int) {
 // setXGMI marks the xGMI links of a card down or up. A link is up only
 // while both of its ends are, so recovering one card leaves its links to a
 // faulted peer down.
-func (t *Tree) setXGMI(index int, down bool) error {
+func (t *Tree) setXGMI(card profile.Device, down bool) error {
 	p := t.prof
-	if p.XGMI.Hive == "" || t.xgmiOff[index] == down {
+	if p.XGMI.Hive == "" || t.xgmiOff[card.Index] == down {
 		return nil
 	}
-	t.xgmiOff[index] = down
+	t.xgmiOff[card.Index] = down
 	flag := "0"
 	if down {
 		flag = "1"
 	}
-	if err := writeFile(t.path(card(index)+"/xgmi_error"), flag+"\n"); err != nil {
+	if err := writeFile(t.path(home(p, card)+"/xgmi_error"), flag+"\n"); err != nil {
 		return err
 	}
 	for pos, d := range p.Devices {

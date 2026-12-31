@@ -8,10 +8,12 @@ import (
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 )
 
-// layout is a tree to write: files and symlinks by path below the root.
+// layout is a tree to write: files, symlinks and empty directories by path
+// below the root.
 type layout struct {
 	files map[string]string
 	links map[string]string // link -> target, both relative to the root
+	dirs  []string
 }
 
 func newLayout() *layout {
@@ -28,15 +30,33 @@ func hex4(v uint32) string { return fmt.Sprintf("0x%04x", v) }
 // Paths shared by the static layout and the runtime updates.
 const (
 	topology = "sys/class/kfd/kfd/topology"
+	drmClass = "sys/class/drm"
 	module   = "sys/module/amdgpu"
 	bound    = module + "/drivers/pci:amdgpu"
 	pciDrv   = "sys/bus/pci/drivers/amdgpu"
 )
 
-func card(index int) string           { return fmt.Sprintf("sys/class/drm/card%d/device", index) }
-func node(pos int) string             { return fmt.Sprintf("%s/nodes/%d", topology, pos) }
-func xcp(index int) string            { return fmt.Sprintf("sys/devices/platform/amdgpu_xcp_%d", index) }
-func pciDevice(rc, bdf string) string { return path.Join("sys/devices", rc, bdf) }
+func node(pos int) string  { return fmt.Sprintf("%s/nodes/%d", topology, pos) }
+func xcp(index int) string { return fmt.Sprintf("sys/devices/platform/amdgpu_xcp_%d", index) }
+
+// home is the directory /sys/class/drm/cardN/device resolves to: the PCI
+// device, or the amdgpu_xcp platform device of a partition other than the
+// first. A card the topology does not list sits under pci0000:00.
+func home(p *profile.Profile, d profile.Device) string {
+	if d.Slice > 0 {
+		return xcp(d.Index)
+	}
+	rc, ok := p.Root(d.BDF)
+	if !ok {
+		rc.ID = "pci0000:00"
+	}
+	return path.Join("sys/devices", rc.ID, d.BDF)
+}
+
+// drmNames are the card and the render node amdgpu registers for d.
+func drmNames(d profile.Device) []string {
+	return []string{fmt.Sprintf("card%d", d.Index), fmt.Sprintf("renderD%d", d.RenderMinor)}
+}
 
 // build lays out every static surface of p: KFD topology, DRM cards, the
 // amdgpu module and its bound devices, PCI devices, driver links and the
@@ -54,7 +74,6 @@ func build(p *profile.Profile) (*layout, error) {
 	driver(l, p)
 	for _, d := range p.Devices {
 		bind(l, p, d)
-		pci(l, p, d)
 	}
 	host(l, p)
 	return l, nil
@@ -71,6 +90,15 @@ func kfd(l *layout, p *profile.Profile) error {
 	l.line(node(0)+"/gpu_id", "0")
 	l.line(node(0)+"/name", "CPU")
 	l.lines(node(0)+"/properties", cpuProperties...)
+	l.lines(node(0)+"/mem_banks/0/properties", "heap_type 0", fmt.Sprintf("size_in_bytes %d", uint64(1)<<40),
+		"flags 0", "width 0", "mem_clk_max 0")
+	// KFD creates these for every node, filled or not, and rocm_smi gives up
+	// when one is missing.
+	for pos := range len(p.Devices) + 1 {
+		for _, name := range []string{"mem_banks", "caches", "io_links", "p2p_links", "perf"} {
+			l.dirs = append(l.dirs, node(pos)+"/"+name)
+		}
+	}
 	for pos, d := range p.Devices {
 		if err := gpuNode(l, p, pos+1, d, hive); err != nil {
 			return fmt.Errorf("gpu node %d: %w", pos, err)
@@ -79,7 +107,7 @@ func kfd(l *layout, p *profile.Profile) error {
 	return nil
 }
 
-// cpuProperties is the CPU node of a 128-core host.
+// cpuProperties is the CPU node of a 128-core host with 1 TiB of memory.
 var cpuProperties = func() []string {
 	props := []string{"cpu_cores_count 128"}
 	for _, k := range []string{"simd_count", "mem_banks_count 1", "caches_count", "io_links_count", "p2p_links_count",
@@ -161,7 +189,6 @@ func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device, hive uint
 	for i, peer := range links {
 		l.file(fmt.Sprintf("%s/io_links/%d/properties", dir, i+1), xgmiLink(p, d, peer, true))
 	}
-	l.line(card(d.Index)+"/numa_node", fmt.Sprint(p.NUMA(d.BDF)))
 	return nil
 }
 
@@ -202,17 +229,22 @@ func xgmiLink(p *profile.Profile, from, to profile.Device, up bool) string {
 	return ioLink(p.XGMI.LinkType, from.Index+1, to.Index+1, 15, p.XGMI.LinkGBps*1000, up)
 }
 
-// drm writes /sys/class/drm/cardN/device: identity, the amdgpu attributes
-// with their boot values, the hwmon sensors and the xGMI hive.
+// drm writes the device behind /sys/class/drm/cardN: identity, the amdgpu
+// attributes with their boot values, the hwmon sensors and the xGMI hive.
 func drm(l *layout, p *profile.Profile, d profile.Device) error {
 	c := p.Card
 	unique, err := profile.ParseID(d.UniqueID)
 	if err != nil {
 		return fmt.Errorf("invalid unique_id for GPU %d: %w", d.Index, err)
 	}
-	dir := card(d.Index)
+	dir := home(p, d)
+	if d.Slice == 0 {
+		l.link("sys/bus/pci/devices/"+d.BDF, dir)
+		l.line(dir+"/class", "0x038000")
+	}
 	l.line(dir+"/vendor", hex4(c.Vendor))
 	l.line(dir+"/device", hex4(c.Device))
+	l.line(dir+"/numa_node", fmt.Sprint(p.NUMA(d.BDF)))
 	// AMD's DRA driver (productName) and node labeller (product-name) read it.
 	l.line(dir+"/product_name", c.ProductName())
 	l.file(dir+"/uevent", uevent(c, d.BDF, "38000"))
@@ -269,7 +301,6 @@ func drm(l *layout, p *profile.Profile, d profile.Device) error {
 		l.line(dir+"/xgmi_error", "0")
 	}
 	l.file(dir+"/ras/gpu_vram_bad_pages", "")
-	l.link(dir+"/driver", pciDrv)
 	return nil
 }
 
@@ -287,19 +318,24 @@ func driver(l *layout, p *profile.Profile) {
 	l.link(pciDrv+"/module", module)
 }
 
-// bind lays out what amdgpu binds for one device. AMD's device plugin walks
-// pci:amdgpu/<BDF>/drm/cardN/device/vendor and wants 0x1002 there. A
-// partition other than the first is an amdgpu_xcp platform device instead.
+// bind lays out what appears when amdgpu binds a device: the driver links,
+// the DRM nodes and the module's driver entry. AMD's device plugin walks
+// pci:amdgpu/<BDF>/drm/cardN/device/vendor and wants 0x1002 there. That entry
+// is a copy, not a link into sys/devices: workloads get sys/module/amdgpu
+// mounted on its own. A partition other than the first is an amdgpu_xcp
+// platform device and has no entry.
 func bind(l *layout, p *profile.Profile, d profile.Device) {
 	c := p.Card
-	render := fmt.Sprintf("renderD%d", d.RenderMinor)
-	cardN := fmt.Sprintf("card%d", d.Index)
+	dev := home(p, d)
+	l.link(dev+"/driver", pciDrv)
+	for _, name := range drmNames(d) {
+		l.link(drmClass+"/"+name, dev+"/drm/"+name)
+		l.link(dev+"/drm/"+name+"/device", dev)
+	}
 	if d.Slice > 0 {
-		for _, name := range []string{cardN, render} {
-			l.line(xcp(d.Index)+"/drm/"+name+"/device/vendor", hex4(c.Vendor))
-		}
 		return
 	}
+	l.link(pciDrv+"/"+d.BDF, dev)
 	dir := bound + "/" + d.BDF
 	l.line(dir+"/numa_node", fmt.Sprint(p.NUMA(d.BDF)))
 	l.line(dir+"/current_compute_partition", c.Partition.Compute)
@@ -307,26 +343,9 @@ func bind(l *layout, p *profile.Profile, d profile.Device) {
 	l.line(dir+"/vendor", hex4(c.Vendor))
 	l.line(dir+"/device", hex4(c.Device))
 	l.file(dir+"/uevent", uevent(c, d.BDF, "038000"))
-	l.line(dir+"/drm/"+cardN+"/device/vendor", hex4(c.Vendor))
-	l.line(dir+"/drm/"+render+"/device/vendor", hex4(c.Vendor))
-}
-
-// pci writes the PCI device under its root complex, the bus link to it, and
-// the links between it and the amdgpu driver.
-func pci(l *layout, p *profile.Profile, d profile.Device) {
-	rc, ok := p.Root(d.BDF)
-	if !ok {
-		return
+	for _, name := range drmNames(d) {
+		l.line(dir+"/drm/"+name+"/device/vendor", hex4(c.Vendor))
 	}
-	c := p.Card
-	dir := pciDevice(rc.ID, d.BDF)
-	l.line(dir+"/vendor", hex4(c.Vendor))
-	l.line(dir+"/device", hex4(c.Device))
-	l.line(dir+"/class", "0x038000")
-	l.line(dir+"/numa_node", fmt.Sprint(rc.NUMA))
-	l.link("sys/bus/pci/devices/"+d.BDF, dir)
-	l.link(dir+"/driver", pciDrv)
-	l.link(pciDrv+"/"+d.BDF, dir)
 }
 
 // host covers the paths a container runtime or kind bind-mounts over /sys;

@@ -116,6 +116,11 @@ func (t *Tree) path(rel string) string { return filepath.Join(t.root, rel) }
 // write puts a layout on disk, symlinks relative so the tree resolves
 // wherever it is mounted.
 func (t *Tree) write(l *layout) error {
+	for _, rel := range l.dirs {
+		if err := os.MkdirAll(t.path(rel), 0o755); err != nil {
+			return err
+		}
+	}
 	for _, rel := range sorted(l.files) {
 		if err := writeFile(t.path(rel), l.files[rel]); err != nil {
 			return err

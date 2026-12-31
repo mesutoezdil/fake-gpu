@@ -38,6 +38,9 @@ func rendered(t *testing.T, p *profile.Profile) (*Tree, func(string) string) {
 	}
 }
 
+// card is where consumers read a card's attributes.
+func card(index int) string { return fmt.Sprintf("%s/card%d/device", drmClass, index) }
+
 func exists(t *testing.T, tree *Tree, rel string) bool {
 	t.Helper()
 	_, err := os.Lstat(filepath.Join(tree.Root(), rel))
@@ -192,6 +195,53 @@ func TestDiscoveryPaths(t *testing.T) {
 	}
 }
 
+// AMD's rocm_smi takes the PCI address from the link target of
+// class/drm/cardN and gives up when a node lacks one of KFD's directories.
+func TestDevicesHaveTheKernelsShape(t *testing.T) {
+	for slug, p := range catalog(t).Profiles {
+		tree, read := rendered(t, p)
+		resolve := func(rel string) string {
+			t.Helper()
+			dir, err := filepath.EvalSymlinks(tree.path(rel))
+			if err != nil {
+				t.Fatalf("%s: %v", slug, err)
+			}
+			return dir
+		}
+		for _, d := range p.Devices {
+			dev := resolve("sys/bus/pci/devices/" + d.BDF)
+			if filepath.Base(dev) != d.BDF {
+				t.Fatalf("%s: %s resolves to %s", slug, d.BDF, dev)
+			}
+			for _, name := range drmNames(d) {
+				if resolve(drmClass+"/"+name) != dev+"/drm/"+name || resolve(drmClass+"/"+name+"/device") != dev {
+					t.Fatalf("%s: %s is not the DRM node of %s", slug, name, d.BDF)
+				}
+			}
+			if read(card(d.Index)+"/numa_node") != fmt.Sprintln(p.NUMA(d.BDF)) {
+				t.Fatalf("%s: NUMA node of %s", slug, d.BDF)
+			}
+		}
+		for pos := range len(p.Devices) + 1 {
+			for _, name := range []string{"mem_banks/0", "caches", "io_links", "p2p_links", "perf"} {
+				if !exists(t, tree, node(pos)+"/"+name) {
+					t.Fatalf("%s: KFD node %d lacks %s", slug, pos, name)
+				}
+			}
+		}
+	}
+}
+
+// A profile whose topology misses a card still renders it.
+func TestCardOutsideTheTopology(t *testing.T) {
+	p := *catalog(t).Profiles["mi210"]
+	p.Topology = profile.Topology{}
+	_, read := rendered(t, &p)
+	if read("sys/bus/pci/devices/"+p.Devices[0].BDF+"/numa_node") != "-1\n" || read(card(0)+"/vendor") != "0x1002\n" {
+		t.Fatal("card without a root complex")
+	}
+}
+
 // Consumers hold bind mounts to sys/ and smi/ across a rolling update, so
 // re-rendering keeps those inodes and drops what the new profile lacks.
 func TestRerenderKeepsMountedDirectories(t *testing.T) {
@@ -326,7 +376,7 @@ func TestDPXRecoveryKeepsTheSibling(t *testing.T) {
 		if exists(t, tree, tree.binding(p.Devices[i])) {
 			t.Fatalf("slice %d still bound", i)
 		}
-		if i == 0 && !exists(t, tree, xcp(1)) {
+		if i == 0 && !exists(t, tree, tree.binding(p.Devices[1])) {
 			t.Fatal("crashing the first slice unbound the second")
 		}
 		g.Status = fleet.Healthy
