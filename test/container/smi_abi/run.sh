@@ -4,7 +4,7 @@
 # undefined-behaviour sanitizers, and with the thread sanitizer.
 #
 #   CONTAINER_RUNTIME   podman (default) or docker
-#   ABI_PLATFORM        container platform, default linux/amd64
+#   ABI_PLATFORM        container platform, default the machine's own
 #   SMI_NATIVE=1        use the host's gcc instead of a container
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -12,7 +12,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 if [ "${SMI_NATIVE:-0}" != 1 ]; then
     # The thread sanitizer turns address randomization off, which the default
     # seccomp profile refuses.
-    exec "${CONTAINER_RUNTIME:-podman}" run --rm --platform "${ABI_PLATFORM:-linux/amd64}" \
+    exec "${CONTAINER_RUNTIME:-podman}" run --rm ${ABI_PLATFORM:+--platform "$ABI_PLATFORM"} \
         --security-opt seccomp=unconfined -e SMI_NATIVE=1 -v "$root:/repo:ro" \
         docker.io/library/gcc:14 bash /repo/test/container/smi_abi/run.sh
 fi
@@ -45,13 +45,16 @@ if [ ! -s "$work/declared" ] || [ -n "$missing" ]; then
 fi
 echo "all $(wc -l <"$work/declared") declared calls are exported"
 
-check address "-fsanitize=address,undefined -fno-sanitize-recover=all"
-
-# Emulated CPUs have a memory layout the thread sanitizer cannot run in.
+# QEMU's memory layout keeps sanitizers from starting, even in an empty program.
 echo 'int main(void) { return 0; }' >"$work/probe.c"
-gcc -fsanitize=thread -o "$work/probe" "$work/probe.c"
-if "$work/probe" 2>/dev/null; then
-    check thread "-fsanitize=thread"
-else
-    echo "== thread: skipped, the sanitizer does not start on this machine"
-fi
+sanitize() { # name, compiler flags
+    # shellcheck disable=SC2086
+    gcc $2 -o "$work/probe" "$work/probe.c"
+    if "$work/probe" 2>/dev/null; then
+        check "$1" "$2"
+    else
+        echo "== $1: skipped, the sanitizer does not start on this machine"
+    fi
+}
+sanitize address "-fsanitize=address,undefined -fno-sanitize-recover=all"
+sanitize thread "-fsanitize=thread"
