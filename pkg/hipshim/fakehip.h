@@ -45,6 +45,7 @@ typedef enum hipMemcpyKind {
 #define hipHostMallocNonCoherent 0x80000000
 
 typedef int hipDevice_t;
+typedef void *hipDeviceptr_t;
 
 hipError_t hipInit(unsigned int flags);
 hipError_t hipGetDeviceCount(int *count);
@@ -70,5 +71,17 @@ const char *hipGetErrorString(hipError_t error);
 
 #ifdef __cplusplus
 }
+
+// Typed pointers without a cast, as the HIP header offers them. HIP lets a
+// program turn these off with the same macro.
+#ifndef __HIP_DISABLE_CPP_FUNCTIONS__
+template <class T> static inline hipError_t hipMalloc(T **ptr, size_t size) {
+  return hipMalloc((void **)ptr, size);
+}
+template <class T>
+static inline hipError_t hipHostMalloc(T **ptr, size_t size, unsigned int flags = hipHostMallocDefault) {
+  return hipHostMalloc((void **)ptr, size, flags);
+}
+#endif
 #endif
 #endif
