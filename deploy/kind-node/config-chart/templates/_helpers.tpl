@@ -3,8 +3,8 @@
 {{- $console := .Values.dashboard.enabled }}
 {{- $grafana := and .Values.monitoring.enabled .Values.monitoring.grafana.enabled }}
 {{- if and $console $grafana }}
-  {{- if eq (int .Values.kind.mockDashboardPort) (int .Values.kind.grafanaPort) }}
-    {{- fail "kind.mockDashboardPort and kind.grafanaPort must differ" }}
+  {{- if eq (int .Values.hostPorts.console) (int .Values.hostPorts.grafana) }}
+    {{- fail "hostPorts.console and hostPorts.grafana must differ" }}
   {{- end }}
   {{- if eq (int .Values.dashboard.nodePort) (int .Values.monitoring.grafana.nodePort) }}
     {{- fail "dashboard.nodePort and monitoring.grafana.nodePort must differ" }}

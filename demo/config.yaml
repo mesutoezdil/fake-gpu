@@ -1,8 +1,6 @@
-# Values for demo/setup.sh. The kind block sets the host ports; every other key
-# belongs to charts/fake-gpu.
-kind:
-  mockDashboardPort: 8080
-  grafanaPort: 3000
+# Values for demo/setup.sh. hostPorts is where this machine serves the two
+# pages; every other key belongs to charts/fake-gpu.
+hostPorts: {console: 8080, grafana: 3000}
 
 gpu:
   profile: mi300x

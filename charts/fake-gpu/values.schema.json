@@ -246,7 +246,7 @@
         }
       }
     },
-    "kind": {
+    "hostPorts": {
       "type": "object",
       "description": "Read by deploy/kind-node/config-chart, which shares demo/config.yaml with this chart."
     },

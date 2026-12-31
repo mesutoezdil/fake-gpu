@@ -99,7 +99,7 @@ def ok(label):
 
 
 def summary():
-    print(f'Results: {passed} passed, 0 failed', flush=True)
+    print(f'{passed} checks passed', flush=True)
 
 
 def env_flag(name, default='0'):

@@ -8,8 +8,8 @@ nodes:
       fake-gpu.amd.com/type: sgpu
     extraPortMappings:
       {{- if $on.console }}
-      - {containerPort: {{ .Values.dashboard.nodePort }}, hostPort: {{ .Values.kind.mockDashboardPort }}, listenAddress: 127.0.0.1}
+      - {containerPort: {{ .Values.dashboard.nodePort }}, hostPort: {{ .Values.hostPorts.console }}, listenAddress: 127.0.0.1}
       {{- end }}
       {{- if $on.grafana }}
-      - {containerPort: {{ .Values.monitoring.grafana.nodePort }}, hostPort: {{ .Values.kind.grafanaPort }}, listenAddress: 127.0.0.1}
+      - {containerPort: {{ .Values.monitoring.grafana.nodePort }}, hostPort: {{ .Values.hostPorts.grafana }}, listenAddress: 127.0.0.1}
       {{- end }}

@@ -324,7 +324,7 @@ func (s *Server) gpu(w http.ResponseWriter, r *http.Request) {
 	}
 	var patch json.RawMessage
 	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		fail(w, fmt.Errorf("the body is not JSON: %w", err))
 		return
 	}
 	g, err := s.fleet.Patch(i, patch)
