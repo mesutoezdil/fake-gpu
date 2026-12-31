@@ -145,6 +145,10 @@ func Capture(root string, o Options) (*profile.Profile, []string, error) {
 		}
 	}
 
+	if err := whole(gpus); err != nil {
+		return nil, nil, err
+	}
+
 	p := &profile.Profile{Version: "1.0"}
 	if v, err := os.ReadFile(filepath.Join(sys, "module/amdgpu/version")); err == nil {
 		p.Software.Driver = strings.TrimSpace(string(v))
@@ -160,6 +164,22 @@ func Capture(root string, o Options) (*profile.Profile, []string, error) {
 	}
 	p.Devices, p.Topology = devices(gpus, p.Card.Device, o.KeepIDs)
 	return p, c.notes, nil
+}
+
+// whole refuses partitioned cards. KFD has a node per partition and numbers
+// them in the function bits of location_id, so they would read as PCI devices
+// that do not exist, and a profile describes the full card anyway.
+func whole(gpus []*gpu) error {
+	seen := map[string]bool{}
+	for _, g := range gpus {
+		slot, _, _ := strings.Cut(g.bdf, ".")
+		mode, ok := g.attr("current_compute_partition")
+		if (ok && mode != "" && mode != "SPX") || seen[slot] {
+			return fmt.Errorf("the card at %s.0 is partitioned (compute mode %q); switch it to SPX and capture again", slot, mode)
+		}
+		seen[slot] = true
+	}
+	return nil
 }
 
 // capturer reads the reference GPU and records what it could not.
@@ -271,9 +291,6 @@ func (c *capturer) card(d *profile.Card, o Options) {
 	}
 	d.Firmware.PMFW, _ = g.attr("fw_version/smc_fw_version")
 	d.Partition = profile.Modes{Compute: "SPX", Memory: "NPS1"}
-	if mode, ok := g.attr("current_compute_partition"); ok && mode != "" {
-		d.Partition.Compute = mode
-	}
 }
 
 var rootComplex = regexp.MustCompile(`pci[0-9a-f]{4}:[0-9a-f]{2}`)

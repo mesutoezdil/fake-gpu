@@ -185,3 +185,46 @@ func TestCaptureDesktop(t *testing.T) {
 		t.Fatal("empty sysfs accepted")
 	}
 }
+
+// tree writes files below a new root.
+func tree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for name, content := range files {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+const (
+	kfdNode = "sys/class/kfd/kfd/topology/nodes/"
+	pciCard = "sys/bus/pci/devices/0000:05:00.0/"
+	mi300x  = "simd_count 1216\nsimd_per_cu 4\nwave_front_size 64\nvendor_id 4098\ndevice_id 29857\ndomain 0\n"
+)
+
+func TestCaptureRefusesPartitionedCards(t *testing.T) {
+	// The kernel ORs the partition number into location_id.
+	byNumber := map[string]string{
+		kfdNode + "1/properties": mi300x + "location_id 1280\n",
+		kfdNode + "2/properties": mi300x + "location_id 1281\n",
+	}
+	byMode := map[string]string{
+		kfdNode + "1/properties":              mi300x + "location_id 1280\n",
+		pciCard + "current_compute_partition": "CPX\n",
+	}
+	for name, files := range map[string]map[string]string{"two nodes": byNumber, "mode": byMode} {
+		if p, _, err := Capture(tree(t, files), Options{}); err == nil || !strings.Contains(err.Error(), "SPX") {
+			t.Errorf("%s: captured %+v, error %v", name, p, err)
+		}
+	}
+	byMode[pciCard+"current_compute_partition"] = "SPX\n"
+	if _, _, err := Capture(tree(t, byMode), Options{}); err != nil {
+		t.Errorf("SPX refused: %v", err)
+	}
+}
