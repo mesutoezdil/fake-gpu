@@ -28,13 +28,18 @@
 
 typedef struct {
   int card;           // index in the state directory
-  uint64_t unique_id; // from the KFD topology, 0 when it has none
   size_t total;       // VRAM in bytes
   size_t other;       // VRAM in use that no HIP client holds
   size_t used;        // held by this process
   int crashed;
-  int render_minor;   // 0 when the snapshot has none
   char name[128];
+  int domain, bus, device;            // PCI address
+  int cus, gfx_target;                // gfx_target is 90402 for gfx942
+  int gfx_mhz, mem_mhz;               // maximum clocks
+  int render_minor;                   // 0 when the snapshot has none
+  int node;                           // KFD topology node; it and the rest are 0 without one
+  uint64_t unique_id;
+  int lds_kib, wave_size;
 } gpu_t;
 
 typedef struct block {
@@ -144,7 +149,9 @@ static int read_card(int card, gpu_t *g) {
   *g = (gpu_t){.card = card};
   size_t total = 0, other = 0;
   int ok = fscanf(f, "%*d %*d %*d %*d %*d %zu %*d %*d %*d\n%127[^\n]", &total, g->name) == 2;
-  int rest = fscanf(f, "%*s %*s %31s %*d %*d %*d %*d %*d %d %*d %*d %zu", status, &g->render_minor, &other);
+  int rest = fscanf(f, "%*s %x:%x:%x.%*x %31s %*d %*d %*d %d %d %d %d %d %zu", (unsigned *)&g->domain,
+                    (unsigned *)&g->bus, (unsigned *)&g->device, status, &g->cus, &g->gfx_target,
+                    &g->render_minor, &g->gfx_mhz, &g->mem_mhz, &other);
   (void)rest; // older snapshots end earlier
   fclose(f);
   g->total = total << 20;
@@ -195,24 +202,32 @@ static size_t allocated(int gpu) {
   return sum;
 }
 
-// kfd_node finds the topology node of a render device and its unique ID.
+// kfd_node fills in what the KFD topology says about a card.
 static void kfd_node(gpu_t *g) {
   for (int node = 0; node <= MAX_GPUS; node++) {
     char path[512], key[64], value[64];
-    unsigned long long unique_id = 0, minor = 0;
+    unsigned long long unique_id = 0;
+    int minor = 0, lds = 0, wave = 0;
     snprintf(path, sizeof(path), "%s/sys/class/kfd/kfd/topology/nodes/%d/properties", state_dir(), node);
     FILE *f = fopen(path, "r");
     if (!f)
       return;
     while (fscanf(f, "%63s %63s", key, value) == 2) {
       if (!strcmp(key, "drm_render_minor"))
-        minor = strtoull(value, NULL, 0);
+        minor = atoi(value);
+      else if (!strcmp(key, "lds_size_in_kb"))
+        lds = atoi(value);
+      else if (!strcmp(key, "wave_front_size"))
+        wave = atoi(value);
       else if (!strcmp(key, "unique_id"))
         unique_id = strtoull(value, NULL, 0);
     }
     fclose(f);
-    if (minor == (unsigned long long)g->render_minor) {
+    if (minor == g->render_minor) {
+      g->node = node;
       g->unique_id = unique_id;
+      g->lds_kib = lds;
+      g->wave_size = wave;
       return;
     }
   }
@@ -458,6 +473,94 @@ hipError_t hipDeviceTotalMem(size_t *bytes, hipDevice_t device) {
   LEAVE(hipSuccess);
 }
 
+// Fields neither the snapshot, the KFD topology nor HIP itself settles stay 0.
+hipError_t hipGetDeviceProperties(hipDeviceProp_t *prop, int device) {
+  ENTER();
+  if (!prop)
+    LEAVE(hipErrorInvalidValue);
+  if (device < 0 || device >= gpu_count)
+    LEAVE(hipErrorInvalidDevice);
+  const gpu_t *g = &gpus[device];
+  int lds = g->lds_kib << 10;
+  *prop = (hipDeviceProp_t){
+      .totalGlobalMem = g->total,
+      .sharedMemPerBlock = lds,
+      .sharedMemPerBlockOptin = lds,
+      .maxSharedMemoryPerMultiProcessor = lds,
+      .warpSize = g->wave_size,
+      .clockRate = g->gfx_mhz * 1000,
+      .memoryClockRate = g->mem_mhz * 1000,
+      .multiProcessorCount = g->cus,
+      .major = g->gfx_target / 10000,
+      .minor = g->gfx_target / 100 % 100,
+      .pciDomainID = g->domain,
+      .pciBusID = g->bus,
+      .pciDeviceID = g->device,
+      .multiGpuBoardGroupID = g->device,
+      // The rest is the same for every AMD device: hip_device.cpp sets it.
+      .maxGridSize = {INT32_MAX, UINT16_MAX + 1, UINT16_MAX + 1},
+      .concurrentKernels = 1,
+      .canMapHostMemory = 1,
+      .globalL1CacheSupported = 1,
+      .localL1CacheSupported = 1,
+      .arch = {.hasGlobalInt32Atomics = 1,
+               .hasGlobalFloatAtomicExch = 1,
+               .hasSharedInt32Atomics = 1,
+               .hasSharedFloatAtomicExch = 1,
+               .hasFloatAtomicAdd = 1,
+               .hasGlobalInt64Atomics = 1,
+               .hasSharedInt64Atomics = 1,
+               .hasDoubles = 1,
+               .hasWarpVote = 1,
+               .hasWarpBallot = 1,
+               .hasWarpShuffle = 1,
+               .hasThreadFenceSystem = 1,
+               .has3dGrid = 1},
+  };
+  snprintf(prop->name, sizeof(prop->name), "%s", g->name);
+  if (g->unique_id) { // HIP stores the hex digits, not the number
+    char hex[17];
+    snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)g->unique_id);
+    memcpy(prop->uuid.bytes, hex, sizeof(prop->uuid.bytes));
+  }
+  if (g->gfx_target)
+    snprintf(prop->gcnArchName, sizeof(prop->gcnArchName), "gfx%d%x%x", prop->major, prop->minor, g->gfx_target % 100);
+  LEAVE(hipSuccess);
+}
+
+// linked reports whether the KFD topology has a link from one node to another.
+// ROCr allows peer access over any link, xGMI or PCIe.
+static int linked(int from, int to, const char *kind) {
+  for (int i = 0; i <= MAX_GPUS; i++) {
+    char path[512], key[64], value[64];
+    snprintf(path, sizeof(path), "%s/sys/class/kfd/kfd/topology/nodes/%d/%s/%d/properties", state_dir(), from, kind, i);
+    FILE *f = fopen(path, "r");
+    if (!f)
+      continue;
+    int found = 0;
+    while (!found && fscanf(f, "%63s %63s", key, value) == 2)
+      found = !strcmp(key, "node_to") && atoi(value) == to;
+    fclose(f);
+    if (found)
+      return 1;
+  }
+  return 0;
+}
+
+hipError_t hipDeviceCanAccessPeer(int *can, int device, int peer) {
+  ENTER();
+  if (!can)
+    LEAVE(hipErrorInvalidValue);
+  *can = 0;
+  if (device == peer)
+    LEAVE(hipSuccess); // before the range check, as in HIP
+  if (device < 0 || device >= gpu_count || peer < 0 || peer >= gpu_count)
+    LEAVE(hipErrorInvalidDevice);
+  int from = gpus[device].node, to = gpus[peer].node;
+  *can = from && to && (linked(from, to, "io_links") || linked(from, to, "p2p_links"));
+  LEAVE(hipSuccess);
+}
+
 hipError_t hipDeviceSynchronize(void) {
   ENTER();
   LEAVE(hipSuccess);
@@ -588,13 +691,32 @@ hipError_t hipMemcpy(void *dst, const void *src, size_t n, hipMemcpyKind kind) {
   return hipSuccess;
 }
 
-hipError_t hipMemset(void *dst, int value, size_t n) {
+// fill writes count copies of a value of the given width.
+static hipError_t fill(void *dst, const void *value, size_t width, size_t count) {
   ENTER();
-  if (n > room(dst)) // plain host memory has no room either
+  if (count > room(dst) / width) // plain host memory has no room either
     LEAVE(hipErrorInvalidValue);
   pthread_mutex_unlock(&lock);
-  memset(dst, value, n);
+  if (width == 1 && count)
+    memset(dst, *(const unsigned char *)value, count);
+  else
+    for (size_t i = 0; i < count; i++)
+      memcpy((char *)dst + i * width, value, width);
   return hipSuccess;
+}
+
+hipError_t hipMemset(void *dst, int value, size_t n) { return hipMemsetD8(dst, (unsigned char)value, n); }
+hipError_t hipMemsetD8(hipDeviceptr_t dst, unsigned char value, size_t n) { return fill(dst, &value, 1, n); }
+hipError_t hipMemsetD16(hipDeviceptr_t dst, unsigned short value, size_t n) { return fill(dst, &value, 2, n); }
+hipError_t hipMemsetD32(hipDeviceptr_t dst, int value, size_t n) { return fill(dst, &value, 4, n); }
+
+// Device and host share one address space here, as pinned memory does on AMD.
+hipError_t hipHostGetDevicePointer(void **device_ptr, void *host_ptr, unsigned int flags) {
+  ENTER();
+  if (!device_ptr || flags || !room(host_ptr))
+    LEAVE(hipErrorInvalidValue);
+  *device_ptr = host_ptr;
+  LEAVE(hipSuccess);
 }
 
 hipError_t hipGetLastError(void) {

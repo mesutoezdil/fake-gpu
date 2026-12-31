@@ -27,6 +27,20 @@ int main(void) {
   assert(hipMemset(dev + 4095, 2, 2) == hipErrorInvalidValue);
   assert(hipMemset(host, 3, 4096) == hipSuccess && host[4095] == 3);
 
+  // Wider fills count elements, not bytes.
+  assert(hipMemsetD8(dev, 0xab, 4096) == hipSuccess && dev[4095] == (char)0xab);
+  assert(hipMemsetD16(dev, 0x1234, 2048) == hipSuccess && ((unsigned short *)dev)[2047] == 0x1234);
+  assert(hipMemsetD16(dev, 0, 2049) == hipErrorInvalidValue);
+  assert(hipMemsetD32(dev, 0x12345678, 1024) == hipSuccess && ((int *)dev)[1023] == 0x12345678);
+  assert(hipMemsetD32(dev + 4, 0, 1024) == hipErrorInvalidValue);
+  assert(hipMemsetD32(dev, 0, (size_t)1 << 62) == hipErrorInvalidValue); // would wrap to 0 bytes
+  assert(hipMemsetD32(NULL, 0, 0) == hipSuccess && hipMemsetD32(NULL, 0, 1) == hipErrorInvalidValue);
+
+  void *seen;
+  assert(hipHostGetDevicePointer(&seen, host + 8, 0) == hipSuccess && seen == host + 8);
+  assert(hipHostGetDevicePointer(&seen, host, 1) == hipErrorInvalidValue);
+  assert(hipHostGetDevicePointer(&seen, buf, 0) == hipErrorInvalidValue);
+
   // HIP fills only its own memory, and copies between two plain host pointers
   // only when the kind says so.
   assert(hipMemset(buf, 1, 16) == hipErrorInvalidValue && buf[0] == 0);

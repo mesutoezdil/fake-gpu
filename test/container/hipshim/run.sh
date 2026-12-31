@@ -12,9 +12,12 @@ for i in 0 1 2 3 4 5 6 7; do
   # KFD node 0 is the CPU. Unique IDs are printed in decimal and exceed 2^63;
   # in hex they are 9c4f000000000000 to 9c4f000000000007.
   node="$FIXTURE/sys/class/kfd/kfd/topology/nodes/$((i + 1))"
-  mkdir -p "$node"
-  printf 'simd_count 1216\ncapability 0x00002b3a\ndrm_render_minor %d\nunique_id 1126322119307689984%d\n' \
+  mkdir -p "$node/io_links/0" "$node/io_links/1"
+  printf 'simd_count 1216\nlds_size_in_kb 64\nwave_front_size 64\ncapability 0x00002b3a\ndrm_render_minor %d\nunique_id 1126322119307689984%d\n' \
     "$((128 + i))" "$i" > "$node/properties"
+  # Every card links to the CPU and to its neighbour: 0-1, 2-3, 4-5, 6-7.
+  printf 'type 2\nnode_from %d\nnode_to 0\n' "$((i + 1))" > "$node/io_links/0/properties"
+  printf 'type 11\nnode_from %d\nnode_to %d\n' "$((i + 1))" "$(((i ^ 1) + 1))" > "$node/io_links/1/properties"
 done
 mkdir -p "$FIXTURE/sys/class/kfd/kfd/topology/nodes/0"
 printf 'cpu_cores_count 8\nsimd_count 0\n' > "$FIXTURE/sys/class/kfd/kfd/topology/nodes/0/properties"
@@ -27,7 +30,7 @@ CHECK='
   trap '\''rm -rf "$build"'\'' EXIT
   cd "$build"
   gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o libfakehip.so "$src/pkg/hipshim/fakehip.c" -lpthread
-  for test in alloc bounds visibility shared fork sticky unlisted busy; do
+  for test in alloc bounds visibility shared fork sticky unlisted busy props; do
     gcc -Wall -Wextra -Werror -I"$src/pkg/hipshim" "$src/test/container/hipshim/$test.c" -L. -lfakehip -o "$test"
   done
   g++ -Wall -Wextra -Werror -I"$src/pkg/hipshim" "$src/test/container/hipshim/typed.cpp" -L. -lfakehip -o typed
@@ -40,6 +43,7 @@ CHECK='
   HIP_VISIBLE_DEVICES=5,2 ./alloc
   ./typed
   ./bounds
+  HIP_VISIBLE_DEVICES=5,2,4 ./props
   ./fork
   env -u HIP_VISIBLE_DEVICES ./visibility 8
   HIP_VISIBLE_DEVICES= ./visibility 8
