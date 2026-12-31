@@ -95,8 +95,11 @@ def nodes_of(names):
     return nodes
 
 
+# With the CUSE backend the agent has the node's /dev in /host-dev. Pods have
+# no such directory.
 LIST_NODES = '''
-for node in /dev/kfd /dev/dri/*; do
+dev=/dev; [ ! -d /host-dev ] || dev=/host-dev
+for node in $dev/kfd $dev/dri/*; do
     [ -e "$node" ] || continue
     [ -c "$node" ] || { echo "$node is not a character device" >&2; exit 1; }
     stat -c "%n %t:%T" "$node"
