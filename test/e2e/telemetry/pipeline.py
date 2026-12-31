@@ -34,13 +34,10 @@ def by_gpu(query):
 def settled(count):
     """Prometheus scrapes the exporter pod that runs now, and has count GPUs
     from it. For a while after a restart it also has those of the old pod."""
-    running = {p['metadata']['name'] for p in k.items('pods', selector='app.kubernetes.io/name=fake-gpu-metrics-exporter')}
-    state = e2e.http_json(prometheus.base + '/api/v1/targets')['data']['activeTargets']
-    targets = [t for t in state if 'metrics-exporter' in t['labels'].get('service', '')]
-    if {t['labels']['pod'] for t in targets} != running or any(t['health'] != 'up' for t in targets):
-        return False
-    series = [s['metric']['instance'] for s in prometheus.query('amd_gpu_health')]
-    return len(series) == count and set(series) == {t['labels']['instance'] for t in targets}
+    pods = k.items('pods', selector='app.kubernetes.io/name=fake-gpu-metrics-exporter')
+    running = {p['status'].get('podIP') for p in pods}
+    series = [s['metric']['instance'].rpartition(':')[0] for s in prometheus.query('amd_gpu_health')]
+    return len(series) == count and set(series) == running
 
 
 def idle(gpus):
