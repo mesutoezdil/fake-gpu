@@ -113,14 +113,8 @@ func TestActions(t *testing.T) {
 			t.Fatalf("repeated busy did not publish utilization %s", util)
 		}
 	}
-	if g := x.gpu("POST", "/api/actions/busy?gpu=3&util=400&mem=-1"); g.Util != 85 || g.MemUsedMB != g.MemTotalMB*70/100 {
-		t.Fatalf("out of range parameters fall back to defaults: %+v", g)
-	}
-	if g := x.gpu("POST", "/api/actions/ecc-error?gpu=4&count=-2"); g.ECCErrors != 1 {
-		t.Fatal(g)
-	}
-	if g := x.gpu("POST", "/api/actions/retire-page?gpu=5&count=5000"); g.RetiredPages != 1 {
-		t.Fatalf("a count past the bad page limit counts one: %+v", g)
+	if g := x.gpu("POST", "/api/actions/busy?gpu=3"); g.Util != 85 || g.MemUsedMB != g.MemTotalMB*70/100 {
+		t.Fatalf("busy without parameters: %+v", g)
 	}
 	if g := x.gpu("POST", "/api/actions/retire-page?gpu=6&count=1024"); g.RetiredPages != 1024 {
 		t.Fatal(g)
@@ -137,6 +131,26 @@ func TestActions(t *testing.T) {
 	}
 	x.do("POST", "/api/actions/crash?gpu=99", "", 404)
 	x.do("POST", "/api/actions/typo?gpu=0", "", 404)
+}
+
+func TestInvalidParametersChangeNothing(t *testing.T) {
+	x := setup(t, "SPX", false)
+	before, _ := x.fleet.Get(0)
+	for _, call := range []string{
+		"actions/busy?util=-5", "actions/busy?util=NaN", "actions/busy?util=101", "actions/busy?util=", "actions/busy?util=1e2",
+		"actions/busy?utill=20", "actions/busy?mem=200", "actions/busy?util=20;mem=5", "actions/crash?force=1",
+		"actions/ecc-error?count=0", "actions/ecc-error?count=-1", "actions/ecc-error?count=4611686018427387904",
+		"actions/retire-page?count=zz", "actions/retire-page?count=1025", "actions/overheat?temp=NaN", "actions/overheat?temp=999",
+		"workloads/start?lease=a&util=150", "workloads/start?lease=a&util=-5", "workloads/start?lease=a&utl=20",
+	} {
+		x.do("POST", "/api/"+call+"&gpu=0", "", 400)
+		if after, _ := x.fleet.Get(0); after != before {
+			t.Fatalf("%s changed the GPU: %+v", call, after)
+		}
+	}
+	if g := x.gpu("POST", "/api/workloads/start?gpu=0&lease=b&util=20"); g.TargetUtil != 20 {
+		t.Fatalf("a refused workload still counts: %+v", g)
+	}
 }
 
 func TestSyncFailureIsReported(t *testing.T) {

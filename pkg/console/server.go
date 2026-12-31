@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -37,15 +38,15 @@ func New(f *fleet.Fleet, t *sysfs.Tree) *Server {
 		"/api/gpus":                 s.gpus,
 		"/api/gpus/":                s.gpu,
 		"/api/system":               s.system,
-		"/api/actions/crash":        s.act(func(i int, _ query) (fleet.GPU, error) { return f.Crash(i) }),
-		"/api/actions/recover":      s.act(func(i int, _ query) (fleet.GPU, error) { return f.Recover(i) }),
-		"/api/actions/idle":         s.act(func(i int, _ query) (fleet.GPU, error) { return f.Recover(i) }),
-		"/api/actions/busy":         s.act(func(i int, q query) (fleet.GPU, error) { return f.Busy(i, q.percent("util", 85), q.percent("mem", 70)) }),
-		"/api/actions/overheat":     s.act(func(i int, q query) (fleet.GPU, error) { return f.Overheat(i, q.int("temp", 105)) }),
-		"/api/actions/ecc-error":    s.act(func(i int, q query) (fleet.GPU, error) { return f.ECC(i, q.count(1<<62)) }),
-		"/api/actions/throttle":     s.act(func(i int, _ query) (fleet.GPU, error) { return f.Throttle(i) }),
-		"/api/actions/retire-page":  s.act(func(i int, q query) (fleet.GPU, error) { return f.RetirePages(i, q.count(sysfs.MaxBadPages)) }),
-		"/api/actions/xgmi-down":    s.act(func(i int, _ query) (fleet.GPU, error) { return f.XGMIDown(i) }),
+		"/api/actions/crash":        s.act(func(i int, _ args) (fleet.GPU, error) { return f.Crash(i) }),
+		"/api/actions/recover":      s.act(func(i int, _ args) (fleet.GPU, error) { return f.Recover(i) }),
+		"/api/actions/idle":         s.act(func(i int, _ args) (fleet.GPU, error) { return f.Recover(i) }),
+		"/api/actions/busy":         s.act(func(i int, a args) (fleet.GPU, error) { return f.Busy(i, a["util"], a["mem"]) }, util, mem),
+		"/api/actions/overheat":     s.act(func(i int, a args) (fleet.GPU, error) { return f.Overheat(i, a["temp"]) }, option{"temp", 105, 0, 200}),
+		"/api/actions/ecc-error":    s.act(func(i int, a args) (fleet.GPU, error) { return f.ECC(i, a["count"]) }, option{"count", 1, 1, 1 << 30}),
+		"/api/actions/throttle":     s.act(func(i int, _ args) (fleet.GPU, error) { return f.Throttle(i) }),
+		"/api/actions/retire-page":  s.act(func(i int, a args) (fleet.GPU, error) { return f.RetirePages(i, a["count"]) }, option{"count", 1, 1, sysfs.MaxBadPages}),
+		"/api/actions/xgmi-down":    s.act(func(i int, _ args) (fleet.GPU, error) { return f.XGMIDown(i) }),
 		"/api/workloads/start":      s.workload,
 		"/api/workloads/idle":       s.workload,
 		"/api/profiles":             s.profiles,
@@ -76,7 +77,12 @@ func (s *Server) workload(w http.ResponseWriter, r *http.Request) {
 		loads = map[string][2]int{}
 	}
 	if strings.HasSuffix(r.URL.Path, "/start") {
-		loads[id] = [2]int{query{r}.percent("util", 85), query{r}.percent("mem", 70)}
+		a, err := parse(r, util, mem)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		loads[id] = [2]int{a["util"], a["mem"]}
 	} else {
 		if _, present := loads[id]; !present {
 			// A recovery, crash or switch already ended this workload,
@@ -159,30 +165,45 @@ func (s *Server) ListenAndServe(addr string) error {
 	return server.ListenAndServe()
 }
 
-// query reads the optional parameters of an action, with a default for
-// anything missing or out of range.
-type query struct{ r *http.Request }
-
-func (q query) int(key string, def int) int {
-	if v, err := strconv.Atoi(q.r.URL.Query().Get(key)); err == nil {
-		return v
-	}
-	return def
+// option is an integer parameter an action or workload takes besides its GPU.
+type option struct {
+	name          string
+	def, min, max int
 }
 
-func (q query) percent(key string, def int) int {
-	if v := q.int(key, -1); v >= 0 && v <= 100 {
-		return v
-	}
-	return def
-}
+var (
+	util = option{"util", 85, 0, 100}
+	mem  = option{"mem", 70, 0, 100}
+)
 
-// count is the "count" parameter, 1 unless it is between 1 and most.
-func (q query) count(most int) int {
-	if v := q.int("count", 0); v > 0 && v <= most {
-		return v
+type args map[string]int
+
+// parse reads the options of a request. One that is missing takes its
+// default. A value out of range or a name nobody reads is an error: a typo
+// must not test something else than its author meant.
+func parse(r *http.Request, options ...option) (args, error) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, err
 	}
-	return 1
+	delete(query, "gpu")
+	delete(query, "lease")
+	a := args{}
+	for _, o := range options {
+		a[o.name] = o.def
+		if text, present := query[o.name]; present {
+			v, err := strconv.Atoi(text[0])
+			if err != nil || v < o.min || v > o.max {
+				return nil, fmt.Errorf("%s must be a whole number from %d to %d, not %q", o.name, o.min, o.max, text[0])
+			}
+			a[o.name] = v
+		}
+		delete(query, o.name)
+	}
+	for name := range query {
+		return nil, fmt.Errorf("unknown parameter %q", name)
+	}
+	return a, nil
 }
 
 // index is the ?gpu=N every action needs.
@@ -192,14 +213,19 @@ func index(r *http.Request) (int, bool) {
 }
 
 // act serves an action on one GPU and writes the result through.
-func (s *Server) act(do func(int, query) (fleet.GPU, error)) http.HandlerFunc {
+func (s *Server) act(do func(int, args) (fleet.GPU, error), options ...option) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		i, ok := index(r)
 		if !ok {
 			http.Error(w, "?gpu=N required", http.StatusBadRequest)
 			return
 		}
-		g, err := do(i, query{r})
+		a, err := parse(r, options...)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		g, err := do(i, a)
 		if err != nil {
 			fail(w, err)
 			return
