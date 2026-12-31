@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -226,5 +227,27 @@ func TestCaptureRefusesPartitionedCards(t *testing.T) {
 	byMode[pciCard+"current_compute_partition"] = "SPX\n"
 	if _, _, err := Capture(tree(t, byMode), Options{}); err != nil {
 		t.Errorf("SPX refused: %v", err)
+	}
+}
+
+// People publish captures, so nothing that identifies the machine goes in
+// unasked.
+func TestCaptureHidesIDs(t *testing.T) {
+	secrets := []string{"6782394018273645123", "6791200871340053044", "43416489234220117"}
+	root := tree(t, map[string]string{
+		kfdNode + "1/properties":   mi300x + "location_id 1280\nunique_id " + secrets[0] + "\nhive_id " + secrets[1] + "\n",
+		pciCard + "xgmi_device_id": secrets[2] + "\n",
+	})
+	for _, keep := range []bool{false, true} {
+		p, _, err := Capture(root, Options{KeepIDs: keep})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, field := range []string{p.Devices[0].UniqueID, p.XGMI.Hive, p.Devices[0].XGMIID} {
+			got, err := profile.ParseID(field)
+			if kept := fmt.Sprint(got) == secrets[i]; err != nil || got == 0 || kept != keep {
+				t.Errorf("KeepIDs %v: field %d is %q, the card has %s", keep, i, field, secrets[i])
+			}
+		}
 	}
 }

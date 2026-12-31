@@ -19,7 +19,7 @@ type Options struct {
 	BDF          string // reference GPU; empty picks the one with the most VRAM
 	Name         string // marketing name; empty falls back to sysfs product_name
 	Architecture string
-	KeepIDs      bool // keep the cards' real unique IDs instead of placeholders
+	KeepIDs      bool // keep the real unique, hive and xGMI device IDs instead of placeholders
 }
 
 const (
@@ -158,8 +158,11 @@ func Capture(root string, o Options) (*profile.Profile, []string, error) {
 	c.card(&p.Card, o)
 	if hive := ref.props["hive_id"]; hive != 0 || ref.xgmi > 0 {
 		p.XGMI = profile.XGMI{LinksPerGPU: ref.xgmi, LinkType: xgmiType}
-		if hive != 0 {
+		switch {
+		case hive != 0 && o.KeepIDs:
 			p.XGMI.Hive = fmt.Sprintf("0x%016x", hive)
+		case hive != 0:
+			p.XGMI.Hive = "0xfa4e100000000001"
 		}
 	}
 	p.Devices, p.Topology = devices(gpus, p.Card.Device, o.KeepIDs)
@@ -305,10 +308,12 @@ func devices(gpus []*gpu, model uint32, keepIDs bool) ([]profile.Device, profile
 			UUID:     fmt.Sprintf("GPU-amd-%04x-0000-0000-%012d", model, i),
 			UniqueID: fmt.Sprintf("0x%016x", 0xfa4e000000000000+uint64(i)+1),
 		}
+		if d.XGMIID, _ = g.attr("xgmi_device_id"); d.XGMIID != "" && !keepIDs {
+			d.XGMIID = strconv.Itoa(i + 1)
+		}
 		if keepIDs {
 			d.UniqueID = fmt.Sprintf("0x%016x", g.props["unique_id"])
 		}
-		d.XGMIID, _ = g.attr("xgmi_device_id")
 		devs = append(devs, d)
 
 		id, numa := "pci0000:00", 0
