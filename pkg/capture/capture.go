@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,19 +81,19 @@ func scan(sys string) []*gpu {
 	cards, _ := filepath.Glob(filepath.Join(sys, "class/drm/card*/device"))
 	var gpus []*gpu
 	for _, dir := range nodes {
-		props := readProps(filepath.Join(dir, "properties"))
+		props := ReadProps(filepath.Join(dir, "properties"))
 		if props["vendor_id"] != amd || props["simd_count"] == 0 {
 			continue // the CPU, or a node that cannot be read
 		}
 		loc := props["location_id"]
 		g := &gpu{
 			props: props,
-			bank:  readProps(filepath.Join(dir, "mem_banks/0/properties")),
+			bank:  ReadProps(filepath.Join(dir, "mem_banks/0/properties")),
 			bdf:   fmt.Sprintf("%04x:%02x:%02x.%x", props["domain"], loc>>8&0xff, loc>>3&0x1f, loc&7),
 		}
 		links, _ := filepath.Glob(filepath.Join(dir, "io_links/*/properties"))
 		for _, link := range links {
-			if l := readProps(link); l["type"] == xgmiType {
+			if l := ReadProps(link); l["type"] == xgmiType {
 				if g.xgmi == 0 {
 					g.linkMBps = l["max_bandwidth"]
 				}
@@ -365,8 +366,8 @@ func devices(gpus []*gpu, model uint32, keepIDs bool) ([]profile.Device, profile
 	return devs, t
 }
 
-// readProps parses the "key value" lines of a KFD property file.
-func readProps(path string) map[string]uint64 {
+// ReadProps parses the "key value" lines of a KFD property file.
+func ReadProps(path string) map[string]uint64 {
 	props := map[string]uint64{}
 	data, _ := os.ReadFile(path)
 	for _, line := range strings.Split(string(data), "\n") {
@@ -381,22 +382,31 @@ func readProps(path string) map[string]uint64 {
 
 var dpmLevel = regexp.MustCompile(`(?i)(\d+)\s*mhz\s*(\*?)`)
 
-// levels reads a pp_dpm_* table such as "0: 600Mhz *\n1: 2200Mhz".
+// DPM reads a pp_dpm_* table such as "0: 600Mhz *\n1: 2200Mhz": the clock of
+// each level, and which one has the star, -1 when none does.
+func DPM(table string) (mhz []uint32, current int) {
+	current = -1
+	for i, m := range dpmLevel.FindAllStringSubmatch(table, -1) {
+		v, _ := strconv.Atoi(m[1])
+		mhz = append(mhz, uint32(v))
+		if m[2] == "*" {
+			current = i
+		}
+	}
+	return mhz, current
+}
+
+// levels is the range of a DPM table and the clock in use.
 func levels(g *gpu, name string) (lo, hi, current uint32, ok bool) {
 	table, _ := g.attr(name)
-	for _, m := range dpmLevel.FindAllStringSubmatch(table, -1) {
-		v, _ := strconv.Atoi(m[1])
-		mhz := uint32(v)
-		if !ok || mhz < lo {
-			lo = mhz
-		}
-		hi = max(hi, mhz)
-		if m[2] == "*" {
-			current = mhz
-		}
-		ok = true
+	mhz, star := DPM(table)
+	if len(mhz) == 0 {
+		return 0, 0, 0, false
 	}
-	return
+	if star >= 0 {
+		current = mhz[star]
+	}
+	return slices.Min(mhz), slices.Max(mhz), current, true
 }
 
 // PCIeGen is the generation of a link speed such as "32.0 GT/s PCIe", 0 when
