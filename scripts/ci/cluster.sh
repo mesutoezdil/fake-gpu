@@ -114,6 +114,15 @@ create_cluster() {
     [ "$suite-$published" != demo-1 ] || return 0
     section "Create the cluster"
     kind create cluster --name "$cluster" --image "$NODE_IMAGE" --config deploy/kind-node/kind-config.yaml
+    # What the test pods run. The registry limits anonymous pulls, and kubelet
+    # waits minutes between its attempts.
+    local image
+    while read -r image; do
+        for _ in {1..20}; do
+            ! docker exec "$cluster-control-plane" crictl pull "$image" || break
+            sleep 15
+        done
+    done < <(grep -rhoE 'public\.ecr\.aws/[a-z0-9/._:-]+' deploy/workloads test/e2e | sort -u)
     if [ "$published" = 1 ]; then
         scripts/ci/node-registry-auth.sh "$cluster"
         return
