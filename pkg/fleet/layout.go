@@ -49,7 +49,8 @@ func (f *Fleet) Trays() []Tray {
 }
 
 // SwitchTray moves the tray holding GPU i to another profile. Only the
-// API state changes: the rendered tree keeps the node's startup profile.
+// API state changes: the rendered tree keeps the running profile, whose cards
+// go on in the background, healthy and idle.
 func (f *Fleet) SwitchTray(i int, slug string) ([]GPU, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -61,8 +62,12 @@ func (f *Fleet) SwitchTray(i int, slug string) ([]GPU, bool) {
 	first := i / size * size
 	last := min(first+size, len(f.gpus))
 	c := p.Card
+	cards := FromProfile(f.profiles[f.slug], f.slug)
 	for j := first; j < last; j++ {
 		g := &f.gpus[j]
+		if !g.virtual {
+			f.hidden = append(f.hidden, cards[j])
+		}
 		g.DeviceID, g.ComputeUnits, g.GFXTarget = c.Device, c.Compute.CUs, c.GFXTarget
 		g.GFXMaxMHz, g.MemMaxMHz = c.Clocks.GFXMax, c.Clocks.MemMax
 		g.Name, g.Architecture, g.Partition, g.Profile = c.Name, c.Architecture, c.Partition.Compute, slug
@@ -104,7 +109,8 @@ func LookupMode(name string) (Mode, bool) {
 
 // SetMode shows every card as m.Slices entries. It is display state: the
 // entries are derived from the running profile each time, so modes never
-// compound, and nothing schedulable changes.
+// compound, and nothing schedulable changes. The rendered tree goes on
+// showing the whole cards, healthy and idle.
 func (f *Fleet) SetMode(m Mode) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -130,5 +136,8 @@ func (f *Fleet) SetMode(m Mode) {
 			gpus = append(gpus, g)
 		}
 	}
-	f.gpus = gpus
+	f.gpus, f.hidden = gpus, nil
+	if n > 1 {
+		f.hidden = cards
+	}
 }

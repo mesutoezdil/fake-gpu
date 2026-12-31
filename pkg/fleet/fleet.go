@@ -48,6 +48,7 @@ type Fleet struct {
 	operations sync.Mutex
 	mu         sync.RWMutex
 	gpus       []GPU
+	hidden     []GPU  // cards behind virtual entries; the rendered tree shows them
 	slug       string // running profile; a switched tray shows another
 	sys        System
 	profiles   map[string]*profile.Profile
@@ -348,7 +349,7 @@ func (f *Fleet) Switch(slug string) ([]GPU, *profile.Profile, bool) {
 	if !ok {
 		return nil, nil, false
 	}
-	f.gpus, f.slug = FromProfile(p, slug), slug
+	f.gpus, f.hidden, f.slug = FromProfile(p, slug), nil, slug
 	f.sys.Profile, f.sys.Driver, f.sys.ROCm, f.sys.AMDSMI = p.Card.Name, p.Software.Driver, p.Software.ROCm, p.Software.AMDSMI
 	return append([]GPU(nil), f.gpus...), p, true
 }

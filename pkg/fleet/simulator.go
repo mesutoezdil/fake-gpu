@@ -91,8 +91,14 @@ func (s *Simulator) step() {
 	f := s.fleet
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	all := make([]*GPU, 0, len(f.gpus)+len(f.hidden))
 	for i := range f.gpus {
-		g := &f.gpus[i]
+		all = append(all, &f.gpus[i])
+	}
+	for i := range f.hidden {
+		all = append(all, &f.hidden[i])
+	}
+	for _, g := range all {
 		if g.Status != Crashed {
 			s.hold(g, s.hip)
 			s.load(g)
@@ -102,8 +108,8 @@ func (s *Simulator) step() {
 		}
 	}
 	if s.OnTick != nil {
-		for i := range f.gpus {
-			s.OnTick(&f.gpus[i])
+		for _, g := range all {
+			s.OnTick(g)
 		}
 	}
 }

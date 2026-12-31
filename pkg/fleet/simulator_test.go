@@ -81,6 +81,39 @@ func TestTelemetrySpansTheProfileRange(t *testing.T) {
 	}
 }
 
+// The files describe whole cards, so those keep ticking behind a view of
+// partitions or of another model.
+func TestCardsTickBehindVirtualEntries(t *testing.T) {
+	f, _ := mi300x(t)
+	s := seeded(f)
+	cpx, _ := LookupMode("CPX")
+	for name, view := range map[string]func(){
+		"partitions":           func() { f.SetMode(cpx) },
+		"tray":                 func() { f.SwitchTray(0, "mi210") },
+		"tray of partitions":   func() { f.SetMode(cpx); f.SwitchTray(0, "mi210") },
+		"tray switched twice":  func() { f.SwitchTray(0, "mi210"); f.SwitchTray(0, "mi250x") },
+		"partitions and whole": func() { f.SetMode(cpx); f.SetMode(Modes[0]) },
+		"profile switch":       func() { f.SetMode(cpx); f.Switch("mi300x") },
+	} {
+		f.Switch("mi300x")
+		must(t)(f.Crash(4))
+		view()
+		seen := map[int]int{}
+		s.OnTick = func(g *GPU) {
+			if !g.Virtual() {
+				seen[g.Index]++
+				if g.Status != Healthy || g.Profile != "mi300x" {
+					t.Errorf("%s: card %d is %s on %s", name, g.Index, g.Status, g.Profile)
+				}
+			}
+		}
+		s.Step()
+		if len(seen) != 8 || seen[4] != 1 {
+			t.Errorf("%s: ticks per card %v", name, seen)
+		}
+	}
+}
+
 func TestBusyHoldsRequestedLoad(t *testing.T) {
 	f, _ := mi300x(t)
 	s := seeded(f)
