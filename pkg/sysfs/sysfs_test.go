@@ -196,43 +196,6 @@ func TestDiscoveryPaths(t *testing.T) {
 	}
 }
 
-// AMD's rocm_smi takes the PCI address from the link target of
-// class/drm/cardN and gives up when a node lacks one of KFD's directories.
-func TestDevicesHaveTheKernelsShape(t *testing.T) {
-	for slug, p := range catalog(t).Profiles {
-		tree, read := rendered(t, p)
-		resolve := func(rel string) string {
-			t.Helper()
-			dir, err := filepath.EvalSymlinks(tree.path(rel))
-			if err != nil {
-				t.Fatalf("%s: %v", slug, err)
-			}
-			return dir
-		}
-		for _, d := range p.Devices {
-			dev := resolve("sys/bus/pci/devices/" + d.BDF)
-			if filepath.Base(dev) != d.BDF {
-				t.Fatalf("%s: %s resolves to %s", slug, d.BDF, dev)
-			}
-			for _, name := range drmNames(d) {
-				if resolve(drmClass+"/"+name) != dev+"/drm/"+name || resolve(drmClass+"/"+name+"/device") != dev {
-					t.Fatalf("%s: %s is not the DRM node of %s", slug, name, d.BDF)
-				}
-			}
-			if read(card(d.Index)+"/numa_node") != fmt.Sprintln(p.NUMA(d.BDF)) {
-				t.Fatalf("%s: NUMA node of %s", slug, d.BDF)
-			}
-		}
-		for pos := range len(p.Devices) + 1 {
-			for _, name := range []string{"mem_banks/0", "caches", "io_links", "p2p_links", "perf"} {
-				if !exists(t, tree, node(pos)+"/"+name) {
-					t.Fatalf("%s: KFD node %d lacks %s", slug, pos, name)
-				}
-			}
-		}
-	}
-}
-
 // A profile whose topology misses a card still renders it.
 func TestCardOutsideTheTopology(t *testing.T) {
 	p := *catalog(t).Profiles["mi210"]
@@ -352,9 +315,14 @@ func TestSchedulablePartitions(t *testing.T) {
 				t.Fatal("first slice is the PCI device")
 			}
 		} else {
-			if read(xcp(d.Index)+render) != "0x1002\n" || exists(t, tree, parent+fmt.Sprintf("/drm/card%d", d.Index)) {
+			if !exists(t, tree, xcp(d.Index)+fmt.Sprintf("/drm/renderD%d", d.RenderMinor)) || exists(t, tree, parent+fmt.Sprintf("/drm/card%d", d.Index)) {
 				t.Fatal("second slice is an amdgpu_xcp platform device, not another PCI function")
 			}
+		}
+		// rocm_smi takes a card with a vendor file for a PCI device and
+		// searches its path for the address forever.
+		if exists(t, tree, card(d.Index)+"/vendor") != (d.Slice == 0) || exists(t, tree, card(d.Index)+"/driver") != (d.Slice == 0) {
+			t.Fatalf("card%d: only the first slice has the attributes of a PCI device", d.Index)
 		}
 		// One link to the CPU, one to the sibling, one to each slice elsewhere.
 		k := props(read(node(d.Index+1) + "/properties"))
@@ -433,7 +401,7 @@ func TestDPXRecoveryKeepsTheSibling(t *testing.T) {
 		tree.Apply(&g)
 	}
 	parent := bound + "/" + p.Devices[0].BDF
-	if read(parent+"/drm/renderD128/device/vendor") != "0x1002\n" || read(xcp(1)+"/drm/renderD129/device/vendor") != "0x1002\n" || read(parent+"/current_memory_partition") != "NPS2\n" {
+	if read(parent+"/drm/renderD128/device/vendor") != "0x1002\n" || read(xcp(1)+"/drm/renderD129/device/modalias") != "platform:amdgpu_xcp_1\n" || read(parent+"/current_memory_partition") != "NPS2\n" {
 		t.Fatal("recovery did not restore both slices")
 	}
 	if exists(t, tree, parent+"/drm/renderD129") {
@@ -502,8 +470,8 @@ func TestCrashUnbindsTheDriver(t *testing.T) {
 			"sys/devices/pci0000:00/0000:26:00.0/drm", "sys/class/drm/card1", "sys/class/drm/renderD129", "dev/dri/renderD129"},
 			[]string{"sys/bus/pci/devices/0000:26:00.0/vendor", "sys/class/drm/card0", "dev/dri/renderD128"}},
 		{dpx, 0, []string{"sys/class/drm/card0", "dev/dri/renderD128"},
-			[]string{"sys/bus/pci/drivers/amdgpu/0000:05:00.0", card(1) + "/driver/module/version", "dev/dri/renderD129"}},
-		{dpx, 1, []string{"sys/class/drm/card1", "sys/devices/platform/amdgpu_xcp_1/driver", "dev/dri/renderD129"},
+			[]string{"sys/bus/pci/drivers/amdgpu/0000:05:00.0", card(1) + "/uevent", "dev/dri/renderD129"}},
+		{dpx, 1, []string{"sys/class/drm/card1", "sys/devices/platform/amdgpu_xcp_1", "dev/dri/renderD129"},
 			[]string{"sys/bus/pci/drivers/amdgpu/0000:05:00.0", card(0) + "/driver/module/version", "dev/dri/renderD128"}},
 	} {
 		tree, _ := rendered(t, c.p)

@@ -70,6 +70,9 @@ func build(p *profile.Profile) (*layout, error) {
 		return nil, err
 	}
 	for _, d := range p.Devices {
+		if d.Slice > 0 {
+			continue // its attributes are those of the card, on the PCI device
+		}
 		if err := drm(l, p, d); err != nil {
 			return nil, err
 		}
@@ -264,10 +267,8 @@ func drm(l *layout, p *profile.Profile, d profile.Device) error {
 		return err
 	}
 	dir := home(p, d)
-	if d.Slice == 0 {
-		l.link("sys/bus/pci/devices/"+d.BDF, dir)
-		l.line(dir+"/class", "0x038000")
-	}
+	l.link("sys/bus/pci/devices/"+d.BDF, dir)
+	l.line(dir+"/class", "0x038000")
 	l.line(dir+"/vendor", hex4(c.Vendor))
 	l.line(dir+"/device", hex4(c.Device))
 	l.line(dir+"/numa_node", fmt.Sprint(p.NUMA(d.BDF)))
@@ -385,19 +386,25 @@ func driver(l *layout, p *profile.Profile) {
 // the DRM nodes and the module's driver entry. AMD's device plugin walks
 // pci:amdgpu/<BDF>/drm/cardN/device/vendor and wants 0x1002 there. That entry
 // is a copy, not a link into sys/devices: workloads get sys/module/amdgpu
-// mounted on its own. A partition other than the first is an amdgpu_xcp
-// platform device and has no entry.
+// mounted on its own.
+//
+// A partition other than the first is an amdgpu_xcp platform device: DRM
+// nodes, no driver and no amdgpu attribute. rocm_smi tells the two apart by
+// the missing vendor file.
 func bind(l *layout, p *profile.Profile, d profile.Device) {
 	c := p.Card
 	dev := home(p, d)
-	l.link(dev+"/driver", pciDrv)
 	for _, name := range drmNames(d) {
 		l.link(drmClass+"/"+name, dev+"/drm/"+name)
 		l.link(dev+"/drm/"+name+"/device", dev)
 	}
 	if d.Slice > 0 {
+		alias := "platform:" + path.Base(dev)
+		l.line(dev+"/modalias", alias)
+		l.line(dev+"/uevent", "MODALIAS="+alias)
 		return
 	}
+	l.link(dev+"/driver", pciDrv)
 	l.link(pciDrv+"/"+d.BDF, dev)
 	dir := bound + "/" + d.BDF
 	l.line(dir+"/numa_node", fmt.Sprint(p.NUMA(d.BDF)))

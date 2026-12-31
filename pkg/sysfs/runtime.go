@@ -52,6 +52,9 @@ func (t *Tree) Telemetry(g *fleet.GPU) error {
 }
 
 func (t *Tree) telemetry(g *fleet.GPU, d profile.Device) error {
+	if d.Slice > 0 {
+		return nil // the card's sensors are on its first partition
+	}
 	dir := t.path(home(t.prof, d))
 	clocks := t.prof.Card.Clocks
 	// Hotspot and memory run 6 above and 4 below edge, as in libamd_smi.so.
@@ -107,19 +110,10 @@ func (t *Tree) Apply(g *fleet.GPU) error {
 	if err := writeFile(t.path(ras+"/ecc_uncorrectable"), fmt.Sprintf("%d\n", g.ECCErrors)); err != nil {
 		return err
 	}
-	// The two files above are the mock's own, read by its libdrm. This is the
-	// driver's counter, which rocm_smi reads.
-	dev := t.path(home(t.prof, d))
-	if err := writeFile(dev+"/ras/umc_err_count", errCount(uint64(g.ECCErrors), t.prof.Card.ECC.Correctable)); err != nil {
-		return err
-	}
-	// amdgpu lists retired pages as "pfn : size : flags"; R is reserved.
-	var pages strings.Builder
-	for i := range min(g.RetiredPages, MaxBadPages) {
-		fmt.Fprintf(&pages, "0x%08x : 0x00001000 : R\n", 0x1000+i)
-	}
-	if err := writeFile(dev+"/ras/gpu_vram_bad_pages", pages.String()); err != nil {
-		return err
+	if d.Slice == 0 {
+		if err := t.driverRAS(g, d); err != nil {
+			return err
+		}
 	}
 	if err := t.setXGMI(d, g.Status == fleet.XGMIDown || g.Status == fleet.Crashed); err != nil {
 		return err
@@ -133,12 +127,27 @@ func (t *Tree) Apply(g *fleet.GPU) error {
 	return t.replug(d)
 }
 
+// driverRAS writes the driver's own error files, which rocm_smi reads. The
+// ones under the KFD node are the mock's, read by its libdrm.
+func (t *Tree) driverRAS(g *fleet.GPU, d profile.Device) error {
+	dev := t.path(home(t.prof, d))
+	if err := writeFile(dev+"/ras/umc_err_count", errCount(uint64(g.ECCErrors), t.prof.Card.ECC.Correctable)); err != nil {
+		return err
+	}
+	// amdgpu lists retired pages as "pfn : size : flags"; R is reserved.
+	var pages strings.Builder
+	for i := range min(g.RetiredPages, MaxBadPages) {
+		fmt.Fprintf(&pages, "0x%08x : 0x00001000 : R\n", 0x1000+i)
+	}
+	return writeFile(dev+"/ras/gpu_vram_bad_pages", pages.String())
+}
+
 // binding is the directory whose presence tells AMD's device plugin and DRA
 // driver that amdgpu drives the device.
 func (t *Tree) binding(d profile.Device) string {
 	switch {
 	case d.Slice > 0:
-		return xcp(d.Index) + "/drm"
+		return xcp(d.Index)
 	case t.prof.Card.Partition.Compute == "DPX":
 		return bound + "/" + d.BDF + "/drm" // keep the parent while its sibling lives
 	}
@@ -153,10 +162,7 @@ func (t *Tree) attached(d profile.Device) []string {
 	for _, name := range drmNames(d) {
 		paths = append(paths, drmClass+"/"+name)
 	}
-	switch {
-	case d.Slice > 0:
-		paths = append(paths, dev+"/driver")
-	case t.prof.Card.Partition.Compute != "DPX": // else the siblings need them
+	if t.prof.Card.Partition.Compute != "DPX" { // else the siblings need them
 		paths = append(paths, dev+"/driver", pciDrv+"/"+d.BDF)
 	}
 	return paths
@@ -241,8 +247,10 @@ func (t *Tree) setXGMI(card profile.Device, down bool) error {
 	if down {
 		flag = "1"
 	}
-	if err := writeFile(t.path(home(p, card)+"/xgmi_error"), flag+"\n"); err != nil {
-		return err
+	if card.Slice == 0 {
+		if err := writeFile(t.path(home(p, card)+"/xgmi_error"), flag+"\n"); err != nil {
+			return err
+		}
 	}
 	for pos, d := range p.Devices {
 		for i, peer := range peers(p, d) {
