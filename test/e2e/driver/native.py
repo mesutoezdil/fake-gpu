@@ -20,8 +20,8 @@ def container(*args):
     return e2e.run([RUNTIME, *args]).stdout
 
 
-def api(path):
-    return e2e.http_json('http://127.0.0.1:' + PORT + path, timeout=10)
+def api(path, post=False):
+    return e2e.http_json('http://127.0.0.1:' + PORT + path, method='POST' if post else None, timeout=10)
 
 
 def wait_ready():
@@ -44,7 +44,7 @@ def main():
     try:
         wait_ready()
         for profile in PROFILES:
-            api('/api/profiles/switch?profile=' + profile)
+            api('/api/profiles/switch?profile=' + profile, post=True)
             gpus = api('/api/gpus')['gpus']
             assert gpus, profile + ': empty fleet'
             for i in range(len(gpus)):
@@ -53,10 +53,10 @@ def main():
                 smi = container('exec', NAME, 'cat', f'{ROOT}/smi/gpu{i}').splitlines()
                 probe(i, int(props['simd_count']) // int(props['simd_per_cu']), int(props['local_mem_size']), smi[1])
             e2e.ok('all native devices and libdrm capacity: ' + profile)
-        api('/api/profiles/switch?profile=mi300x')
-        api('/api/actions/crash?gpu=0')
+        api('/api/profiles/switch?profile=mi300x', post=True)
+        api('/api/actions/crash?gpu=0', post=True)
         probe(0, *MI300X, unavailable=True)
-        api('/api/actions/recover?gpu=0')
+        api('/api/actions/recover?gpu=0', post=True)
         probe(0, *MI300X)
         e2e.ok('dashboard fault/recovery preserves CUSE-backed devices')
         # Abrupt provider loss leaves no falsely successful open. Restart recreates
