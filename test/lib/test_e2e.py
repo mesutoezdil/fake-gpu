@@ -38,6 +38,17 @@ class RunTest(unittest.TestCase):
     def test_unchecked_failure_returns_result(self):
         self.assertEqual(e2e.run(['sh', '-c', 'exit 4'], check=False).returncode, 4)
 
+    def test_does_not_wait_for_the_callers_stdin(self):
+        read, write = os.pipe()
+        saved = os.dup(0)
+        os.dup2(read, 0)
+        try:
+            self.assertEqual(e2e.run(['cat'], timeout=5).stdout, '')
+        finally:
+            os.dup2(saved, 0)
+            for fd in (read, write, saved):
+                os.close(fd)
+
     def test_timeout_is_a_command_error(self):
         with self.assertRaises(e2e.CommandError) as caught:
             e2e.run(['sleep', '5'], timeout=0.2)

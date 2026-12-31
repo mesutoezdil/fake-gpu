@@ -39,9 +39,12 @@ TRANSIENT = (AssertionError, LookupError, OSError, ValueError, CommandError)
 
 
 def run(args, *, input=None, check=True, timeout=COMMAND_TIMEOUT):
-    """Run a command, capture text output, raise CommandError on failure."""
+    """Run a command, capture text output, raise CommandError on failure.
+
+    Without input its stdin is empty, so nothing waits for the caller's.
+    """
     try:
-        result = subprocess.run(list(args), input=input, capture_output=True, text=True,
+        result = subprocess.run(list(args), input=input or '', capture_output=True, text=True,
                                 timeout=timeout, check=False)
     except subprocess.TimeoutExpired as error:
         raise CommandError(args, f'timed out after {timeout:g}s') from error
