@@ -1,107 +1,182 @@
-// SPDX-License-Identifier: AGPL-3.0-only
-// Package mockdriver supplies optional openable devices. It does not emulate
-// the AMD kernel driver: unsupported reads/writes/ioctls fail explicitly.
+// Package mockdriver backs /dev/kfd and the DRM nodes with character devices
+// that can really be opened. Each one is a CUSE device served by its own
+// helper process (native/device.c), all under one major the kernel hands out.
+//
+// A device appears in two places: staged under root/dev, where allocators and
+// CDI find it, and in the host's /dev. Everything needed to clean up after a
+// killed agent is read back from the kernel and from root/device-major, which
+// native/drm.c also reads to recognise our devices.
 package mockdriver
 
 import (
-	"crypto/sha256"
+	"crypto/rand"
+	"errors"
 	"fmt"
+	"io/fs"
+	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
+	"sync/atomic"
 	"time"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 	"golang.org/x/sys/unix"
 )
 
+const (
+	drmMajor    = 226
+	firstRender = 128 // DRM's first render minor
+	maxGPUs     = 64  // DRM card minors end at 63
+	kfdMinor    = 255 // clear of both DRM ranges
+)
+
+// placeholderKFD is what the default backend creates as /dev/kfd. It has no
+// driver, but the number may belong to an unrelated one.
+var placeholderKFD = unix.Mkdev(234, 0)
+
+var gpuNode = regexp.MustCompile(`^(card|renderD)\d+$`)
+
+// endpoint is one CUSE device and the helper process serving it.
 type endpoint struct {
-	cmd   *exec.Cmd
-	done  chan struct{}
-	minor uint32
-	paths []string
+	minor    uint32
+	path     string // below /dev
+	cmd      *exec.Cmd
+	done     chan struct{} // closed when the helper has exited
+	stopping atomic.Bool
 }
 
+// stop ends the helper. The kernel unregisters the device with it.
+func (e *endpoint) stop() {
+	e.stopping.Store(true)
+	_ = e.cmd.Process.Kill()
+	<-e.done
+}
+
+// Provider owns the devices of one node.
 type Provider struct {
-	binds                         map[string]bool
-	previousMajor                 uint32
-	root, hostDev, helper, prefix string
-	major                         uint32
-	endpoints                     map[uint32]*endpoint
-	mu                            sync.Mutex
-	closing                       bool
-	Errors                        chan error
+	root, hostDev string
+	helper        string
+	prefix        string // of the CUSE device names, unique per provider
+
+	mu        sync.Mutex
+	major     uint32 // 0 until the first device is registered
+	previous  uint32 // major of the agent before this one, 0 if it shut down cleanly
+	endpoints map[uint32]*endpoint
+
+	// Errors reports a helper that exited on its own.
+	Errors chan error
 }
 
+// New checks that this node can run the backend. hostDev is where the host's
+// /dev is mounted, helper the name of the mock-device program.
 func New(root, hostDev, helper string) (*Provider, error) {
-	st, err := os.Stat("/dev/cuse")
-	if err != nil || st.Mode()&os.ModeCharDevice == 0 {
-		return nil, fmt.Errorf("CUSE backend requires host /dev/cuse; load the matching cuse kernel module")
-	}
-	if _, err := exec.LookPath(helper); err != nil {
-		return nil, err
-	}
 	if _, err := os.Stat("/sys/module/amdgpu"); err == nil {
-		return nil, fmt.Errorf("CUSE backend requires a CPU-only node without the real amdgpu module")
+		return nil, errors.New("this node runs the real amdgpu driver; the CUSE backend needs a node without it")
 	}
-	abs, err := filepath.Abs(root)
+	if _, err := os.Stat("/dev/cuse"); err != nil {
+		return nil, fmt.Errorf("the CUSE backend needs the cuse kernel module on the host: %w", err)
+	}
+	program, err := exec.LookPath(helper)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("the CUSE backend needs the driver image: %w", err)
 	}
-	hostname, err := os.Hostname()
-	if err != nil {
-		return nil, err
+	p := &Provider{
+		root:      root,
+		hostDev:   hostDev,
+		helper:    program,
+		prefix:    "fake-gpu-" + strings.ToLower(rand.Text()[:12]),
+		endpoints: map[uint32]*endpoint{},
+		Errors:    make(chan error, 1),
 	}
-	hash := sha256.Sum256([]byte(hostname + ":" + abs))
-	var previous uint32
-	if data, err := os.ReadFile(filepath.Join(abs, "device-major")); err == nil {
-		_, _ = fmt.Sscan(string(data), &previous)
+	if data, err := os.ReadFile(p.majorFile()); err == nil {
+		major, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", p.majorFile(), err)
+		}
+		p.previous = uint32(major)
 	}
-	return &Provider{binds: make(map[string]bool), previousMajor: previous, root: abs, hostDev: hostDev, helper: helper, prefix: fmt.Sprintf("amd-mock-%x", hash[:6]), endpoints: make(map[uint32]*endpoint), Errors: make(chan error, 1)}, nil
+	return p, nil
 }
 
-// Reconcile supports the main renderer's physical and fixed partition inventory.
-// Registration is kernel-backed; majors are never guessed or borrowed from a
-// real GPU. One major is reserved by KFD and shared by all this provider's nodes.
+// Reconcile makes the devices match the profile: it starts what is missing,
+// stops what is gone, and restores every node.
 func (p *Provider) Reconcile(prof *profile.Profile) error {
+	want := map[uint32]string{kfdMinor: "kfd"}
+	for i, d := range prof.Devices {
+		if d.Index != i || d.RenderMinor != firstRender+i || i >= maxGPUs {
+			return fmt.Errorf("GPU %d with render minor %d: the CUSE backend needs contiguous GPUs, index 0 at render minor %d, and at most %d",
+				d.Index, d.RenderMinor, firstRender, maxGPUs)
+		}
+		want[uint32(i)] = fmt.Sprintf("dri/card%d", i)
+		want[uint32(firstRender+i)] = fmt.Sprintf("dri/renderD%d", firstRender+i)
+	}
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	wanted := map[uint32][]string{255: {"kfd"}}
-	for _, dev := range prof.Devices {
-		if dev.Index < 0 || dev.Index >= 64 || dev.RenderMinor != 128+dev.Index {
-			return fmt.Errorf("CUSE requires contiguous DRM indices below 64")
-		}
-		wanted[uint32(dev.Index)] = []string{fmt.Sprintf("dri/card%d", dev.Index)}
-		wanted[uint32(dev.RenderMinor)] = []string{fmt.Sprintf("dri/renderD%d", dev.RenderMinor)}
-	}
-	if _, ok := p.endpoints[255]; !ok {
-		if err := p.start(255, wanted[255]); err != nil {
-			return err
+	for minor, e := range p.endpoints {
+		if want[minor] == "" {
+			e.stop()
+			delete(p.endpoints, minor)
 		}
 	}
-	// Persist ownership before publishing more nodes, so even a partially
-	// failed startup can reclaim its own stale endpoints on the next attempt.
-	if err := p.writeMajor(); err != nil {
-		return err
-	}
-	for minor, paths := range wanted {
-		if _, ok := p.endpoints[minor]; !ok {
-			if err := p.start(minor, paths); err != nil {
+	for _, minor := range slices.Sorted(maps.Keys(want)) {
+		if p.endpoints[minor] == nil {
+			if err := p.start(minor, want[minor]); err != nil {
 				return err
 			}
 		}
 	}
-	for minor, e := range p.endpoints {
-		if _, ok := wanted[minor]; !ok {
-			p.stop(e)
-			delete(p.endpoints, minor)
-		}
+	if err := p.writeMajor(); err != nil {
+		return err
 	}
 	for _, e := range p.endpoints {
+		if err := p.nodes(e); err != nil {
+			return err
+		}
+	}
+	if err := p.sweep(); err != nil {
+		return err
+	}
+	log.Printf("CUSE backend: %d devices on major %d", len(p.endpoints), p.major)
+	return nil
+}
+
+// RemoveDevice takes a crashed GPU out of the host's /dev. The staged nodes
+// stay, and so does a node that covers a real one: uncovering that would hand
+// workloads the wrong device.
+func (p *Provider) RemoveDevice(index int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	gpu, err := p.gpu(index)
+	if err != nil {
+		return err
+	}
+	for _, e := range gpu {
+		if path := filepath.Join(p.hostDev, e.path); !isMountpoint(path) {
+			if _, err := p.clear(path); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// RestoreDevice undoes RemoveDevice.
+func (p *Provider) RestoreDevice(index int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	gpu, err := p.gpu(index)
+	if err != nil {
+		return err
+	}
+	for _, e := range gpu {
 		if err := p.nodes(e); err != nil {
 			return err
 		}
@@ -109,166 +184,130 @@ func (p *Provider) Reconcile(prof *profile.Profile) error {
 	return nil
 }
 
-func (p *Provider) writeMajor() error {
-	path := filepath.Join(p.root, "device-major")
-	if err := os.WriteFile(path+".tmp", []byte(fmt.Sprintln(p.major)), 0644); err != nil {
-		return err
+// Close stops every device and removes its nodes.
+func (p *Provider) Close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for minor, e := range p.endpoints {
+		e.stop()
+		delete(p.endpoints, minor)
+		if err := p.remove(e.path); err != nil {
+			log.Printf("warning: CUSE backend: %v", err)
+		}
 	}
-	return os.Rename(path+".tmp", path)
+	os.Remove(p.majorFile())
 }
 
-func (p *Provider) start(minor uint32, paths []string) error {
+// gpu returns the card and render endpoints of a GPU.
+func (p *Provider) gpu(index int) ([]*endpoint, error) {
+	if index >= 0 && index < maxGPUs {
+		card, render := p.endpoints[uint32(index)], p.endpoints[uint32(firstRender+index)]
+		if card != nil && render != nil {
+			return []*endpoint{card, render}, nil
+		}
+	}
+	return nil, fmt.Errorf("no CUSE endpoint for GPU %d", index)
+}
+
+// start runs a helper and waits until the kernel lists its device. The first
+// one gets a major from the kernel; the others join it.
+func (p *Provider) start(minor uint32, path string) error {
 	name := fmt.Sprintf("%s-%d", p.prefix, minor)
 	cmd := exec.Command(p.helper, name, strconv.Itoa(int(p.major)), strconv.Itoa(int(minor)))
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	e := &endpoint{cmd: cmd, done: make(chan struct{}), minor: minor, paths: paths}
-	p.endpoints[minor] = e
+	e := &endpoint{minor: minor, path: path, cmd: cmd, done: make(chan struct{})}
 	go func() {
 		err := cmd.Wait()
 		close(e.done)
-		p.mu.Lock()
-		expected := p.closing || p.endpoints[minor] != e
-		p.mu.Unlock()
-		if !expected {
+		if !e.stopping.Load() {
 			select {
-			case p.Errors <- fmt.Errorf("CUSE endpoint %s exited: %v", name, err):
-			default:
+			case p.Errors <- fmt.Errorf("CUSE helper for %s exited: %v", path, err):
+			default: // one report is enough to end the agent
 			}
 		}
 	}()
-	for i := 0; i < 100; i++ {
-		data, err := os.ReadFile(filepath.Join("/sys/class/cuse", name, "dev"))
-		if err == nil {
-			var major, registeredMinor uint32
-			if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d:%d", &major, &registeredMinor); err != nil {
-				return err
+
+	deadline := time.After(10 * time.Second)
+	for {
+		if data, err := os.ReadFile("/sys/class/cuse/" + name + "/dev"); err == nil {
+			if _, err := fmt.Sscanf(string(data), "%d:", &p.major); err != nil {
+				e.stop()
+				return fmt.Errorf("CUSE device number %q: %w", data, err)
 			}
-			if registeredMinor != minor || (p.major != 0 && p.major != major) {
-				return fmt.Errorf("unexpected CUSE registration %s", data)
-			}
-			p.major = major
+			p.endpoints[minor] = e
 			return nil
 		}
 		select {
 		case <-e.done:
-			return fmt.Errorf("CUSE endpoint %s failed to register", name)
-		default:
+			return fmt.Errorf("CUSE helper for %s could not register the device", path)
+		case <-deadline:
+			e.stop()
+			return fmt.Errorf("the kernel did not register the CUSE device for %s", path)
+		case <-time.After(5 * time.Millisecond):
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
-	return fmt.Errorf("CUSE registration timed out: %s", name)
 }
 
+func (p *Provider) majorFile() string { return filepath.Join(p.root, "device-major") }
+
+func (p *Provider) writeMajor() error {
+	tmp := p.majorFile() + ".tmp"
+	if err := os.WriteFile(tmp, []byte(fmt.Sprintf("%d\n", p.major)), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p.majorFile())
+}
+
+// nodes puts both nodes of an endpoint in place. On the host, a live DRM node
+// (the virtual display of a VM, say) is covered with a bind mount rather than
+// replaced; any other live device is left alone and is an error.
 func (p *Provider) nodes(e *endpoint) error {
-	for _, rel := range e.paths {
-		for _, base := range []string{filepath.Join(p.root, "dev"), p.hostDev} {
-			path := filepath.Join(base, rel)
-			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-				return err
-			}
-			var st unix.Stat_t
-			if err := unix.Lstat(path, &st); err == nil {
-				if st.Mode&unix.S_IFMT == unix.S_IFCHR && uint64(st.Rdev) == unix.Mkdev(p.major, e.minor) {
-					if base == p.hostDev && p.previousMajor == p.major && isMountpoint(path) {
-						p.binds[path] = true
-					}
-					continue
-				}
-				if base == p.hostDev && st.Mode&unix.S_IFMT == unix.S_IFCHR {
-					oldMajor := unix.Major(uint64(st.Rdev))
-					if oldMajor == p.previousMajor && isMountpoint(path) {
-						if err := unix.Unmount(path, unix.MNT_DETACH); err != nil {
-							return err
-						}
-						delete(p.binds, path)
-						if err := unix.Lstat(path, &st); err != nil {
-							return err
-						}
-						oldMajor = unix.Major(uint64(st.Rdev))
-					}
-					if oldMajor == 226 {
-						// Preserve virtual display devices inherited by a privileged Kind node.
-						// Bind only within the node's device mount namespace, never unlink them.
-						source := filepath.Join(p.root, "dev", rel)
-						if err := unix.Mount(source, path, "", unix.MS_BIND, ""); err != nil {
-							return fmt.Errorf("bind CUSE device %s: %w", path, err)
-						}
-						p.binds[path] = true
-						continue
-					}
-				}
-				// Refuse an unrelated real driver device. Stale mock nodes are allowed
-				// only for main's fixed legacy numbers or this provider's current major.
-				if st.Mode&unix.S_IFMT == unix.S_IFCHR && unix.Major(uint64(st.Rdev)) != p.major && unix.Major(uint64(st.Rdev)) != 226 && unix.Major(uint64(st.Rdev)) != 234 && unix.Major(uint64(st.Rdev)) != p.previousMajor {
-					return fmt.Errorf("refusing unrelated device %s", path)
-				}
-				if st.Mode&unix.S_IFMT == unix.S_IFCHR {
-					registered := fmt.Sprintf("/sys/dev/char/%d:%d", unix.Major(uint64(st.Rdev)), unix.Minor(uint64(st.Rdev)))
-					if _, err := os.Stat(registered); err == nil {
-						return fmt.Errorf("refusing registered unrelated device %s", path)
-					}
-				}
-				if st.Mode&unix.S_IFMT == unix.S_IFCHR && base == p.hostDev {
-					if _, err := os.Stat("/sys/module/amdgpu"); err == nil {
-						return fmt.Errorf("CUSE backend requires a CPU-only node; real amdgpu module present")
-					}
-				}
-				if err := os.Remove(path); err != nil {
-					return err
-				}
-			} else if !os.IsNotExist(err) {
-				return err
-			}
-			if err := unix.Mknod(path, unix.S_IFCHR|0660, int(unix.Mkdev(p.major, e.minor))); err != nil {
-				return fmt.Errorf("mknod %s: %w", path, err)
-			}
-			if err := os.Chmod(path, 0660); err != nil {
-				return err
-			}
+	dev := unix.Mkdev(p.major, e.minor)
+	staged, host := filepath.Join(p.root, "dev", e.path), filepath.Join(p.hostDev, e.path)
+	if current, ok := charDev(staged); !ok || current != dev {
+		if err := removeFile(staged); err != nil {
+			return err
 		}
-	}
-	return nil
-}
-
-// RestoreDevice keeps crash/recovery from recreating main's legacy stat-only
-// major/minor pair. The same registered endpoints survive a simulated fault.
-func (p *Provider) RestoreDevice(index int) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, minor := range []uint32{uint32(index), uint32(128 + index)} {
-		e, ok := p.endpoints[minor]
-		if !ok {
-			return fmt.Errorf("no CUSE endpoint for GPU %d", index)
-		}
-		if err := p.nodes(e); err != nil {
+		if err := mknod(staged, dev); err != nil {
 			return err
 		}
 	}
+	if current, ok := charDev(host); ok && current == dev {
+		return nil
+	}
+	foreign, err := p.clear(host)
+	switch {
+	case err != nil:
+		return err
+	case foreign == 0:
+		return mknod(host, dev)
+	case unix.Major(foreign) != drmMajor:
+		return fmt.Errorf("refusing to replace %s: device %d:%d has a driver", host, unix.Major(foreign), unix.Minor(foreign))
+	}
+	if err := unix.Mount(staged, host, "", unix.MS_BIND, ""); err != nil {
+		return fmt.Errorf("covering %s: %w", host, err)
+	}
 	return nil
 }
 
-// RemoveDevice removes only this provider's host nodes during a simulated crash.
-// Staged CDI nodes remain backed; libdrm queries reject the unhealthy GPU.
-func (p *Provider) RemoveDevice(index int) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, minor := range []uint32{uint32(index), uint32(128 + index)} {
-		e, ok := p.endpoints[minor]
-		if !ok {
-			return fmt.Errorf("no CUSE endpoint for GPU %d", index)
+// sweep removes GPU nodes no endpoint stands behind. An agent that was killed
+// leaves them, and the next profile may have fewer GPUs.
+func (p *Provider) sweep() error {
+	keep := map[string]bool{}
+	for _, e := range p.endpoints {
+		keep[e.path] = true
+	}
+	for _, dev := range []string{filepath.Join(p.root, "dev"), p.hostDev} {
+		entries, err := os.ReadDir(filepath.Join(dev, "dri"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
-		for _, rel := range e.paths {
-			path := filepath.Join(p.hostDev, rel)
-			var st unix.Stat_t
-			if unix.Lstat(path, &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFCHR && uint64(st.Rdev) == unix.Mkdev(p.major, e.minor) {
-				if p.binds[path] {
-					continue
-				} // health is enforced by live RAS state
-				if err := os.Remove(path); err != nil {
+		for _, entry := range entries {
+			if path := "dri/" + entry.Name(); gpuNode.MatchString(entry.Name()) && !keep[path] {
+				if err := p.remove(path); err != nil {
 					return err
 				}
 			}
@@ -277,56 +316,68 @@ func (p *Provider) RemoveDevice(index int) error {
 	return nil
 }
 
-func (p *Provider) stop(e *endpoint) {
-	// Caller removes the endpoint before its waiter classifies the exit.
-	delete(p.endpoints, e.minor)
-	_ = e.cmd.Process.Signal(syscall.SIGTERM)
-	select {
-	case <-e.done:
-	case <-time.After(2 * time.Second):
-		_ = e.cmd.Process.Kill()
-		<-e.done
-	}
-	for _, rel := range e.paths {
-		for _, base := range []string{filepath.Join(p.root, "dev"), p.hostDev} {
-			path := filepath.Join(base, rel)
-			var st unix.Stat_t
-			if unix.Lstat(path, &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFCHR && uint64(st.Rdev) == unix.Mkdev(p.major, e.minor) {
-				if p.binds[path] {
-					_ = unix.Unmount(path, unix.MNT_DETACH)
-					delete(p.binds, path)
-				} else {
-					_ = os.Remove(path)
-				}
-			}
+// remove deletes the staged node, and the host node if it is ours.
+func (p *Provider) remove(path string) error {
+	_, err := p.clear(filepath.Join(p.hostDev, path))
+	return errors.Join(removeFile(filepath.Join(p.root, "dev", path)), err)
+}
+
+// clear frees a path in the host's /dev of whatever this backend, an earlier
+// agent or the default backend left there. If a live device of another driver
+// remains, clear returns its number.
+func (p *Provider) clear(path string) (foreign uint64, err error) {
+	for {
+		dev, ok := charDev(path)
+		if ok && !p.disposable(dev) {
+			return dev, nil
+		}
+		if !isMountpoint(path) {
+			return 0, removeFile(path)
+		}
+		// Detached, because a workload may still hold the device open.
+		if err := unix.Unmount(path, unix.MNT_DETACH); err != nil {
+			return 0, fmt.Errorf("uncovering %s: %w", path, err)
 		}
 	}
 }
 
-func (p *Provider) Close() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.closing = true
-	for _, e := range p.endpoints {
-		p.stop(e)
+// disposable reports whether a node with this number is ours or dead.
+func (p *Provider) disposable(dev uint64) bool {
+	major := unix.Major(dev)
+	if major == p.major || major == p.previous || dev == placeholderKFD {
+		return true
 	}
-	_ = os.Remove(filepath.Join(p.root, "device-major"))
+	_, err := os.Stat(fmt.Sprintf("/sys/dev/char/%d:%d", major, unix.Minor(dev)))
+	return errors.Is(err, fs.ErrNotExist)
 }
 
-// Only provider-owned dynamic numbers qualify for stale-mount reclamation.
+func charDev(path string) (uint64, bool) {
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFCHR {
+		return 0, false
+	}
+	return uint64(st.Rdev), true
+}
+
+func mknod(path string, dev uint64) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if err := unix.Mknod(path, unix.S_IFCHR|0o660, int(dev)); err != nil {
+		return fmt.Errorf("mknod %s: %w", path, err)
+	}
+	return nil
+}
+
+func removeFile(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func isMountpoint(path string) bool {
-	data, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		return false
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) > 4 {
-			target := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\134`, `\`).Replace(fields[4])
-			if target == path {
-				return true
-			}
-		}
-	}
-	return false
+	var st unix.Statx_t
+	err := unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, 0, &st)
+	return err == nil && st.Attributes&unix.STATX_ATTR_MOUNT_ROOT != 0
 }

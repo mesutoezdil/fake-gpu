@@ -1,46 +1,32 @@
-# Optional CUSE/libdrm image. The ordinary mock image remains lightweight.
-FROM docker.io/library/golang:1.26-bookworm AS go-builder
+# The node agent image plus the CUSE backend: the device helper, the libdrm
+# replacement it stages, and the probe the driver tests run. Debian, because
+# the libraries are loaded into glibc workloads.
+FROM golang:1.26-bookworm AS build
+RUN apt-get update && apt-get install -y --no-install-recommends libdrm-dev libfuse3-dev pkg-config
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY cmd/ cmd/
-COPY pkg/ pkg/
-RUN CGO_ENABLED=0 go build -o /out/node-agent ./cmd/node-agent && \
-    CGO_ENABLED=0 go build -o /out/nri-plugin ./cmd/nri-plugin && \
-    CGO_ENABLED=0 go build -o /out/amd-smi ./cmd/amd-smi && \
-    CGO_ENABLED=0 go build -o /out/fakegpuctl ./cmd/fakegpuctl
+COPY . .
+RUN mkdir -p /out/usr/local/bin /out/usr/lib64 /out/usr/include /out/usr/share/fake-gpu /out/etc/fake-gpu /out/opt/fake-gpu/lib
+RUN CGO_ENABLED=0 go build -o /out/usr/local/bin/ ./cmd/node-agent ./cmd/nri-plugin ./cmd/amd-smi ./cmd/fakegpuctl
+RUN make -C pkg/mocksmi && make -C pkg/hipshim
+RUN set -eux; \
+    cflags="-std=gnu11 -O2 -Wall -Wextra -Werror"; \
+    gcc $cflags -o /out/usr/local/bin/mock-device pkg/mockdriver/native/device.c $(pkg-config --cflags --libs fuse3); \
+    gcc $cflags $(pkg-config --cflags libdrm) -fPIC -fvisibility=hidden -shared -Wl,-soname,libdrm_amdgpu.so.1 \
+        -o /out/opt/fake-gpu/lib/libdrm_amdgpu.so.1 pkg/mockdriver/native/drm.c; \
+    gcc $cflags $(pkg-config --cflags libdrm) -o /out/usr/local/bin/driver-probe test/e2e/driver/probe.c \
+        /out/opt/fake-gpu/lib/libdrm_amdgpu.so.1
+RUN cp pkg/mocksmi/libamd_smi.so pkg/hipshim/libfakehip.so /out/usr/lib64/ && \
+    ln -s libamd_smi.so /out/usr/lib64/libamd_smi.so.27 && \
+    ln -s amd-smi /out/usr/local/bin/rocm-smi && \
+    cp pkg/hipshim/fakehip.h /out/usr/include/ && \
+    cp -r profiles /out/etc/fake-gpu/ && \
+    cp -r examples/scenarios /out/usr/share/fake-gpu/
 
-FROM docker.io/library/debian:bookworm-slim AS native-builder
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential libdrm-dev libfuse3-dev pkg-config && rm -rf /var/lib/apt/lists/*
-WORKDIR /src
-COPY pkg/mockdriver/native/ ./
-COPY test/e2e/driver/probe.c ./
-RUN mkdir -p /out && \
-    cc -Wall -Wextra -Werror -fPIC -shared -Wl,-soname,libdrm_amdgpu.so.1 \
-      $(pkg-config --cflags libdrm_amdgpu) drm.c -o /out/libdrm_amdgpu.so.1 && \
-    cc -Wall -Wextra -Werror $(pkg-config --cflags fuse3) device.c \
-      $(pkg-config --libs fuse3) -o /out/mock-device && \
-    cc -Wall -Wextra -Werror $(pkg-config --cflags libdrm_amdgpu) probe.c \
-      -L/out -l:libdrm_amdgpu.so.1 -Wl,-rpath,/opt/fake-gpu/lib -o /out/driver-probe
-COPY pkg/mocksmi/ /smi/
-RUN cc -shared -fPIC -O2 -Wl,-soname,libamd_smi.so.27 \
-    -Wl,--version-script=/smi/version.map \
-    /smi/mock.c /smi/unsupported.c -o /out/libamd_smi.so
-COPY pkg/hipshim/ /hip/
-RUN cc -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-soname,libfakehip.so /hip/fakehip.c -lpthread -o /out/libfakehip.so
-
-FROM docker.io/library/debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends tini libfuse3-3 wget ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-COPY --from=go-builder /out/ /usr/local/bin/
-COPY --from=native-builder /out/mock-device /out/driver-probe /usr/local/bin/
-COPY --from=native-builder /out/libdrm_amdgpu.so.1 /opt/fake-gpu/lib/
-COPY --from=native-builder /out/libamd_smi.so /usr/lib64/libamd_smi.so
-RUN ln -s libamd_smi.so /usr/lib64/libamd_smi.so.27 && ln -s amd-smi /usr/local/bin/rocm-smi
-COPY --from=native-builder /out/libfakehip.so /usr/lib64/libfakehip.so
-COPY pkg/hipshim/fakehip.h /usr/include/fakehip.h
-COPY profiles/ /etc/fake-gpu/profiles/
-COPY examples/scenarios/ /usr/share/fake-gpu/scenarios/
+FROM debian:bookworm-slim
+# wget is how the tests and the docs reach the agent API from inside the pod.
+RUN apt-get update && apt-get install -y --no-install-recommends libfuse3-3 tini wget && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/ /
 ENTRYPOINT ["tini", "--"]
 CMD ["node-agent"]
