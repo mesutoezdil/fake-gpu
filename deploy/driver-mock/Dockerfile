@@ -25,7 +25,8 @@ RUN cp pkg/mocksmi/libamd_smi.so pkg/hipshim/libfakehip.so /out/usr/lib64/ && \
     cp -r examples/scenarios /out/usr/share/fake-gpu/
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends libfuse3-3 tini && rm -rf /var/lib/apt/lists/*
+# wget is how the tests and the docs reach the agent API from inside the pod.
+RUN apt-get update && apt-get install -y --no-install-recommends libfuse3-3 tini wget && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/ /
 ENTRYPOINT ["tini", "--"]
 CMD ["node-agent"]
