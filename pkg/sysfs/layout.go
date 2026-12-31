@@ -1,6 +1,7 @@
 package sysfs
 
 import (
+	"crypto/md5"
 	"fmt"
 	"path"
 	"strings"
@@ -35,6 +36,8 @@ const (
 	bound    = module + "/drivers/pci:amdgpu"
 	pciDrv   = "sys/bus/pci/drivers/amdgpu"
 )
+
+const mi300a = 0x74a0 // PCI ID of the APU, which is wired to its own CPU cores
 
 func node(pos int) string  { return fmt.Sprintf("%s/nodes/%d", topology, pos) }
 func xcp(index int) string { return fmt.Sprintf("sys/devices/platform/amdgpu_xcp_%d", index) }
@@ -300,6 +303,9 @@ func drm(l *layout, p *profile.Profile, d profile.Device) error {
 		l.line(dir+"/xgmi_device_id", d.XGMIID)
 		l.line(dir+"/xgmi_error", "0")
 	}
+	if c.Compute.XCCs > 1 { // others have no partitions and no such files
+		partitions(l, dir, c)
+	}
 	l.file(dir+"/ras/gpu_vram_bad_pages", "")
 	mask := 0
 	if c.ECC.Enabled {
@@ -308,6 +314,28 @@ func drm(l *layout, p *profile.Profile, d profile.Device) error {
 	l.line(dir+"/ras/features", fmt.Sprintf("feature mask: 0x%x", mask))
 	l.file(dir+"/ras/umc_err_count", errCount(c.ECC.Uncorrectable, c.ECC.Correctable))
 	return nil
+}
+
+// partitions writes the current modes and those the driver offers: compute
+// modes by XCC count (amdgpu_xcp_update_supported_modes), limited to what the
+// current memory mode allows. NPS2 leaves DPX alone.
+func partitions(l *layout, dir string, c profile.Card) {
+	l.line(dir+"/current_compute_partition", c.Partition.Compute)
+	l.line(dir+"/current_memory_partition", c.Partition.Memory)
+	compute, memory := "", ""
+	switch {
+	case c.Device == mi300a: // no NPS switch on the APU, so its list is empty
+		compute = "SPX, TPX, CPX"
+	case c.GFXTarget >= 90500:
+		compute, memory = "SPX, DPX, QPX, CPX", "NPS1, NPS2"
+	default:
+		compute, memory = "SPX, DPX, QPX, CPX", "NPS1, NPS2, NPS4"
+	}
+	if c.Partition.Memory == "NPS2" {
+		compute = c.Partition.Compute
+	}
+	l.line(dir+"/available_compute_partition", compute)
+	l.line(dir+"/available_memory_partition", memory)
 }
 
 // errCount is a ras/umc_err_count file: uncorrectable, correctable and
@@ -321,9 +349,11 @@ func uevent(c profile.Card, bdf, class string) string {
 
 // driver writes the amdgpu module. amd-smi needs initstate "live", and AMD's
 // DRA driver and node labeller read the version through the driver links.
+// srcversion is a made-up hash in modpost's format, fixed per driver version.
 func driver(l *layout, p *profile.Profile) {
 	l.line(module+"/refcnt", "1")
 	l.line(module+"/version", p.Software.Driver)
+	l.line(module+"/srcversion", fmt.Sprintf("%X", md5.Sum([]byte(p.Software.Driver)))[:24])
 	l.line(module+"/initstate", "live")
 	l.link(pciDrv+"/module", module)
 }
@@ -348,8 +378,12 @@ func bind(l *layout, p *profile.Profile, d profile.Device) {
 	l.link(pciDrv+"/"+d.BDF, dev)
 	dir := bound + "/" + d.BDF
 	l.line(dir+"/numa_node", fmt.Sprint(p.NUMA(d.BDF)))
-	l.line(dir+"/current_compute_partition", c.Partition.Compute)
-	l.line(dir+"/current_memory_partition", c.Partition.Memory)
+	if c.Compute.XCCs > 1 {
+		partitions(l, dir, c)
+	} else { // the kernel has neither file here, but the plugin labels by them
+		l.line(dir+"/current_compute_partition", c.Partition.Compute)
+		l.line(dir+"/current_memory_partition", c.Partition.Memory)
+	}
 	l.line(dir+"/vendor", hex4(c.Vendor))
 	l.line(dir+"/device", hex4(c.Device))
 	l.file(dir+"/uevent", uevent(c, d.BDF, "038000"))

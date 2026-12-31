@@ -363,6 +363,42 @@ func TestSchedulablePartitions(t *testing.T) {
 	}
 }
 
+// rocm_smi reads the modes from the card, AMD's node labeller from the module
+// and only looks whether the available_* files exist.
+func TestPartitionModes(t *testing.T) {
+	c := catalog(t).Profiles
+	dpx, err := profile.Partition(c["mi300x"], "DPX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		p                                 *profile.Profile
+		current, compute, nps, memoryList string
+	}{
+		{c["mi300x"], "SPX", "SPX, DPX, QPX, CPX", "NPS1", "NPS1, NPS2, NPS4"},
+		{c["mi300a"], "SPX", "SPX, TPX, CPX", "NPS1", ""},
+		{c["mi355x"], "SPX", "SPX, DPX, QPX, CPX", "NPS1", "NPS1, NPS2"},
+		{dpx, "DPX", "DPX", "NPS2", "NPS1, NPS2, NPS4"},
+	} {
+		_, read := rendered(t, x.p)
+		for _, dir := range []string{card(0), bound + "/" + x.p.Devices[0].BDF} {
+			for name, want := range map[string]string{"current_compute_partition": x.current, "available_compute_partition": x.compute,
+				"current_memory_partition": x.nps, "available_memory_partition": x.memoryList} {
+				if got := read(dir + "/" + name); got != want+"\n" {
+					t.Errorf("%s: %s/%s = %q, want %q", x.p.Card.Name, dir, name, got, want)
+				}
+			}
+		}
+	}
+	tree, read := rendered(t, c["mi210"])
+	if exists(t, tree, bound+"/"+c["mi210"].Devices[0].BDF+"/available_compute_partition") || exists(t, tree, card(0)+"/current_compute_partition") {
+		t.Fatal("MI210 has no partitions")
+	}
+	if !regexp.MustCompile(`^[0-9A-F]{24}\n$`).MatchString(read(card(0) + "/driver/module/srcversion")) {
+		t.Fatal("module srcversion")
+	}
+}
+
 func TestDPXRecoveryKeepsTheSibling(t *testing.T) {
 	p, err := profile.Partition(catalog(t).Profiles["mi300x"], "DPX")
 	if err != nil {
