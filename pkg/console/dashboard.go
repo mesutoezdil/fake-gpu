@@ -253,7 +253,10 @@ async function post(path) {
 }
 function fire(name, index) { return post('/api/actions/' + name + '?gpu=' + index); }
 function switchFleet(slug) { if (slug) { trail = {}; return post('/api/profiles/switch?profile=' + encodeURIComponent(slug)); } }
-function switchTray(index, slug) { if (slug) { trail = {}; return post('/api/profiles/switch-tray?gpu=' + index + '&profile=' + encodeURIComponent(slug)); } }
+function switchTray(index, slug) {
+  document.activeElement.blur();   // an open selector holds back the redraw
+  if (slug) { trail = {}; return post('/api/profiles/switch-tray?gpu=' + index + '&profile=' + encodeURIComponent(slug)); }
+}
 
 (async function () {
   try { profiles = await request('/api/profiles') || []; } catch (e) { profiles = []; showError(e); }
