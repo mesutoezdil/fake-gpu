@@ -32,6 +32,16 @@ typedef enum hipMemcpyKind {
   hipMemcpyDefault = 4
 } hipMemcpyKind;
 
+// Flags of hipHostMalloc. All host memory is alike here, but HIP refuses
+// coherent and non-coherent together.
+#define hipHostMallocDefault 0x0
+#define hipHostMallocPortable 0x1
+#define hipHostMallocMapped 0x2
+#define hipHostMallocWriteCombined 0x4
+#define hipHostMallocNumaUser 0x20000000
+#define hipHostMallocCoherent 0x40000000
+#define hipHostMallocNonCoherent 0x80000000
+
 typedef int hipDevice_t;
 
 hipError_t hipInit(unsigned int flags);

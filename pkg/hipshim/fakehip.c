@@ -37,7 +37,7 @@ typedef struct {
 typedef struct block {
   void *ptr;
   size_t size;
-  int gpu;
+  int gpu; // -1 for host memory, which counts against no card
   struct block *next;
 } block_t;
 
@@ -45,7 +45,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int ready;                      // 1 once the state directory was read
 static int gpu_count;                  // devices visible to this process
 static gpu_t gpus[MAX_GPUS];           // by visible ordinal
-static block_t *blocks;                // ponytail: linked list, O(n) free; hash it if a workload holds thousands of live blocks
+static block_t *blocks;                // ponytail: linked list, O(n) lookup; hash it if a workload holds thousands of live blocks
 static int usage_fd = -1;
 static int shared_fd = -1;
 static char usage_path[512];
@@ -460,6 +460,7 @@ hipError_t hipMalloc(void **ptr, size_t size) {
   LEAVE(hipSuccess);
 }
 
+// Both frees take either kind of memory, as in HIP.
 hipError_t hipFree(void *ptr) {
   if (!ptr)
     return hipSuccess;
@@ -469,28 +470,54 @@ hipError_t hipFree(void *ptr) {
     if (b->ptr != ptr)
       continue;
     *at = b->next;
-    shared_lock(LOCK_EX);
-    gpus[b->gpu].used -= b->size;
-    munmap(b->ptr, b->size);
+    if (b->gpu < 0) {
+      free(b->ptr);
+    } else {
+      shared_lock(LOCK_EX);
+      gpus[b->gpu].used -= b->size;
+      munmap(b->ptr, b->size);
+      publish();
+      shared_lock(LOCK_UN);
+    }
     free(b);
-    publish();
-    shared_lock(LOCK_UN);
     LEAVE(hipSuccess);
   }
   LEAVE(hipErrorInvalidValue);
 }
 
+hipError_t hipHostFree(void *ptr) { return hipFree(ptr); }
+
 hipError_t hipHostMalloc(void **ptr, size_t size, unsigned int flags) {
-  (void)flags;
   if (!ptr)
     return fail(hipErrorInvalidValue);
-  *ptr = size ? malloc(size) : NULL;
-  return fail(size && !*ptr ? hipErrorOutOfMemory : hipSuccess);
+  *ptr = NULL;
+  ENTER();
+  if (size == 0)
+    LEAVE(hipSuccess);
+  if ((flags & hipHostMallocCoherent) && (flags & hipHostMallocNonCoherent))
+    LEAVE(hipErrorInvalidValue);
+  block_t *b = malloc(sizeof(*b));
+  void *mem = malloc(size);
+  if (!b || !mem) {
+    free(b);
+    free(mem);
+    LEAVE(hipErrorOutOfMemory);
+  }
+  *b = (block_t){.ptr = mem, .size = size, .gpu = -1, .next = blocks};
+  blocks = b;
+  *ptr = mem;
+  LEAVE(hipSuccess);
 }
 
-hipError_t hipHostFree(void *ptr) {
-  free(ptr);
-  return hipSuccess;
+// room returns the bytes from ptr to the end of the HIP allocation it points
+// into, or 0 for memory HIP did not allocate. Called with the lock held.
+static size_t room(const void *ptr) {
+  for (block_t *b = blocks; b; b = b->next) {
+    size_t offset = (uintptr_t)ptr - (uintptr_t)b->ptr; // wraps, so past the size, when ptr is below the block
+    if (offset < b->size)
+      return b->size - offset;
+  }
+  return 0;
 }
 
 hipError_t hipMemcpy(void *dst, const void *src, size_t n, hipMemcpyKind kind) {
@@ -498,13 +525,26 @@ hipError_t hipMemcpy(void *dst, const void *src, size_t n, hipMemcpyKind kind) {
     return fail(hipErrorInvalidValue);
   if (kind < hipMemcpyHostToHost || kind > hipMemcpyDefault)
     return fail(hipErrorInvalidValue);
+  ENTER();
+  size_t to = room(dst), from = room(src);
+  if ((to && n > to) || (from && n > from))
+    LEAVE(hipErrorInvalidValue);
+  // Between two plain host pointers only these two kinds are valid; the others
+  // need XNACK, which amdgpu leaves off by default.
+  if (!to && !from && kind != hipMemcpyHostToHost && kind != hipMemcpyDefault)
+    LEAVE(hipErrorInvalidValue);
+  pthread_mutex_unlock(&lock);
   memmove(dst, src, n); // device memory is host memory here, so every direction is one copy
   return hipSuccess;
 }
 
 hipError_t hipMemset(void *dst, int value, size_t n) {
-  if (n && !dst)
-    return fail(hipErrorInvalidValue);
+  if (n == 0)
+    return hipSuccess;
+  ENTER();
+  if (n > room(dst)) // plain host memory has no room either
+    LEAVE(hipErrorInvalidValue);
+  pthread_mutex_unlock(&lock);
   memset(dst, value, n);
   return hipSuccess;
 }

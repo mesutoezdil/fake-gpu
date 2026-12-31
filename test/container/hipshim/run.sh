@@ -27,11 +27,12 @@ CHECK='
   trap '\''rm -rf "$build"'\'' EXIT
   cd "$build"
   gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o libfakehip.so "$src/pkg/hipshim/fakehip.c" -lpthread
-  for test in alloc visibility shared fork; do
+  for test in alloc bounds visibility shared fork; do
     gcc -Wall -Wextra -Werror -I"$src/pkg/hipshim" "$src/test/container/hipshim/$test.c" -L. -lfakehip -o "$test"
   done
   export LD_LIBRARY_PATH=.
   HIP_VISIBLE_DEVICES=5,2 ./alloc
+  ./bounds
   ./fork
   env -u HIP_VISIBLE_DEVICES ./visibility 8
   HIP_VISIBLE_DEVICES= ./visibility 8
