@@ -148,9 +148,10 @@ Prometheus takes those two from the agent, as `gpu_retired_pages` and
 ## HIP memory
 
 `libfakehip.so` implements the device and memory half of the HIP runtime:
-`hipGetDeviceCount`, `hipSetDevice`, `hipMalloc`, `hipFree`, `hipMemcpy`,
-`hipMemGetInfo` and their neighbours, with the real error codes. A program
-that only allocates and copies builds against `fakehip.h` and runs here:
+`hipGetDeviceCount`, `hipGetDeviceProperties`, `hipSetDevice`, `hipMalloc`,
+`hipFree`, `hipMemcpy`, `hipMemset`, `hipMemGetInfo` and their neighbours, with
+the error codes HIP 6.4 returns. A program that only allocates and copies builds
+against `fakehip.h` and runs here:
 
 ```c
 #include <fakehip.h>
@@ -161,16 +162,35 @@ if (hipMalloc(&weights, (size_t)64 << 30) == hipErrorOutOfMemory)
 ```
 
 Device memory is host memory mapped without reservation, so 64 GiB costs
-nothing until it is written. Clients sharing a writable state directory share
-the card's VRAM limit; read-only clients enforce a per-process limit and cannot
-publish usage. The limit comes from the profile, and
-`HIP_VISIBLE_DEVICES` narrows and reorders the cards by physical index. Unset
-or empty exposes all cards; `-1` exposes none. An invalid index stops the
-list, keeping only the valid prefix; repeated indices are skipped. What a
-process holds is added to the VRAM the agent reports, so it shows in
-`amd-smi`, in sysfs and in Grafana, and it is released when the process exits
-or is killed. The agent stages the library and header under
-`/var/lib/fake-gpu/driver/usr/` for other containers to build against.
+nothing until it is written. The limit is the VRAM in the profile. Clients
+sharing a writable state directory share it; a read-only client enforces it for
+its own process and cannot publish usage. A forked child counts as a new client
+and does not inherit its parent's allocations. On a crashed card every
+allocation fails with `hipErrorOutOfMemory`.
+
+What a process holds is added to the VRAM the agent reports, so it shows in
+`amd-smi`, in sysfs and in Grafana, and it is released when the process exits or
+is killed.
+
+`ROCR_VISIBLE_DEVICES` picks cards first, and `HIP_VISIBLE_DEVICES`, or
+`CUDA_VISIBLE_DEVICES` when that is unset or empty, then narrows and reorders
+what is left. Both take indices and `GPU-<unique id>`, and both stop at the first
+invalid entry. They differ as in ROCm: an empty `ROCR_VISIBLE_DEVICES` hides
+every card while an empty `HIP_VISIBLE_DEVICES` hides none, and a repeated card
+ends the first list but is skipped in the second.
+
+`hipGetDeviceProperties` fills in name, unique ID, VRAM, compute units, clocks,
+PCI address, architecture, LDS size and wave size, plus the values HIP sets alike
+for every AMD device. The other fields are zero, among them registers, work-group
+limits, textures and caches. `gcnArchName` is the bare target, `gfx942`, without
+the `sramecc` and `xnack` suffixes. Two cards are peers when the KFD topology
+links them.
+
+The agent stages the library and header under `/var/lib/fake-gpu/driver/usr/`
+for other containers to build against. For source that includes
+`hip/hip_runtime.h`, put a file of that name on the include path with the line
+`#include <fakehip.h>` in it. AMD's `device_query` sample builds and runs that
+way.
 
 It does not run kernels. A program that calls `hipLaunchKernel` or is linked
 against the real `libamdhip64` will not load against it.
