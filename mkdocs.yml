@@ -35,7 +35,11 @@ markdown_extensions:
   - attr_list
   - md_in_html
   - pymdownx.highlight
-  - pymdownx.superfences
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
   - toc:
       permalink: true
       # Same heading anchors as GitHub, so one link works in both places.
@@ -56,15 +60,16 @@ nav:
       - Quick start: docs/getting-started.md
       - Troubleshooting: docs/troubleshooting.md
   - Guides:
-      - Which guide: docs/guides/index.md
-      - DRA: docs/guides/dra.md
+      - Install on Kubernetes: docs/guides/install.md
       - Device plugin: docs/guides/device-plugin.md
-      - Partitions of one GPU: docs/guides/partition-allocation.md
+      - DRA: docs/guides/dra.md
+      - Partitions of one card: docs/guides/partition-allocation.md
+      - Faults: docs/guides/faults.md
       - Telemetry: docs/guides/telemetry.md
+      - HIP programs: docs/guides/hip.md
       - CUSE and libdrm: docs/guides/driver-mock.md
       - OpenShift Local: docs/guides/openshift-local.md
   - Demos:
-      - Choose a demo: docs/demos.md
       - Setup: demo/README.md
       - Tiny LLM: demo/llm/README.md
       - DRA claim: demo/dra/README.md
@@ -79,9 +84,9 @@ nav:
       - Checking a demo's path: demo/EVIDENCE.md
   - Reference:
       - Architecture: docs/reference/architecture.md
-      - How it works: docs/reference/how-it-works.md
+      - API and metrics: docs/reference/api.md
       - GPU profiles: docs/reference/profiles.md
       - Simulation depth: docs/reference/simulation-depth.md
   - Contributing:
       - Testing: docs/contributing/testing.md
-      - Documentation site: docs/contributing/docs-site.md
+      - Building: docs/contributing/building.md

@@ -1,0 +1,111 @@
+# HIP programs
+
+fake-gpu cannot execute GPU code. It offers two substitutes: a library with the
+device and memory functions of HIP, for testing how a program picks cards and
+handles memory, and a way to show load on a card while a kernel runs on the CPU.
+
+## Devices and memory
+
+`libfakehip.so` enumerates the cards and allocates "device" memory from the host.
+Pages are not reserved, so a 64 GiB allocation costs nothing until it is
+written. The limit is the card's VRAM. What a process holds appears as used VRAM
+in `amd-smi`, sysfs and Grafana until it frees it or exits.
+
+There is no kernel launch and no `libamdhip64`. Programs have to be built
+against `fakehip.h`, or call the library directly. The
+[README](../../README.md#hip-memory) lists the functions, the visibility
+variables and the properties that are filled in.
+
+## In a pod
+
+`nri.enabled=true` mounts the library into every container that has a GPU, and
+sets the variables that point to it. The container runtime must have NRI on;
+containerd 2 has it by default, and so does kind.
+
+```bash
+helm upgrade fake-gpu charts/fake-gpu -n amd-mock --reuse-values \
+    --set nri.enabled=true --wait
+```
+
+This pod needs no compiler. It holds 32 GiB on the card, with the
+[device plugin](device-plugin.md) as allocator; for DRA replace `limits` with a
+[claim](dra.md#ask-for-more).
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: hip
+spec:
+  containers:
+    - name: main
+      image: public.ecr.aws/docker/library/python:3.13-slim
+      command: [python3, -u, -c]
+      args:
+        - |
+          import ctypes, signal
+          hip = ctypes.CDLL("libfakehip.so")
+          count, block = ctypes.c_int(), ctypes.c_void_p()
+          hip.hipGetDeviceCount(ctypes.byref(count))
+          error = hip.hipMalloc(ctypes.byref(block), ctypes.c_size_t(32 << 30))
+          print("devices", count.value, "hipMalloc", error)
+          signal.pause()
+      resources:
+        limits:
+          amd.com/gpu: 1
+```
+
+```text
+$ kubectl logs hip
+devices 8 hipMalloc 0
+$ kubectl -n amd-mock exec ds/fake-gpu -c node-agent -- amd-smi process
+GPU: 0
+    PROCESS_INFO:
+        NAME: N/A
+        PID: 1
+        MEMORY_USAGE:
+            GTT_MEM: N/A
+            CPU_MEM: N/A
+            VRAM_MEM: 32.0 GB
+```
+
+The library sees all cards of the node, not only the one in the container's
+`/dev/dri`, and starts with card 0. AMD's allocators set no visibility variable,
+so set `ROCR_VISIBLE_DEVICES` in the pod if the usage must land on a certain
+card.
+
+The images must use glibc; Alpine images cannot load the library.
+
+What the NRI plugin adds to a container:
+
+- `/opt/fake-gpu` with the libraries and the state of the cards, read-only except
+  for its `hip` directory.
+- `LD_LIBRARY_PATH`, `FAKE_GPU_STATE_DIR`, `MOCK_AMDSMI_STATE_DIR`,
+  `AMD_DRIVER_MOCK_ROOT` and `FAKE_GPU=1`.
+
+The annotation `fake-gpu.amd.com/inject: "false"` keeps a pod out of it.
+`fake-gpu.amd.com/devices: "true"` does the opposite: a pod without an
+allocation gets `/dev/kfd` and all render nodes. Pods in `kube-system` and in the
+namespace of the release are left alone.
+
+## Without a cluster
+
+The agent puts library and header below `/var/lib/fake-gpu/driver/usr`. A
+container that mounts the `state` volume of the Docker mode can compile and run
+against them. `test/container/hipshim/live.sh` does that, first with AMD's
+`device_query` sample, then with a client that allocates memory and is killed.
+
+## Real kernels on the CPU
+
+AMD's HIP CPU Runtime compiles HIP kernels for the CPU.
+[examples/hip-cpu](../../examples/hip-cpu/README.md) builds one, and `fakegpuctl
+exec` reports load on a card for as long as it runs:
+
+```text
+$ test/container/hipcpu/run.sh
+PASS: HIP kernel computed the right result on the CPU: saxpy ok: 16777216 elements, 400 rounds, y = 802
+PASS: card 0 reported 92 % load while the kernel ran
+PASS: card 0 went back to idle
+```
+
+The computation is real, the load is the number you asked for.

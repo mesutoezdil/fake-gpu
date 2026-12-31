@@ -1,20 +1,20 @@
-# Simulation depth by area
+# Simulation depth
 
-What each mocked surface is good for, and where it stops. "Checked by" names
-the test that fails if the surface breaks.
+What each surface does and where it stops. The last column is the test that
+fails when the surface breaks.
 
-| Area | What is simulated | What is not | Checked by |
-|---|---|---|---|
+| Surface | Simulated | Not simulated | Checked by |
+| --- | --- | --- | --- |
 | KFD topology | Node properties, memory banks, PCIe and xGMI `io_links`, link flags that follow xGMI faults | KFD ioctls, queues, process state | `go test ./pkg/sysfs`, `test/container/dra_discovery/run.sh` |
-| Device nodes | `/dev/kfd`, card and render character devices with the expected major and minor | Any working open, read or ioctl; the CUSE backend adds open and libdrm init only | `test/e2e/profile/scheduling.py`, `test/e2e/driver/` |
-| PCI and DRM sysfs | IDs, NUMA node, root complex, product name, xGMI hive, memory, clocks, hwmon, RAS and retired pages, refreshed every second | Writable attributes, fan, voltage, firmware and PCI resource files | `TestTelemetry`, `pkg/sysfs/sysfs_test.go` |
-| Kubernetes allocation | AMD device plugin capacity and health, AMD DRA driver ResourceSlices, claims, CDI injection, fixed MI300X DPX slices | Runtime partition changes as schedulable devices, continuous health without rediscovery | `test/e2e/profile/scheduling.py`, `test/e2e/dra/*.py` |
-| AMD SMI library | The calls AMD GPU Agent v1.5.2 makes: identity, power, temperature, clocks, VRAM, ECC, bad pages, xGMI error status, thermal violations | Control calls, events, profiler counters; they return `NOT_SUPPORTED` | `test/container/smi_abi/run.sh` |
-| Metrics | AMD's unmodified exporter through Prometheus and Grafana; retired pages and xGMI link state from the agent | Exporter metrics for retired pages and xGMI state (v1.5.2 has none); health service | `test/e2e/telemetry/pipeline.py`, `test/e2e/demo/presenter.py` |
-| Telemetry model | Utilization sets power, power sets temperature with lag, throttling at 100 C or on request | Fan curves, per-rail power, timing that matches a physical card | `TestTelemetryFollowsLoad`, `TestBusyHoldsRequestedLoad` |
-| Faults | Crash, overheat, ECC, throttle, page retirement, xGMI link down, with recovery | Fault timing, driver reset sequences, propagation between sibling partitions | `TestFaultsReachTheTree`, `test/e2e/profile/scheduling.py` |
-| Kernel log | One line per fault transition, opt-in. ECC, xGMI, throttling and over-temperature use the amdgpu 7.0 driver's own message formats | Page retirement, device loss and recovery, which the driver has no single line for and which are tagged `fake-gpu` | `TestKernelLog` |
-| CLI | The read commands of `amd-smi` and the show flags of `rocm-smi`, with the flags, JSON and CSV of ROCm 7.0, over the same state | Firmware, VBIOS, voltage, fan, cache, engine and link traffic values, which are N/A; write commands | `cmd/amd-smi/main_test.go` |
-| Profiles | Seven Instinct models, plus capture from a real machine | Mixed models on one node | `TestCaptureRoundTrip` |
-| HIP memory | `libfakehip.so`: device enumeration, `HIP_VISIBLE_DEVICES`, allocation against the card's VRAM limit, copies, per-process usage reported as used VRAM and released on exit or crash | Kernel launch, streams, events, managed memory, loading binaries built against `libamdhip64` | `test/container/hipshim/run.sh`, `test/container/hipshim/live.sh`, `TestHIPClientMemoryCountsAsVRAM` |
-| Compute | Nothing in fake-gpu itself. `fakegpuctl exec` reports load while a command runs, and `examples/hip-cpu` runs a HIP kernel on the CPU through the HIP CPU Runtime | GPU execution of any kind, ROCm libraries, DMA, SR-IOV; the load figure is requested, not measured | `test/container/hipcpu/run.sh`, `TestExecHoldsTheCardBusyWhileTheCommandRuns` |
+| Device nodes | `/dev/kfd`, card and render nodes with the real numbers | `open()`, unless the [CUSE image](../guides/driver-mock.md) is used; ioctls in either case | `test/e2e/profile/scheduling.py`, `test/e2e/driver/` |
+| PCI and DRM sysfs | IDs, NUMA node, root complex, product name, xGMI hive, memory, clocks, hwmon, RAS and retired pages, updated every second | Attributes that can be written, fan, voltage, firmware files, PCI resources | `TestTelemetry` in `pkg/sysfs` |
+| Allocation | AMD's device plugin and DRA driver on the mock tree, health through the device plugin, MI300X in DPX | Partition changes at run time as schedulable devices; health in the DRA driver, which has none | `test/e2e/profile/`, `test/e2e/dra/` |
+| AMD SMI library | The calls GPU Agent v1.5.2 makes: identity, power, temperature, clocks, VRAM, ECC, bad pages, xGMI errors, thermal violations | Control calls, events and profiler counters, which return "not supported" | `test/container/smi_abi/run.sh` |
+| Command line tools | The read commands of `amd-smi` and `rocm-smi` from ROCm 7.0 with their flags, JSON and CSV | Commands that change a card. Values the mock lacks, such as firmware, voltage and fan, are N/A | `cmd/amd-smi/main_test.go` |
+| Metrics | AMD's exporter unmodified, with pod labels; pages and xGMI links from the agent | Exporter metrics that need a value the mock lacks | `test/e2e/telemetry/` |
+| Load, power, heat | Load sets power, power sets temperature with a lag, throttling from 100 C | Fan curves, power per rail, the timing of any real card | `TestTelemetryFollowsLoad`, `TestBusyHoldsRequestedLoad` |
+| Faults | Crash, overheating, ECC, throttling, retired pages, xGMI link down, and recovery | Reset sequences of the driver, a fault that spreads between two halves of a card | `TestFaultsReachTheTree` |
+| Kernel log | One line per fault and recovery, if switched on | Everything else the driver logs | `TestKernelLog` |
+| Profiles | Seven Instinct models, capture from a real card | Different models on one node | `TestShippedProfiles`, `TestCaptureRoundTrip` |
+| HIP devices and memory | Enumeration, properties, visibility variables, allocation up to the card's VRAM, copies, usage per process | Kernels, streams, events, managed memory, programs linked to `libamdhip64` | `test/container/hipshim/` |
+| Computing | Nothing. [HIP on the CPU](../guides/hip.md#real-kernels-on-the-cpu) runs beside the mock, and `fakegpuctl exec` reports the load you ask for | GPU code, ROCm libraries, DMA, SR-IOV | `test/container/hipcpu/run.sh` |
