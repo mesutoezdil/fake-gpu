@@ -248,15 +248,28 @@ steps:
 	run(1, "steps: []\n")
 	run(1, "steps:\n  - {at: 0s, gpu: 99, do: throttle}\n")
 
+	for body, want := range map[string]string{
+		"steps:\n  - {at: 0s, gpu: 0, do: busy, expects: {status: crashed}}\n":                    "expects not found",
+		"steps:\n  - {at: 0s, gpu: 0, exppect: {status: crashed}}\n":                              "exppect not found",
+		"steps:\n  - {at: 0s, gpu: 0}\n":                                                          "step 1 has no do",
+		"steps:\n  - {at: 0s, gpu: 0, args: {util: \"5\"}, expect: {status: healthy}}\n":          "args but no do",
+		"steps:\n  - {at: 0s, gpu: 0, do: recover}\n---\nsteps: []\n":                             "more than one",
+		"steps:\n  - {at: -5s, gpu: 0, do: recover}\n":                                            "negative",
+		"steps:\n  - {at: 0s, gpu: 0, expect: {status: healthy}, within: -5s}\n":                  "negative",
+		"steps:\n  - {at: 20ms, gpu: 0, do: recover}\n  - {at: 0s, gpu: 0, do: no-such-action}\n": "step 2 (no-such-action)",
+	} {
+		if got := run(1, body); !strings.Contains(got, want) {
+			t.Fatalf("%q: %s", body, got)
+		}
+	}
+
 	// The shipped examples must at least parse into steps.
 	examples, _ := filepath.Glob("../../examples/scenarios/*.yaml")
 	if len(examples) < 2 {
 		t.Fatal("example scenarios missing")
 	}
 	for _, file := range examples {
-		raw, _ := os.ReadFile(file)
-		var sc scenario
-		if err := yaml.Unmarshal(raw, &sc); err != nil || len(sc.Steps) == 0 || sc.Name == "" {
+		if sc, err := loadScenario(file); err != nil || sc.Name == "" {
 			t.Fatalf("%s: %v %+v", file, err, sc)
 		}
 	}

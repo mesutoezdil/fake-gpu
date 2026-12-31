@@ -29,25 +29,53 @@ type step struct {
 	Expect map[string]string `yaml:"expect"` // field: "<op> value", e.g. temperature_c: ">= 80"
 	Files  map[string]string `yaml:"files"`  // path below the state directory: "<op> value", "~ text" or "lines N"
 	Within time.Duration     `yaml:"within"` // how long expect may take; default 30s
+	number int               // place in the file, from 1
+}
+
+// loadScenario reads a scenario and refuses anything that would not run or
+// check what its author wrote.
+func loadScenario(path string) (sc scenario, err error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return sc, err
+	}
+	defer file.Close()
+	d := yaml.NewDecoder(file)
+	d.KnownFields(true)
+	if err := d.Decode(&sc); err != nil && err != io.EOF {
+		return sc, fmt.Errorf("%s: %w", path, err)
+	}
+	if d.Decode(new(yaml.Node)) != io.EOF {
+		return sc, fmt.Errorf("%s: more than one YAML document", path)
+	}
+	if len(sc.Steps) == 0 {
+		return sc, fmt.Errorf("%s: no steps", path)
+	}
+	for i := range sc.Steps {
+		st := &sc.Steps[i]
+		st.number = i + 1
+		switch {
+		case st.Do == "" && len(st.Expect)+len(st.Files) == 0:
+			return sc, fmt.Errorf("%s: step %d has no do, expect or files", path, st.number)
+		case st.Do == "" && len(st.Args) > 0:
+			return sc, fmt.Errorf("%s: step %d has args but no do", path, st.number)
+		case st.At < 0 || st.Within < 0:
+			return sc, fmt.Errorf("%s: step %d has a negative time", path, st.number)
+		}
+	}
+	return sc, nil
 }
 
 func runScenario(client *http.Client, api, path string, out io.Writer) error {
-	data, err := os.ReadFile(path)
+	sc, err := loadScenario(path)
 	if err != nil {
 		return err
-	}
-	var sc scenario
-	if err := yaml.Unmarshal(data, &sc); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
-	}
-	if len(sc.Steps) == 0 {
-		return fmt.Errorf("%s: no steps", path)
 	}
 	sort.SliceStable(sc.Steps, func(a, b int) bool { return sc.Steps[a].At < sc.Steps[b].At })
 	fmt.Fprintf(out, "scenario: %s (%d steps)\n", sc.Name, len(sc.Steps))
 
 	start := time.Now()
-	for i, st := range sc.Steps {
+	for _, st := range sc.Steps {
 		time.Sleep(time.Until(start.Add(st.At)))
 		stamp := fmt.Sprintf("[%6.1fs] gpu %d", time.Since(start).Seconds(), st.GPU)
 		if st.Do != "" {
@@ -57,13 +85,13 @@ func runScenario(client *http.Client, api, path string, out io.Writer) error {
 			}
 			var g gpu
 			if err := call(client, http.MethodPost, api+"/api/actions/"+url.PathEscape(st.Do)+"?"+query.Encode(), &g); err != nil {
-				return fmt.Errorf("step %d (%s): %w", i+1, st.Do, err)
+				return fmt.Errorf("step %d (%s): %w", st.number, st.Do, err)
 			}
 			fmt.Fprintf(out, "%s %s -> %s\n", stamp, st.Do, g.Status)
 		}
 		if len(st.Expect)+len(st.Files) > 0 {
 			if err := await(client, api, st); err != nil {
-				return fmt.Errorf("step %d: %w", i+1, err)
+				return fmt.Errorf("step %d: %w", st.number, err)
 			}
 			all := map[string]string{}
 			for k, v := range st.Expect {
