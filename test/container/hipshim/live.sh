@@ -24,6 +24,7 @@ base=$(used)
 
 # The rocm-6.4.1 sample prints one block per card. Every MI300X links to the other seven.
 SAMPLES=https://raw.githubusercontent.com/amd/rocm-examples/3bbd2987a3b46cfd2c8348c2317042f3ad604e38
+# shellcheck disable=SC2016 # expanded by the shell in the container
 out=$("${DOCKER[@]}" run --rm -v "$P:/var/lib/fake-gpu:ro" -e "SAMPLES=$SAMPLES" docker.io/library/gcc:14 sh -ec '
   cd "$(mktemp -d)"
   driver=/var/lib/fake-gpu/driver/usr
@@ -35,10 +36,12 @@ out=$("${DOCKER[@]}" run --rm -v "$P:/var/lib/fake-gpu:ro" -e "SAMPLES=$SAMPLES"
   LD_LIBRARY_PATH=$driver/lib64 ./device_query' 2>&1) || fail "device_query failed" "$out"
 # lines PATTERN: how many lines of the sample's output match.
 lines() { grep -cE "$1" <<< "$out" || true; }
-[ "$(lines '^Name: +AMD Instinct MI300X$')" = 8 ] && [ "$(lines '^gcnArchName: +gfx942$')" = 8 ] &&
-  [ "$(lines '^totalGlobalMem: +192.00 GiB$')" = 8 ] && [ "$(lines '^peer\(s\): +(Device [0-7] (, )?){7}$')" = 8 ] ||
+if [ "$(lines '^Name: +AMD Instinct MI300X$')" = 8 ] && [ "$(lines '^gcnArchName: +gfx942$')" = 8 ] &&
+  [ "$(lines '^totalGlobalMem: +192.00 GiB$')" = 8 ] && [ "$(lines '^peer\(s\): +(Device [0-7] (, )?){7}$')" = 8 ]; then
+  pass "AMD's device_query sample runs unchanged and lists eight linked cards"
+else
   fail "device_query does not describe eight linked MI300X" "$out"
-pass "AMD's device_query sample runs unchanged and lists eight linked cards"
+fi
 
 # The client gets card 3 the way the CDI spec hands it out, and builds against
 # the header and library the agent staged in the volume.
