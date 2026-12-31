@@ -163,7 +163,7 @@ func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device, hive uint
 		fmt.Sprintf("gfx_target_version %d", c.GFXTarget),
 		fmt.Sprintf("vendor_id %d", c.Vendor),
 		fmt.Sprintf("device_id %d", c.Device),
-		fmt.Sprintf("location_id %d", bdf.Location()),
+		fmt.Sprintf("location_id %d", bdf.Location()|uint32(d.Slice)),
 		fmt.Sprintf("domain %d", bdf.Domain),
 		fmt.Sprintf("drm_render_minor %d", d.RenderMinor),
 		fmt.Sprintf("hive_id %d", hive),
@@ -188,26 +188,26 @@ func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device, hive uint
 		fmt.Sprintf("mem_clk_max %d", c.Memory.MaxClockMHz),
 	)
 	// Link 0 is PCIe to the CPU, then one xGMI link per peer card.
-	l.file(dir+"/io_links/0/properties", ioLink(2, d.Index+1, 0, 40, 0, true))
+	l.file(dir+"/io_links/0/properties", ioLink(2, d.Index+1, 0, 40, 0, 0, true))
 	for i, peer := range links {
 		l.file(fmt.Sprintf("%s/io_links/%d/properties", dir, i+1), xgmiLink(p, d, peer, true))
 	}
 	return nil
 }
 
-// peers are the devices on other cards; partitions of one card share no
-// xGMI link.
+// peers are the devices d has an xGMI link to: every other one of the hive,
+// partitions of the same card included.
 func peers(p *profile.Profile, d profile.Device) []profile.Device {
 	var out []profile.Device
 	for _, peer := range p.Devices {
-		if peer.BDF != d.BDF {
+		if peer.Index != d.Index {
 			out = append(out, peer)
 		}
 	}
 	return out
 }
 
-func ioLink(kind uint32, from, to, weight int, bandwidthMBps uint32, up bool) string {
+func ioLink(kind uint32, from, to, weight int, minMBps, maxMBps uint32, up bool) string {
 	flags := 0
 	if up {
 		flags = 1
@@ -221,15 +221,25 @@ func ioLink(kind uint32, from, to, weight int, bandwidthMBps uint32, up bool) st
 		fmt.Sprintf("weight %d", weight),
 		"min_latency 0",
 		"max_latency 0",
-		"min_bandwidth 0",
-		fmt.Sprintf("max_bandwidth %d", bandwidthMBps),
+		fmt.Sprintf("min_bandwidth %d", minMBps),
+		fmt.Sprintf("max_bandwidth %d", maxMBps),
 		"recommended_transfer_size 0",
 		fmt.Sprintf("flags %d", flags),
 	}, "\n") + "\n"
 }
 
 func xgmiLink(p *profile.Profile, from, to profile.Device, up bool) string {
-	return ioLink(p.XGMI.LinkType, from.Index+1, to.Index+1, 15, p.XGMI.LinkGBps*1000, up)
+	// Weights and bandwidth as kfd_fill_gpu_xgmi_link_to_gpu sets them: a
+	// partitioned card knows no bandwidth to other cards.
+	const inSocket, inSocketMBps, hop = 13, 819200, 15
+	kind, a, b := p.XGMI.LinkType, from.Index+1, to.Index+1
+	switch {
+	case from.BDF == to.BDF:
+		return ioLink(kind, a, b, inSocket, inSocketMBps, inSocketMBps, up)
+	case p.Card.Partition.Compute == "DPX":
+		return ioLink(kind, a, b, 2*inSocket+hop, 0, 0, up)
+	}
+	return ioLink(kind, a, b, hop, 0, p.XGMI.LinkGBps*1000, up)
 }
 
 // drm writes the device behind /sys/class/drm/cardN: identity, the amdgpu

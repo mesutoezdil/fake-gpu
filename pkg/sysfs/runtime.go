@@ -228,7 +228,8 @@ func mknod(path string, minor int) {
 
 // setXGMI marks the xGMI links of a card down or up. A link is up only
 // while both of its ends are, so recovering one card leaves its links to a
-// faulted peer down.
+// faulted peer down. Partitions of one card are linked inside the package,
+// which no xGMI cable fault touches.
 func (t *Tree) setXGMI(card profile.Device, down bool) error {
 	p := t.prof
 	if p.XGMI.Hive == "" || t.xgmiOff[card.Index] == down {
@@ -244,7 +245,7 @@ func (t *Tree) setXGMI(card profile.Device, down bool) error {
 	}
 	for pos, d := range p.Devices {
 		for i, peer := range peers(p, d) {
-			up := !t.xgmiOff[d.Index] && !t.xgmiOff[peer.Index]
+			up := peer.BDF == d.BDF || !t.xgmiOff[d.Index] && !t.xgmiOff[peer.Index]
 			path := fmt.Sprintf("%s/io_links/%d/properties", node(pos+1), i+1)
 			if err := writeFile(t.path(path), xgmiLink(p, d, peer, up)); err != nil {
 				return err

@@ -356,9 +356,22 @@ func TestSchedulablePartitions(t *testing.T) {
 				t.Fatal("second slice is an amdgpu_xcp platform device, not another PCI function")
 			}
 		}
-		// Slices of one card share no xGMI link.
-		if n := props(read(node(d.Index+1) + "/properties"))["io_links_count"]; n != "15" {
-			t.Fatalf("io_links_count %s", n)
+		// One link to the CPU, one to the sibling, one to each slice elsewhere.
+		k := props(read(node(d.Index+1) + "/properties"))
+		if want := profile.ParseBDF(d.BDF).Location() + uint32(d.Slice); k["io_links_count"] != "16" || k["location_id"] != fmt.Sprint(want) {
+			t.Fatalf("GPU %d: io_links_count %s, location_id %s", d.Index, k["io_links_count"], k["location_id"])
+		}
+	}
+
+	g := fleet.FromProfile(p, "mi300x")[0]
+	for _, status := range []fleet.Status{fleet.Healthy, fleet.XGMIDown} {
+		apply(t, tree, g, func(g *fleet.GPU) { g.Status = status })
+		outside := map[fleet.Status]string{fleet.Healthy: "1", fleet.XGMIDown: "0"}[status]
+		for link, want := range map[int][5]string{1: {"2", "13", "819200", "819200", "1"}, 2: {"3", "41", "0", "0", outside}} {
+			k := props(read(fmt.Sprintf("%s/io_links/%d/properties", node(1), link)))
+			if got := [5]string{k["node_to"], k["weight"], k["min_bandwidth"], k["max_bandwidth"], k["flags"]}; got != want {
+				t.Errorf("%s: link %d of GPU 0 = %v, want %v", status, link, got, want)
+			}
 		}
 	}
 }
