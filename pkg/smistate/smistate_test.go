@@ -1,6 +1,7 @@
 package smistate
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -148,6 +149,9 @@ func TestSnapshotsMatchTheLibraryFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := fleet.FromProfile(p, "")
+	for i := range all { // how partitions get their UUIDs is not this test's business
+		all[i].UUID = fmt.Sprintf("gpu-%d", i)
+	}
 	g := &all[1]
 	g.TempC, g.PowerW, g.Util, g.MemUsedMB, g.ECCErrors, g.GFXClockMHz, g.MemClockMHz = 72, 321, 88, 4096, 7, 1700, 1200
 	g.Status, g.Throttled, g.RetiredPages = fleet.ECCError, true, 5
