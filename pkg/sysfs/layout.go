@@ -1,6 +1,7 @@
 package sysfs
 
 import (
+	"crypto/md5"
 	"fmt"
 	"path"
 	"strings"
@@ -8,10 +9,12 @@ import (
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 )
 
-// layout is a tree to write: files and symlinks by path below the root.
+// layout is a tree to write: files, symlinks and empty directories by path
+// below the root.
 type layout struct {
 	files map[string]string
 	links map[string]string // link -> target, both relative to the root
+	dirs  []string
 }
 
 func newLayout() *layout {
@@ -28,15 +31,35 @@ func hex4(v uint32) string { return fmt.Sprintf("0x%04x", v) }
 // Paths shared by the static layout and the runtime updates.
 const (
 	topology = "sys/class/kfd/kfd/topology"
+	drmClass = "sys/class/drm"
 	module   = "sys/module/amdgpu"
 	bound    = module + "/drivers/pci:amdgpu"
 	pciDrv   = "sys/bus/pci/drivers/amdgpu"
 )
 
-func card(index int) string           { return fmt.Sprintf("sys/class/drm/card%d/device", index) }
-func node(pos int) string             { return fmt.Sprintf("%s/nodes/%d", topology, pos) }
-func xcp(index int) string            { return fmt.Sprintf("sys/devices/platform/amdgpu_xcp_%d", index) }
-func pciDevice(rc, bdf string) string { return path.Join("sys/devices", rc, bdf) }
+const mi300a = 0x74a0 // PCI ID of the APU, which is wired to its own CPU cores
+
+func node(pos int) string  { return fmt.Sprintf("%s/nodes/%d", topology, pos) }
+func xcp(index int) string { return fmt.Sprintf("sys/devices/platform/amdgpu_xcp_%d", index) }
+
+// home is the directory /sys/class/drm/cardN/device resolves to: the PCI
+// device, or the amdgpu_xcp platform device of a partition other than the
+// first. A card the topology does not list sits under pci0000:00.
+func home(p *profile.Profile, d profile.Device) string {
+	if d.Slice > 0 {
+		return xcp(d.Index)
+	}
+	rc, ok := p.Root(d.BDF)
+	if !ok {
+		rc.ID = "pci0000:00"
+	}
+	return path.Join("sys/devices", rc.ID, d.BDF)
+}
+
+// drmNames are the card and the render node amdgpu registers for d.
+func drmNames(d profile.Device) []string {
+	return []string{fmt.Sprintf("card%d", d.Index), fmt.Sprintf("renderD%d", d.RenderMinor)}
+}
 
 // build lays out every static surface of p: KFD topology, DRM cards, the
 // amdgpu module and its bound devices, PCI devices, driver links and the
@@ -47,6 +70,9 @@ func build(p *profile.Profile) (*layout, error) {
 		return nil, err
 	}
 	for _, d := range p.Devices {
+		if d.Slice > 0 {
+			continue // its attributes are those of the card, on the PCI device
+		}
 		if err := drm(l, p, d); err != nil {
 			return nil, err
 		}
@@ -54,7 +80,6 @@ func build(p *profile.Profile) (*layout, error) {
 	driver(l, p)
 	for _, d := range p.Devices {
 		bind(l, p, d)
-		pci(l, p, d)
 	}
 	host(l, p)
 	return l, nil
@@ -62,24 +87,29 @@ func build(p *profile.Profile) (*layout, error) {
 
 // kfd writes the topology KFD exposes: node 0 is the CPU, GPU nodes follow.
 func kfd(l *layout, p *profile.Profile) error {
-	hive, err := profile.ParseID(p.XGMI.Hive)
-	if err != nil {
-		return fmt.Errorf("invalid xgmi.hive_id: %w", err)
-	}
 	l.line(topology+"/generation_id", "1")
 	l.lines(topology+"/system_properties", "platform_oem 0", "platform_id 0", "platform_rev 0")
 	l.line(node(0)+"/gpu_id", "0")
 	l.line(node(0)+"/name", "CPU")
 	l.lines(node(0)+"/properties", cpuProperties...)
+	l.lines(node(0)+"/mem_banks/0/properties", "heap_type 0", fmt.Sprintf("size_in_bytes %d", uint64(1)<<40),
+		"flags 0", "width 0", "mem_clk_max 0")
+	// KFD creates these for every node, filled or not, and rocm_smi gives up
+	// when one is missing.
+	for pos := range len(p.Devices) + 1 {
+		for _, name := range []string{"mem_banks", "caches", "io_links", "p2p_links", "perf"} {
+			l.dirs = append(l.dirs, node(pos)+"/"+name)
+		}
+	}
 	for pos, d := range p.Devices {
-		if err := gpuNode(l, p, pos+1, d, hive); err != nil {
+		if err := gpuNode(l, p, pos+1, d); err != nil {
 			return fmt.Errorf("gpu node %d: %w", pos, err)
 		}
 	}
 	return nil
 }
 
-// cpuProperties is the CPU node of a 128-core host.
+// cpuProperties is the CPU node of a 128-core host with 1 TiB of memory.
 var cpuProperties = func() []string {
 	props := []string{"cpu_cores_count 128"}
 	for _, k := range []string{"simd_count", "mem_banks_count 1", "caches_count", "io_links_count", "p2p_links_count",
@@ -97,7 +127,7 @@ var cpuProperties = func() []string {
 	return props
 }()
 
-func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device, hive uint64) error {
+func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device) error {
 	// KFD prints unique_id and hive_id in decimal, even where a profile
 	// holds hex; a decimal-only reader would take 0x... for zero.
 	unique, err := profile.ParseID(d.UniqueID)
@@ -108,6 +138,10 @@ func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device, hive uint
 	bdf := profile.ParseBDF(d.BDF)
 	dir := node(pos)
 	links := peers(p, d)
+	hive, err := hiveOf(p, d)
+	if err != nil {
+		return err
+	}
 	l.line(dir+"/gpu_id", fmt.Sprint(d.Index+1))
 	l.line(dir+"/name", c.Name)
 	l.lines(dir+"/properties",
@@ -132,19 +166,19 @@ func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device, hive uint
 		fmt.Sprintf("gfx_target_version %d", c.GFXTarget),
 		fmt.Sprintf("vendor_id %d", c.Vendor),
 		fmt.Sprintf("device_id %d", c.Device),
-		fmt.Sprintf("location_id %d", bdf.Location()),
+		fmt.Sprintf("location_id %d", bdf.Location()|uint32(d.Slice)),
 		fmt.Sprintf("domain %d", bdf.Domain),
 		fmt.Sprintf("drm_render_minor %d", d.RenderMinor),
 		fmt.Sprintf("hive_id %d", hive),
 		fmt.Sprintf("num_sdma_engines %d", k.SDMAEngines),
 		fmt.Sprintf("num_sdma_xgmi_engines %d", k.SDMAXGMIEngines),
-		"num_sdma_queues_per_engine 4",
+		"num_sdma_queues_per_engine 8",
 		fmt.Sprintf("num_cp_queues %d", k.CPQueues),
 		fmt.Sprintf("max_engine_clk_fcompute %d", c.Clocks.GFXMax),
 		fmt.Sprintf("local_mem_size %d", c.Memory.VRAM),
 		"fw_version 0",
-		"capability 0x00002b3a",
-		"debug_prop 0x0000000000000900",
+		"capability 11066",
+		"debug_prop 2304",
 		"sdma_fw_version 0",
 		fmt.Sprintf("unique_id %d", unique),
 		fmt.Sprintf("num_xcc %d", k.XCCs),
@@ -157,27 +191,35 @@ func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device, hive uint
 		fmt.Sprintf("mem_clk_max %d", c.Memory.MaxClockMHz),
 	)
 	// Link 0 is PCIe to the CPU, then one xGMI link per peer card.
-	l.file(dir+"/io_links/0/properties", ioLink(2, d.Index+1, 0, 40, 0, true))
+	l.file(dir+"/io_links/0/properties", ioLink(2, d.Index+1, 0, 40, 0, 0, true))
 	for i, peer := range links {
 		l.file(fmt.Sprintf("%s/io_links/%d/properties", dir, i+1), xgmiLink(p, d, peer, true))
 	}
-	l.line(card(d.Index)+"/numa_node", fmt.Sprint(p.NUMA(d.BDF)))
 	return nil
 }
 
-// peers are the devices on other cards; partitions of one card share no
-// xGMI link.
+// hiveOf is the xGMI hive d belongs to, 0 for none.
+func hiveOf(p *profile.Profile, d profile.Device) (uint64, error) {
+	id, err := profile.ParseID(p.HiveID(d))
+	if err != nil {
+		return 0, fmt.Errorf("invalid hive ID of GPU %d: %w", d.Index, err)
+	}
+	return id, nil
+}
+
+// peers are the devices d has an xGMI link to: every other one of the hive,
+// partitions of the same card included.
 func peers(p *profile.Profile, d profile.Device) []profile.Device {
 	var out []profile.Device
 	for _, peer := range p.Devices {
-		if peer.BDF != d.BDF {
+		if peer.Index != d.Index && (peer.BDF == d.BDF || p.HiveID(d) != "" && p.HiveID(peer) == p.HiveID(d)) {
 			out = append(out, peer)
 		}
 	}
 	return out
 }
 
-func ioLink(kind uint32, from, to, weight int, bandwidthMBps uint32, up bool) string {
+func ioLink(kind uint32, from, to, weight int, minMBps, maxMBps uint32, up bool) string {
 	flags := 0
 	if up {
 		flags = 1
@@ -191,31 +233,48 @@ func ioLink(kind uint32, from, to, weight int, bandwidthMBps uint32, up bool) st
 		fmt.Sprintf("weight %d", weight),
 		"min_latency 0",
 		"max_latency 0",
-		"min_bandwidth 0",
-		fmt.Sprintf("max_bandwidth %d", bandwidthMBps),
+		fmt.Sprintf("min_bandwidth %d", minMBps),
+		fmt.Sprintf("max_bandwidth %d", maxMBps),
 		"recommended_transfer_size 0",
-		fmt.Sprintf("flags 0x%016x", flags),
+		fmt.Sprintf("flags %d", flags),
 	}, "\n") + "\n"
 }
 
 func xgmiLink(p *profile.Profile, from, to profile.Device, up bool) string {
-	return ioLink(p.XGMI.LinkType, from.Index+1, to.Index+1, 15, p.XGMI.LinkGBps*1000, up)
+	// Weights and bandwidth as kfd_fill_gpu_xgmi_link_to_gpu sets them: a
+	// partitioned card knows no bandwidth to other cards.
+	const inSocket, inSocketMBps, hop = 13, 819200, 15
+	kind, a, b := p.XGMI.LinkType, from.Index+1, to.Index+1
+	switch {
+	case from.BDF == to.BDF:
+		return ioLink(kind, a, b, inSocket, inSocketMBps, inSocketMBps, up)
+	case p.Card.Partition.Compute == "DPX":
+		return ioLink(kind, a, b, 2*inSocket+hop, 0, 0, up)
+	}
+	return ioLink(kind, a, b, hop, 0, p.XGMI.LinkGBps*1000, up)
 }
 
-// drm writes /sys/class/drm/cardN/device: identity, the amdgpu attributes
-// with their boot values, the hwmon sensors and the xGMI hive.
+// drm writes the device behind /sys/class/drm/cardN: identity, the amdgpu
+// attributes with their boot values, the hwmon sensors and the xGMI hive.
 func drm(l *layout, p *profile.Profile, d profile.Device) error {
 	c := p.Card
 	unique, err := profile.ParseID(d.UniqueID)
 	if err != nil {
 		return fmt.Errorf("invalid unique_id for GPU %d: %w", d.Index, err)
 	}
-	dir := card(d.Index)
+	hive, err := hiveOf(p, d)
+	if err != nil {
+		return err
+	}
+	dir := home(p, d)
+	l.link("sys/bus/pci/devices/"+d.BDF, dir)
+	l.line(dir+"/class", "0x038000")
 	l.line(dir+"/vendor", hex4(c.Vendor))
 	l.line(dir+"/device", hex4(c.Device))
+	l.line(dir+"/numa_node", fmt.Sprint(p.NUMA(d.BDF)))
 	// AMD's DRA driver (productName) and node labeller (product-name) read it.
 	l.line(dir+"/product_name", c.ProductName())
-	l.file(dir+"/uevent", uevent(c, d.BDF, "38000"))
+	l.file(dir+"/uevent", uevent(c, d.BDF))
 	const uW, mC, Hz = 1_000_000, 1000, 1_000_000
 	for name, v := range map[string]string{
 		"subsystem_vendor":                  hex4(c.SubsystemVendor),
@@ -251,7 +310,7 @@ func drm(l *layout, p *profile.Profile, d profile.Device) error {
 		"hwmon/hwmon0/temp3_crit":         fmt.Sprint(c.Thermal.Slowdown * mC),
 		"hwmon/hwmon0/temp1_emergency":    fmt.Sprint(c.Thermal.Shutdown * mC),
 		"hwmon/hwmon0/power1_label":       "PPT",
-		"hwmon/hwmon0/power1_average":     fmt.Sprint(uint64(c.Power.Socket) * uW),
+		"hwmon/hwmon0/" + powerSensor(c):  fmt.Sprint(uint64(c.Power.Socket) * uW),
 		"hwmon/hwmon0/power1_cap":         fmt.Sprint(uint64(c.Power.DefaultCap) * uW),
 		"hwmon/hwmon0/power1_cap_default": fmt.Sprint(uint64(c.Power.DefaultCap) * uW),
 		"hwmon/hwmon0/power1_cap_max":     fmt.Sprint(uint64(c.Power.MaxCap) * uW),
@@ -263,70 +322,104 @@ func drm(l *layout, p *profile.Profile, d profile.Device) error {
 	} {
 		l.line(dir+"/"+name, v)
 	}
-	if p.XGMI.Hive != "" {
-		l.line(dir+"/xgmi_hive_info/xgmi_hive_id", p.XGMI.Hive)
+	if hive != 0 {
+		l.line(dir+"/xgmi_hive_info/xgmi_hive_id", fmt.Sprint(hive))
 		l.line(dir+"/xgmi_device_id", d.XGMIID)
 		l.line(dir+"/xgmi_error", "0")
 	}
+	if c.Compute.XCCs > 1 { // others have no partitions and no such files
+		partitions(l, dir, c)
+	}
 	l.file(dir+"/ras/gpu_vram_bad_pages", "")
-	l.link(dir+"/driver", pciDrv)
+	mask := 0
+	if c.ECC.Enabled {
+		mask = 1 // bit 0 is UMC, the only block with a counter here
+	}
+	l.line(dir+"/ras/features", fmt.Sprintf("feature mask: 0x%x", mask))
+	l.file(dir+"/ras/umc_err_count", errCount(c.ECC.Uncorrectable, c.ECC.Correctable))
 	return nil
 }
 
-func uevent(c profile.Card, bdf, class string) string {
-	return fmt.Sprintf("DRIVER=amdgpu\nPCI_CLASS=%s\nPCI_ID=1002:%04X\nPCI_SUBSYS_ID=1002:%04X\nPCI_SLOT_NAME=%s\n",
-		class, c.Device, c.SubsystemDevice, bdf)
+// partitions writes the current modes and those the driver offers: compute
+// modes by XCC count (amdgpu_xcp_update_supported_modes), limited to what the
+// current memory mode allows. NPS2 leaves DPX alone.
+func partitions(l *layout, dir string, c profile.Card) {
+	l.line(dir+"/current_compute_partition", c.Partition.Compute)
+	l.line(dir+"/current_memory_partition", c.Partition.Memory)
+	compute, memory := "", ""
+	switch {
+	case c.Device == mi300a: // no NPS switch on the APU, so its list is empty
+		compute = "SPX, TPX, CPX"
+	case c.GFXTarget >= 90500:
+		compute, memory = "SPX, DPX, QPX, CPX", "NPS1, NPS2"
+	default:
+		compute, memory = "SPX, DPX, QPX, CPX", "NPS1, NPS2, NPS4"
+	}
+	if c.Partition.Memory == "NPS2" {
+		compute = c.Partition.Compute
+	}
+	l.line(dir+"/available_compute_partition", compute)
+	l.line(dir+"/available_memory_partition", memory)
+}
+
+// errCount is a ras/umc_err_count file: uncorrectable, correctable and
+// deferred errors.
+func errCount(ue, ce uint64) string { return fmt.Sprintf("ue: %d\nce: %d\nde: 0\n", ue, ce) }
+
+func uevent(c profile.Card, bdf string) string {
+	return fmt.Sprintf("DRIVER=amdgpu\nPCI_CLASS=38000\nPCI_ID=1002:%04X\nPCI_SUBSYS_ID=%04X:%04X\nPCI_SLOT_NAME=%s\n",
+		c.Device, c.SubsystemVendor, c.SubsystemDevice, bdf)
 }
 
 // driver writes the amdgpu module. amd-smi needs initstate "live", and AMD's
 // DRA driver and node labeller read the version through the driver links.
+// srcversion is a made-up hash in modpost's format, fixed per driver version.
 func driver(l *layout, p *profile.Profile) {
 	l.line(module+"/refcnt", "1")
 	l.line(module+"/version", p.Software.Driver)
+	l.line(module+"/srcversion", fmt.Sprintf("%X", md5.Sum([]byte(p.Software.Driver)))[:24])
 	l.line(module+"/initstate", "live")
 	l.link(pciDrv+"/module", module)
 }
 
-// bind lays out what amdgpu binds for one device. AMD's device plugin walks
-// pci:amdgpu/<BDF>/drm/cardN/device/vendor and wants 0x1002 there. A
-// partition other than the first is an amdgpu_xcp platform device instead.
+// bind lays out what appears when amdgpu binds a device: the driver links,
+// the DRM nodes and the module's driver entry. AMD's device plugin walks
+// pci:amdgpu/<BDF>/drm/cardN/device/vendor and wants 0x1002 there. That entry
+// is a copy, not a link into sys/devices: workloads get sys/module/amdgpu
+// mounted on its own.
+//
+// A partition other than the first is an amdgpu_xcp platform device: DRM
+// nodes, no driver and no amdgpu attribute. rocm_smi tells the two apart by
+// the missing vendor file.
 func bind(l *layout, p *profile.Profile, d profile.Device) {
 	c := p.Card
-	render := fmt.Sprintf("renderD%d", d.RenderMinor)
-	cardN := fmt.Sprintf("card%d", d.Index)
+	dev := home(p, d)
+	for _, name := range drmNames(d) {
+		l.link(drmClass+"/"+name, dev+"/drm/"+name)
+		l.link(dev+"/drm/"+name+"/device", dev)
+	}
 	if d.Slice > 0 {
-		for _, name := range []string{cardN, render} {
-			l.line(xcp(d.Index)+"/drm/"+name+"/device/vendor", hex4(c.Vendor))
-		}
+		alias := "platform:" + path.Base(dev)
+		l.line(dev+"/modalias", alias)
+		l.line(dev+"/uevent", "MODALIAS="+alias)
 		return
 	}
+	l.link(dev+"/driver", pciDrv)
+	l.link(pciDrv+"/"+d.BDF, dev)
 	dir := bound + "/" + d.BDF
 	l.line(dir+"/numa_node", fmt.Sprint(p.NUMA(d.BDF)))
-	l.line(dir+"/current_compute_partition", c.Partition.Compute)
-	l.line(dir+"/current_memory_partition", c.Partition.Memory)
-	l.line(dir+"/vendor", hex4(c.Vendor))
-	l.line(dir+"/device", hex4(c.Device))
-	l.file(dir+"/uevent", uevent(c, d.BDF, "038000"))
-	l.line(dir+"/drm/"+cardN+"/device/vendor", hex4(c.Vendor))
-	l.line(dir+"/drm/"+render+"/device/vendor", hex4(c.Vendor))
-}
-
-// pci writes the PCI device under its root complex, the bus link to it, and
-// the links between it and the amdgpu driver.
-func pci(l *layout, p *profile.Profile, d profile.Device) {
-	rc, ok := p.Root(d.BDF)
-	if !ok {
-		return
+	if c.Compute.XCCs > 1 {
+		partitions(l, dir, c)
+	} else { // the kernel has neither file here, but the plugin labels by them
+		l.line(dir+"/current_compute_partition", c.Partition.Compute)
+		l.line(dir+"/current_memory_partition", c.Partition.Memory)
 	}
-	c := p.Card
-	dir := pciDevice(rc.ID, d.BDF)
 	l.line(dir+"/vendor", hex4(c.Vendor))
 	l.line(dir+"/device", hex4(c.Device))
-	l.line(dir+"/class", "0x038000")
-	l.line(dir+"/numa_node", fmt.Sprint(rc.NUMA))
-	l.link("sys/bus/pci/devices/"+d.BDF, dir)
-	l.link(dir+"/driver", pciDrv)
-	l.link(pciDrv+"/"+d.BDF, dir)
+	l.file(dir+"/uevent", uevent(c, d.BDF))
+	for _, name := range drmNames(d) {
+		l.line(dir+"/drm/"+name+"/device/vendor", hex4(c.Vendor))
+	}
 }
 
 // host covers the paths a container runtime or kind bind-mounts over /sys;
@@ -341,6 +434,15 @@ func host(l *layout, p *profile.Profile) {
 	l.line("sys/devices/system/node/node0/cpulist", "0-127")
 }
 
+// powerSensor is the hwmon file with the socket power. From GC 9.4.3 on the
+// Instinct SMU knows no average, and amdgpu hides power1_average.
+func powerSensor(c profile.Card) string {
+	if c.GFXTarget >= 90402 && c.GFXTarget < 100000 {
+		return "power1_input"
+	}
+	return "power1_average"
+}
+
 // linkSpeed is a PCIe generation as sysfs prints link speed.
 func linkSpeed(gen uint32) string {
 	speeds := []string{"Unknown", "2.5 GT/s PCIe", "5.0 GT/s PCIe", "8.0 GT/s PCIe", "16.0 GT/s PCIe", "32.0 GT/s PCIe", "64.0 GT/s PCIe"}
@@ -350,13 +452,16 @@ func linkSpeed(gen uint32) string {
 	return speeds[gen]
 }
 
-// dpm is a pp_dpm_* table; the star marks the level in use.
+// dpm is a pp_dpm_* table; the star marks the clock in use. Between the two
+// ends the driver inserts it as a level of its own.
 func dpm(lo, hi, current uint32) string {
-	if lo == 0 || lo >= hi {
+	switch {
+	case lo == 0 || lo >= hi:
 		return fmt.Sprintf("0: %dMhz *", max(lo, hi))
-	}
-	if 2*uint64(current) >= uint64(lo)+uint64(hi) {
+	case current <= lo:
+		return fmt.Sprintf("0: %dMhz *\n1: %dMhz", lo, hi)
+	case current >= hi:
 		return fmt.Sprintf("0: %dMhz\n1: %dMhz *", lo, hi)
 	}
-	return fmt.Sprintf("0: %dMhz *\n1: %dMhz", lo, hi)
+	return fmt.Sprintf("0: %dMhz\n1: %dMhz *\n2: %dMhz", lo, current, hi)
 }

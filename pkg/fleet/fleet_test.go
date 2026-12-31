@@ -3,6 +3,8 @@ package fleet
 import (
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
@@ -38,7 +40,7 @@ func must(t *testing.T) func(GPU, error) GPU {
 func TestBootState(t *testing.T) {
 	f, p := mi300x(t)
 	gpus, sys := f.All()
-	if len(gpus) != 8 || sys.Profile != p.Card.Name || sys.Driver != p.Software.Driver || sys.Node != "mock-node" {
+	if len(gpus) != 8 || sys.Profile != p.Card.Name || sys.Driver != p.Software.Driver || sys.Node != "fake-gpu-node" {
 		t.Fatalf("%d GPUs, %+v", len(gpus), sys)
 	}
 	g := gpus[2]
@@ -83,6 +85,30 @@ func TestFaultsToggle(t *testing.T) {
 	}
 }
 
+func TestSetIsRepeatable(t *testing.T) {
+	f, _ := mi300x(t)
+	for _, want := range []GPU{
+		{Status: Overheating, TempC: 99}, {Status: ECCError, ECCErrors: 3}, {Status: Throttling},
+		{Status: PageRetired, RetiredPages: 4}, {Status: XGMIDown}, {Status: Crashed},
+	} {
+		n := want.TempC + want.ECCErrors + want.RetiredPages
+		must(t)(f.Recover(0))
+		first := must(t)(f.Set(0, want.Status, n))
+		if first.Status != want.Status || want.TempC != 0 && first.TempC != want.TempC || first.ECCErrors != want.ECCErrors || first.RetiredPages != want.RetiredPages {
+			t.Fatalf("%s: %+v", want.Status, first)
+		}
+		if again := must(t)(f.Set(0, want.Status, n)); again != first {
+			t.Fatalf("%s again: %+v", want.Status, again)
+		}
+	}
+	if _, err := f.Set(0, Throttling, 0); !errors.Is(err, ErrCrashed) {
+		t.Fatal(err)
+	}
+	if _, err := f.Set(1, Healthy, 0); err == nil {
+		t.Fatal("healthy is not a fault")
+	}
+}
+
 func TestCrashedGPURefusesFaults(t *testing.T) {
 	f, _ := mi300x(t)
 	must(t)(f.Crash(1))
@@ -105,9 +131,11 @@ func TestCrashedGPURefusesFaults(t *testing.T) {
 }
 
 func TestBusyUpdatesAndScales(t *testing.T) {
-	f, _ := mi300x(t)
+	f, p := mi300x(t)
+	idle, limit, clocks := int(p.Card.Power.Socket), int(p.Card.Power.MaxCap), p.Card.Clocks
 	g := must(t)(f.Busy(2, 40, 10))
-	if g.Util != 40 || g.TargetUtil != 40 || g.MemUsedMB != g.MemTotalMB/10 || g.PowerW != g.PowerCapW*40/100 || g.GFXClockMHz != 2100 {
+	if g.Util != 40 || g.TargetUtil != 40 || g.MemUsedMB != g.MemTotalMB/10 || g.PowerW != idle+(limit-idle)*40/100 ||
+		g.GFXClockMHz != int(clocks.GFXMin+(clocks.GFXMax-clocks.GFXMin)*40/100) {
 		t.Fatalf("busy: %+v", g)
 	}
 	for _, util := range []int{60, 60, 95, 20, 0} {
@@ -115,6 +143,43 @@ func TestBusyUpdatesAndScales(t *testing.T) {
 		if g.Util != util || g.TargetUtil != util || g.MemUsedMB != g.MemTotalMB*70/100 {
 			t.Fatalf("busy util=%d: %+v", util, g)
 		}
+	}
+}
+
+func TestLoadKeepsFaults(t *testing.T) {
+	f, _ := mi300x(t)
+	ok := must(t)
+	ok(f.Overheat(0, 105))
+	ok(f.XGMIDown(1))
+	ok(f.ECC(2, 7))
+	ok(f.RetirePages(3, 2))
+	sim := seeded(f)
+	for name, load := range map[string]func(int) (GPU, error){
+		"busy":   func(i int) (GPU, error) { return f.Busy(i, 60, 40) },
+		"unload": f.Unload,
+	} {
+		for i, want := range []GPU{
+			{Status: Overheating, TempC: 105},
+			{Status: XGMIDown},
+			{Status: ECCError, ECCErrors: 7},
+			{Status: PageRetired, RetiredPages: 2},
+		} {
+			g := ok(load(i))
+			if g.Status != want.Status || g.ECCErrors != want.ECCErrors || g.RetiredPages != want.RetiredPages {
+				t.Fatalf("%s lost the fault of GPU %d: %+v", name, i, g)
+			}
+			sim.Step()
+			if g, _ := f.Get(i); want.TempC != 0 && g.TempC != want.TempC {
+				t.Fatalf("%s unpinned the temperature: %+v", name, g)
+			}
+		}
+	}
+	if g := ok(f.Unload(2)); g.TargetUtil != 0 || g.MemUsedMB != 300 {
+		t.Fatalf("load left behind: %+v", g)
+	}
+	ok(f.Crash(4))
+	if g := ok(f.Unload(4)); g.Status != Crashed || g.PowerW != 0 {
+		t.Fatalf("unload woke a crashed GPU: %+v", g)
 	}
 }
 
@@ -134,7 +199,11 @@ func TestBusyRejectsInvalidPercentages(t *testing.T) {
 func TestRetirementLimitAndTemperatureValidation(t *testing.T) {
 	f, _ := mi300x(t)
 	must(t)(f.RetirePages(0, 1024))
-	must(t)(f.Busy(0, 90, 50))
+	if g := must(t)(f.RetirePages(0, 1)); g.Status != Healthy || g.RetiredPages != 0 {
+		t.Fatalf("a second call recovers at the limit too: %+v", g)
+	}
+	must(t)(f.RetirePages(0, 1024))
+	must(t)(f.Throttle(0))
 	if _, err := f.RetirePages(0, 1); err == nil {
 		t.Fatal("retirement exceeded the sysfs page limit")
 	}
@@ -145,13 +214,31 @@ func TestRetirementLimitAndTemperatureValidation(t *testing.T) {
 	}
 }
 
+func TestECCCountStaysInRange(t *testing.T) {
+	f, _ := mi300x(t)
+	must(t)(f.ECC(0, maxValue))
+	must(t)(f.Throttle(0))
+	if g := must(t)(f.ECC(0, maxValue)); g.ECCErrors != maxValue {
+		t.Fatalf("%d errors", g.ECCErrors)
+	}
+	must(t)(f.Patch(0, json.RawMessage(`{"temperature_c":60}`)))
+	for _, count := range []int{0, -1, maxValue + 1} {
+		if _, err := f.ECC(1, count); err == nil {
+			t.Fatalf("accepted %d errors", count)
+		}
+	}
+}
+
 func TestPatchRejectsInvalidStateAtomically(t *testing.T) {
 	f, _ := mi300x(t)
 	before, _ := f.Get(0)
 	for _, patch := range []string{
-		`{"index":1}`, `{"status":"unknown"}`, `{"utilization_pct":101}`,
+		`{"index":1}`, `{"PCI_BDF":"dead:00:00.0"}`, `{"UUID":"x"}`, `{"Partition":"CPX"}`, `{"Profile_slug":"zzz"}`,
+		`{"NUMA_node":7}`, `{"Memory_Partition":"NPS4"}`, `{"Partition_index":3}`, `{"Architecture":"x"}`, `{"status":"unknown"}`, `{"utilization_pct":101}`,
 		`{"target_utilization_pct":-1}`, `{"memory_used_mb":-1}`,
 		`{"memory_total_mb":1}`, `{"ecc_errors":-1}`, `{"retired_pages":-1}`,
+		`{"name":""}`, `{"name":"a\nb"}`, `{"name":"` + strings.Repeat("x", 128) + `"}`,
+		`{"temperature_c":201}`, `{"memory_total_mb":9000000000000000000}`, `{"power_w":9000000000000}`,
 		`{"temperature_c":60,"power_w":-1}`, `{"clock_gfx_mhz":-1}`,
 	} {
 		if _, err := f.Patch(0, json.RawMessage(patch)); err == nil {
@@ -175,8 +262,27 @@ func TestPatch(t *testing.T) {
 	if g, _ := f.Get(4); g.PowerW == 1 || g.TempC != 77 {
 		t.Fatalf("a rejected patch changed the GPU: %+v", g)
 	}
+	// The API's own answer is a valid patch.
+	same, _ := json.Marshal(g)
+	if again := must(t)(f.Patch(4, same)); again != g {
+		t.Fatalf("%+v, want %+v", again, g)
+	}
 	if _, err := f.Patch(40, json.RawMessage(`{}`)); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
+	}
+}
+
+func TestPatchedCrashIsACrash(t *testing.T) {
+	f, p := mi300x(t)
+	must(t)(f.Busy(0, 90, 50))
+	must(t)(f.Patch(0, json.RawMessage(`{"status":"crashed"}`)))
+	seeded(f).Step()
+	if g, _ := f.Get(0); g.Status != Crashed || g.Util != 0 || g.TargetUtil != 0 || g.PowerW != 0 || g.GFXClockMHz != 0 {
+		t.Fatalf("crashed GPU still runs: %+v", g)
+	}
+	g := must(t)(f.Patch(0, json.RawMessage(`{"status":"healthy","temperature_c":60}`)))
+	if g.TempC != 60 || g.MemClockMHz != int(p.Card.Clocks.Mem) || g.PowerW == 0 {
+		t.Fatalf("recovered GPU is still off: %+v", g)
 	}
 }
 
@@ -255,11 +361,10 @@ func TestTrays(t *testing.T) {
 func TestModes(t *testing.T) {
 	f, p := mi300x(t)
 	for _, name := range []string{"DPX", "CPX", "QPX", "SPX", "CPX", "SPX"} {
-		m, ok := LookupMode(name)
+		m, ok := f.SetMode(name)
 		if !ok {
 			t.Fatal(name)
 		}
-		f.SetMode(m)
 		gpus, _ := f.All()
 		if len(gpus) != 8*m.Slices {
 			t.Fatalf("%s: %d entries", name, len(gpus))
@@ -273,13 +378,48 @@ func TestModes(t *testing.T) {
 			uuids[g.UUID] = true
 		}
 	}
-	if _, ok := LookupMode("TPX"); ok {
-		t.Fatal("TPX does not exist on MI300X")
-	}
 	empty := &Fleet{}
-	empty.SetMode(Modes[3])
+	empty.SetMode("CPX")
 	if gpus, _ := empty.All(); len(gpus) != 0 || len(empty.Trays()) != 0 {
 		t.Fatal("an empty fleet grew entries")
+	}
+}
+
+// What a card can be split into follows from its XCCs.
+func TestModesFollowTheModel(t *testing.T) {
+	for slug, want := range map[string]string{"mi210": "SPX", "mi300a": "SPX TPX CPX", "mi300x": "SPX DPX QPX CPX"} {
+		p := profiles(t).Profiles[slug]
+		f := New(p, slug)
+		var names []string
+		for _, m := range f.Modes() {
+			names = append(names, m.Name)
+		}
+		if got := strings.Join(names, " "); got != want {
+			t.Errorf("%s offers %s, want %s", slug, got, want)
+		}
+		for _, name := range []string{"DPX", "TPX", "CPX", "spx", ""} {
+			_, ok := f.SetMode(name)
+			if gpus, _ := f.All(); ok != slices.Contains(names, name) || !ok && gpus[0].Partition == name {
+				t.Errorf("%s accepted %q: %v", slug, name, ok)
+			}
+		}
+	}
+	f := New(profiles(t).Profiles["mi300a"], "mi300a")
+	f.SetMode("CPX")
+	if gpus, _ := f.All(); len(gpus) != 4*6 {
+		t.Errorf("CPX makes %d of 4 MI300A", len(gpus))
+	}
+}
+
+func TestModeAfterTraySwitchKeepsTheRunningProfile(t *testing.T) {
+	c := profiles(t)
+	f := New(c.Profiles["mi210"], "mi210")
+	f.AddCatalog(c)
+	f.SwitchTray(0, "mi250x")
+	f.SetMode("SPX")
+	gpus, _ := f.All()
+	if len(gpus) != 8 || gpus[0].Profile != "mi210" || gpus[0].Virtual() {
+		t.Fatalf("%d GPUs, first %+v", len(gpus), gpus[0])
 	}
 }
 
@@ -298,7 +438,7 @@ func TestConcurrentUse(t *testing.T) {
 		f.All()
 		f.Trays()
 		if i%50 == 0 {
-			f.SetMode(Modes[i/50%4])
+			f.SetMode([]string{"SPX", "DPX", "QPX", "CPX"}[i/50%4])
 		}
 	}
 	<-done

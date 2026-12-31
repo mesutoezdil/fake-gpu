@@ -28,7 +28,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&o.BDF, "gpu", "", "PCI address of the reference GPU, e.g. 0000:03:00.0 (default: the one with most VRAM)")
 	flags.StringVar(&o.Name, "name", "", "marketing name to store in the profile")
 	flags.StringVar(&o.Architecture, "arch", "", "architecture label, e.g. cdna3 or rdna4")
-	flags.BoolVar(&o.KeepIDs, "keep-ids", false, "keep the real per-card unique IDs (they identify this hardware)")
+	flags.BoolVar(&o.KeepIDs, "keep-ids", false, "keep the real unique, hive and xGMI device IDs (they identify this hardware)")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0

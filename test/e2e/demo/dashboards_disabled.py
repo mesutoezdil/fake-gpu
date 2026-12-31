@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'lib'))
 import e2e
 
-k = e2e.Kubectl(namespace='amd-mock', context=os.environ.get('DEMO_CONTEXT', 'kind-amd-mock'))
+k = e2e.Kubectl(namespace='fake-gpu', context=os.environ.get('DEMO_CONTEXT', 'kind-fake-gpu'))
 URLS = [os.environ.get('MOCK_URL', 'http://localhost:8080') + '/api/gpus',
         os.environ.get('GRAFANA_URL', 'http://localhost:3000') + '/api/health']
 
@@ -24,7 +24,7 @@ def main():
     service = k.get('svc', 'fake-gpu-metrics')
     assert service['spec']['type'] == 'ClusterIP', service['spec']['type']
     assert all('nodePort' not in p for p in service['spec']['ports']), service['spec']['ports']
-    assert not k.out('get', 'deploy/fake-gpu-grafana', '-n', 'amd-mock', '--ignore-not-found').strip(), \
+    assert not k.out('get', 'deploy/fake-gpu-grafana', '-n', 'fake-gpu', '--ignore-not-found').strip(), \
         'Grafana deployment still exists'
     for url in URLS:
         e2e.wait_for(lambda url=url: closed(url), 'dashboard no longer exposed: ' + url, timeout=60, interval=2)

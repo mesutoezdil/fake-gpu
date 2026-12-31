@@ -1,124 +1,118 @@
 #!/usr/bin/env python3
-"""Single-node DRA lifecycle tests against an already installed driver."""
+"""Claims from allocation to release, and across a restart of AMD's driver.
+
+Needs every GPU of a single-node cluster free.
+"""
 import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'lib'))
+HERE = Path(__file__).resolve()
+sys.path[:0] = [str(HERE.parents[1]), str(HERE.parents[2] / 'lib')]
+import gpupod
+
 import e2e
 
 NS = os.environ.get('LIFECYCLE_NS', 'amd-dra-lifecycle')
-DRIVER_NS = os.environ.get('DRA_NS', 'amd-mock')
-DRIVER = 'gpu.amd.com'
 k = e2e.Kubectl(namespace=NS)
 
 
-def claim(name, count=1):
-    k.apply({'apiVersion': 'resource.k8s.io/v1', 'kind': 'ResourceClaim',
-             'metadata': {'name': name}, 'spec': {'devices': {'requests': [
-                 {'name': 'gpu', 'exactly': {'deviceClassName': DRIVER, 'count': count}}
-             ]}}})
+def two_gpus():
+    k.apply(gpupod.claim('pair', gpupod.request(count=2)))
+    names = gpupod.run_with_claim(k, 'pair', 'pair')
+    assert len(set(names)) == 2, names
+    e2e.ok('a claim for two GPUs delivers two, and only their nodes')
 
 
-def pod(name, claim_name):
-    k.apply({'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'name': name}, 'spec': {
-        'restartPolicy': 'Never', 'terminationGracePeriodSeconds': 2,
-        'containers': [{'name': 'demo', 'image': 'docker.io/busybox:1.36',
-                        'command': ['sh', '-c', "trap 'exit 0' TERM INT; sleep 3600 & wait"],
-                        'resources': {'claims': [{'name': 'gpu'}]}}],
-        'resourceClaims': [{'name': 'gpu', 'resourceClaimName': claim_name}]
-    }})
+def released(claim_name, uid):
+    """The claim has no GPU any more and its CDI file is gone."""
+    assert not gpupod.held(k, claim_name), claim_name + ' is still allocated'
+    assert not gpupod.cdi_specs(k, uid), 'CDI file left behind'
+    return True
 
 
-def devices(name, count):
-    k.exec(name, 'sh', '-c', e2e.device_probe(count, cards=True))
+def explicit_claim():
+    """A claim made by hand outlives its pods, but not its allocation."""
+    uid = gpupod.uid_of(k, 'pair')
+    assert len(gpupod.cdi_specs(k, uid)) == 1, 'AMD\'s driver wrote no CDI file for a running pod'
+    k.delete('pod', 'pair')
+    e2e.wait_for(lambda: released('pair', uid), 'claim released')
+    e2e.ok('without its pod a claim stays, but gives up its GPUs and its CDI file')
+
+    names = gpupod.run_with_claim(k, 'pair-next', 'pair')
+    assert len(set(names)) == 2, names
+    e2e.ok('the next pod gets the claim allocated again')
+    k.delete('pod', 'pair-next')
+    k.delete('resourceclaim', 'pair')
+    e2e.wait_for(lambda: not gpupod.cdi_specs(k, uid), 'CDI file removed with the claim')
+    e2e.ok('deleting the claim leaves nothing of it on the node')
 
 
-def reserved(name):
-    return k.get('resourceclaim', name).get('status', {}).get('reservedFor', [])
+def full_node(devices):
+    k.apply(gpupod.claim('all', gpupod.request(count=len(devices))))
+    names = gpupod.run_with_claim(k, 'all', 'all')
+    assert set(names) == set(devices), names
+    k.apply(gpupod.claim('late'))
+    k.apply(gpupod.pod('late', claim='late'))
+    gpupod.refused(k, 'late')
+    assert not gpupod.held(k, 'late'), 'a GPU was given out twice'
+    e2e.ok(f'one claim can hold all {len(devices)} GPUs, the next one waits')
+    k.delete('pod', 'all')
+    k.ready('late')
+    names = gpupod.held(k, 'late')
+    assert set(gpupod.seen(k, 'late')) == gpupod.nodes_of(names) and len(names) == 1, names
+    e2e.ok('the waiting pod starts as soon as they are released')
+
+
+def driver_restart():
+    """'late' keeps running while the driver is replaced."""
+    def state():
+        pod = k.get('pod', 'late')
+        return (gpupod.held(k, 'late'), gpupod.cdi_specs(k, gpupod.uid_of(k, 'late')), pod['metadata']['uid'],
+                pod['status']['containerStatuses'][0]['containerID'], gpupod.seen(k, 'late'))
+
+    before = state()
+    gpupod.restart_driver(k)
+    e2e.wait_for(lambda: gpupod.fleet_published(k), 'ResourceSlices are back')
+    assert state() == before, (before, state())
+    e2e.ok('a driver restart leaves a running pod, its GPU and its CDI file alone')
+
+
+def second_consumer():
+    """A pod the restarted driver has to prepare joins 'late' on its claim."""
+    names = gpupod.held(k, 'late')
+    assert gpupod.run_with_claim(k, 'guest', 'late') == names, 'the allocation changed'
+    users = k.get('resourceclaim', 'late')['status']['reservedFor']
+    assert {user['name'] for user in users} == {'late', 'guest'}, users
+    allocated = [c['metadata']['name'] for c in k.items('resourceclaims') if gpupod.held(k, c['metadata']['name'])]
+    assert allocated == ['late'], allocated
+    e2e.ok('two pods share one claim and its GPU')
+
+    k.delete('pod', 'late')
+    e2e.stays(lambda: gpupod.held(k, 'late') == names and gpupod.cdi_specs(k, gpupod.uid_of(k, 'late')),
+              'the claim is held while one of its pods is left', seconds=3)
+    k.delete('pod', 'guest')
+    uid = gpupod.uid_of(k, 'late')
+    e2e.wait_for(lambda: released('late', uid), 'claim released')
+    e2e.ok('it is released with the last of them, not the first')
+
+
+def fresh_claim():
+    k.apply(gpupod.claim('fresh'))
+    gpupod.run_with_claim(k, 'fresh', 'fresh')
+    e2e.ok('the restarted driver prepares new claims')
 
 
 def main():
-    plugins = [d for d in k.items('daemonsets', namespace=DRIVER_NS)
-               if d['metadata'].get('labels', {}).get('app.kubernetes.io/component') == 'kubeletplugin']
-    assert len(plugins) == 1, 'Expected one DRA DaemonSet in ' + DRIVER_NS
-    ds = 'ds/' + plugins[0]['metadata']['name']
-    slices = [s for s in k.items('resourceslices', namespace=None) if s['spec']['driver'] == DRIVER]
-    nodes = {s['spec']['nodeName'] for s in slices}
-    assert len(nodes) == 1, 'Exhaustion test requires one mock node, found ' + repr(sorted(nodes))
-    count = sum(len(s['spec']['devices']) for s in slices)
-    assert count >= 2, f'Need at least two GPUs, found {count}'
-
-    def cdi_exists(uid):
-        # An exec failure raises instead of reading as "file absent".
-        path = '/var/run/cdi/k8s.gpu.amd.com-gpu_' + uid + '.yaml'
-        return e2e.file_exists(k, ds, path, namespace=DRIVER_NS, container='plugin')
-
-    with e2e.scratch_namespace(k, NS, keep=e2e.env_flag('KEEP')):
-        claim('multi', 2)
-        pod('multi', 'multi')
-        k.ready('multi')
-        results = k.allocation('multi')
-        assert len(results) == 2 and len({r['device'] for r in results}) == 2, results
-        devices('multi', 2)
-        e2e.ok('two-GPU claim gets two distinct GPUs and exactly two card/render pairs')
-        multi_uid = k.get('resourceclaim', 'multi')['metadata']['uid']
-        assert cdi_exists(multi_uid), 'no CDI spec for the allocated claim'
-        k.delete('pod', 'multi')
-        e2e.wait_for(lambda: not reserved('multi'), 'reservation released')
-        e2e.wait_for(lambda: not k.allocation('multi'), 'explicit claim deallocated')
-        e2e.wait_for(lambda: not cdi_exists(multi_uid), 'CDI spec removed after last consumer')
-        e2e.ok('explicit claim object remains but allocation and CDI are released after its last consumer')
-        k.delete('resourceclaim', 'multi')
-        e2e.wait_for(lambda: not cdi_exists(multi_uid), 'CDI spec removed')
-        e2e.ok('unprepare removes the deleted claim CDI spec')
-
-        claim('all', count)
-        pod('all', 'all')
-        k.ready('all')
-        all_results = k.allocation('all')
-        assert len(all_results) == count and len({r['device'] for r in all_results}) == count, all_results
-        devices('all', count)
-        claim('overflow')
-        pod('overflow', 'overflow')
-        e2e.wait_for(lambda: k.scheduling_rejected('overflow'), 'overflow scheduling rejection')
-        e2e.stays(lambda: not k.allocation('overflow') and k.get('pod', 'overflow')['status']['phase'] == 'Pending',
-                  'overflow claim stays unallocated and Pending')
-        e2e.ok('full-pool allocation is exclusive; an additional claim stays unallocated')
-        k.delete('pod', 'all')
-        k.delete('resourceclaim', 'all')
-        k.ready('overflow')
-        devices('overflow', 1)
-        e2e.ok('pending claim starts after the exhausted pool is released')
-
-        retained = k.allocation('overflow')
-        uid = k.get('resourceclaim', 'overflow')['metadata']['uid']
-        k.rollout_restart(ds, namespace=DRIVER_NS)
-        devices('overflow', 1)
-        assert k.allocation('overflow') == retained, 'allocation changed across driver restart'
-        assert cdi_exists(uid), 'CDI spec lost across driver restart'
-        e2e.ok('driver restart preserves allocation and its CDI spec')
-        # A second consumer of the same explicit claim shares that allocation.
-        pod('shared', 'overflow')
-        k.ready('shared')
-        devices('shared', 1)
-        assert len(reserved('overflow')) == 2, reserved('overflow')
-        assert k.allocation('overflow') == retained, 'second consumer changed the allocation'
-        e2e.ok('two pods can consume one explicit claim without a second GPU allocation')
-        k.delete('pod', 'shared')
-        k.delete('pod', 'overflow')
-        e2e.wait_for(lambda: not reserved('overflow'), 'explicit consumers released')
-        e2e.wait_for(lambda: not k.allocation('overflow'), 'last consumer deallocation')
-        pod('reuse', 'overflow')
-        k.ready('reuse')
-        assert len(k.allocation('overflow')) == 1
-        devices('reuse', 1)
-        e2e.ok('existing explicit claim is allocated again for a new consumer')
-        k.delete('pod', 'reuse')
-        k.delete('resourceclaim', 'overflow')
-        e2e.wait_for(lambda: not cdi_exists(uid), 'final CDI cleanup')
-        e2e.ok('final explicit-claim deletion removes its CDI spec')
-        e2e.summary()
+    with e2e.scratch_namespace(k, NS, keep=e2e.env_flag('KEEP'), wait=True):
+        devices = e2e.wait_for(lambda: gpupod.fleet_published(k), 'ResourceSlices match the mock')
+        two_gpus()
+        explicit_claim()
+        full_node(devices)
+        driver_restart()
+        second_consumer()
+        fresh_claim()
+    e2e.summary()
 
 
 if __name__ == '__main__':

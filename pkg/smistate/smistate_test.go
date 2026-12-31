@@ -1,6 +1,7 @@
 package smistate
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -44,7 +45,7 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatalf("round trip lost state: %+v", g)
 	}
 	data, _ := os.ReadFile(filepath.Join(dir, "gpu3"))
-	if rows := strings.Split(strings.TrimSpace(string(data)), "\n"); len(rows) != 6 || !strings.HasPrefix(rows[0], "72 321 ") {
+	if rows := strings.Split(strings.TrimSpace(string(data)), "\n"); len(rows) < 6 || !strings.HasPrefix(rows[0], "72 321 ") {
 		t.Fatalf("snapshot layout %q", data)
 	}
 	if tmp, _ := filepath.Glob(filepath.Join(dir, ".*")); len(tmp) != 0 {
@@ -119,6 +120,51 @@ func TestReadErrors(t *testing.T) {
 		}
 		if _, err := Read(dir); err == nil {
 			t.Errorf("%s: read succeeded", name)
+		}
+	}
+}
+
+// The library's contract test reads test/container/smi_abi/state, so those
+// files must be what Write produces: two MI300X-like cards in DPX, the second
+// slice of the first one loaded and faulty.
+func TestSnapshotsMatchTheLibraryFixture(t *testing.T) {
+	p := &profile.Profile{
+		Software: profile.Software{Driver: "6.19.4"},
+		Card: profile.Card{
+			Name: "AMD Instinct MI300X", Device: 0x74a1, SubsystemVendor: 0x1002, SubsystemDevice: 0x74a2, GFXTarget: 90402,
+			Compute:   profile.Compute{CUs: 304},
+			Memory:    profile.Memory{Type: "hbm3", VRAM: 196608 << 20, VRAMUsed: 300 << 20, VisibleVRAM: 131072 << 20, GTT: 512000 << 20},
+			Power:     profile.Power{Socket: 180, MaxCap: 750},
+			Thermal:   profile.Thermal{Edge: 49},
+			Clocks:    profile.Clocks{GFXMin: 500, GFX: 600, GFXMax: 2100, MemMin: 900, Mem: 1300, MemMax: 1300},
+			Partition: profile.Modes{Compute: "SPX", Memory: "NPS1"},
+		},
+		XGMI: profile.XGMI{Hive: "0x11"},
+		Devices: []profile.Device{
+			{Index: 0, UUID: "a", BDF: "0000:05:00.0", RenderMinor: 128, UniqueID: "0x9c4f000000000001"},
+			{Index: 1, UUID: "b", BDF: "0001:26:00.0", RenderMinor: 129, UniqueID: "0x9c4f000000000002"},
+		},
+	}
+	p, err := profile.Partition(p, "DPX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := fleet.FromProfile(p, "")
+	for i := range all { // how partitions get their UUIDs is not this test's business
+		all[i].UUID = fmt.Sprintf("gpu-%d", i)
+	}
+	g := &all[1]
+	g.TempC, g.PowerW, g.Util, g.MemUsedMB, g.ECCErrors, g.GFXClockMHz, g.MemClockMHz = 72, 321, 88, 4096, 7, 1700, 1200
+	g.Status, g.Throttled, g.RetiredPages = fleet.ECCError, true, 5
+	dir := t.TempDir()
+	if err := Sync(dir, all); err != nil {
+		t.Fatal(err)
+	}
+	const fixture = "../../test/container/smi_abi/state/"
+	for _, name := range []string{"count", "gpu0", "gpu1", "gpu2", "gpu3"} {
+		got, _ := os.ReadFile(filepath.Join(dir, name))
+		if want, err := os.ReadFile(fixture + name); err != nil || string(got) != string(want) {
+			t.Errorf("%s: %v\ngot:\n%s\nfixture:\n%s", name, err, got, want)
 		}
 	}
 }

@@ -10,6 +10,18 @@
 //
 // An optional sixth row holds device ID, CUs, GFX target, render minor and
 // maximum graphics and memory clocks. Older four/five-row snapshots still load.
+//
+// After those come "key value" lines with what only the library reports, in
+// any order; a value the profile leaves empty has no line:
+//
+//	slice, compute, memory           partition index and modes
+//	gfx_min, mem_min                 MHz
+//	visible_vram, gtt                bytes
+//	vram_type, driver                text without spaces
+//	subsystem <vendor> <device>      hex
+//	unique_id                        16 hex digits
+//	hive                             xGMI hive ID; equal ones are linked
+//	other_vram                       MiB in use that no HIP client holds
 package smistate
 
 import (
@@ -33,7 +45,31 @@ func Write(dir string, g *fleet.GPU) error {
 		g.TempC, g.PowerW, g.PowerCapW, g.Util, g.MemUsedMB, g.MemTotalMB, g.ECCErrors, g.GFXClockMHz, g.MemClockMHz,
 		g.Name, UUID(g.UUID), g.BDF, g.Status, throttled, g.RetiredPages)
 	text += fmt.Sprintf("%d %d %d %d %d %d\n", g.DeviceID, g.ComputeUnits, g.GFXTarget, g.RenderMinor, g.GFXMaxMHz, g.MemMaxMHz)
+	text += fmt.Sprintf("slice %d\ngfx_min %d\nmem_min %d\nsubsystem %x %x\nother_vram %d\n",
+		g.Slice, g.GFXMinMHz, g.MemMinMHz, g.SubsystemVendor, g.SubsystemDevice, g.MemOutsideHIP())
+	for _, kv := range [][2]string{
+		{"compute", g.Partition},
+		{"memory", g.MemoryPartition},
+		{"visible_vram", number("%d", g.VisibleVRAM)},
+		{"gtt", number("%d", g.GTT)},
+		{"unique_id", number("%016x", g.UniqueID)},
+		{"vram_type", g.VRAMType},
+		{"driver", g.Driver},
+		{"hive", g.Hive},
+	} {
+		if kv[1] != "" {
+			text += kv[0] + " " + kv[1] + "\n"
+		}
+	}
 	return replace(dir, fmt.Sprintf("gpu%d", g.Index), text)
+}
+
+// number formats v, or nothing when the profile does not state it.
+func number(format string, v uint64) string {
+	if v == 0 {
+		return ""
+	}
+	return fmt.Sprintf(format, v)
 }
 
 // Sync makes dir hold exactly gpus. The directory itself is kept: collectors
@@ -62,7 +98,8 @@ func Sync(dir string, gpus []fleet.GPU) error {
 	return replace(dir, "count", fmt.Sprintf("%d\n", len(gpus)))
 }
 
-// Read loads the snapshots of every GPU dir counts.
+// Read loads the snapshots of every GPU dir counts. Of the key lines it takes
+// only vram_type, the one the CLI prints.
 func Read(dir string) ([]fleet.GPU, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, "count"))
 	if err != nil {
@@ -107,6 +144,11 @@ func parse(dir string, i int, g *fleet.GPU) error {
 	if len(rows) > 5 {
 		if _, err := fmt.Sscan(rows[5], &g.DeviceID, &g.ComputeUnits, &g.GFXTarget, &g.RenderMinor, &g.GFXMaxMHz, &g.MemMaxMHz); err != nil {
 			return err
+		}
+	}
+	for _, row := range rows[min(6, len(rows)):] { // of these only the CLI's
+		if v, ok := strings.CutPrefix(row, "vram_type "); ok {
+			g.VRAMType = v
 		}
 	}
 	return nil

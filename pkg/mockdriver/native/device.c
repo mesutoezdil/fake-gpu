@@ -1,35 +1,55 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// mock-device NAME MAJOR MINOR
+//
+// Serves one character device through CUSE until it is killed. Major 0 lets
+// the kernel pick one. Opening the device works; no operation on it does.
 #define FUSE_USE_VERSION 31
 #include <cuse_lowlevel.h>
-#include <fuse_lowlevel.h>
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <sys/sysmacros.h>
-#include <unistd.h>
 
-// A genuine openable Linux character-device provider. libdrm calls are mocked
-// separately; raw ioctls intentionally fail so this cannot imply GPU execution.
-static void device_open(fuse_req_t req, struct fuse_file_info *fi) { fuse_reply_open(req,fi); }
-static void device_read(fuse_req_t req,size_t size,off_t off,struct fuse_file_info *fi) { (void)size;(void)off;(void)fi;fuse_reply_err(req,EOPNOTSUPP); }
-static void device_write(fuse_req_t req,const char *buf,size_t size,off_t off,struct fuse_file_info *fi) { (void)buf;(void)size;(void)off;(void)fi;fuse_reply_err(req,EOPNOTSUPP); }
-static void device_ioctl(fuse_req_t req,int cmd,void *arg,struct fuse_file_info *fi,unsigned flags,const void *in,size_t insize,size_t outsize) { (void)cmd;(void)arg;(void)fi;(void)flags;(void)in;(void)insize;(void)outsize;fuse_reply_err(req,ENOTTY); }
+static void on_open(fuse_req_t req, struct fuse_file_info *file) {
+  fuse_reply_open(req, file);
+}
+
+static void on_read(fuse_req_t req, size_t size, off_t offset, struct fuse_file_info *file) {
+  (void)size, (void)offset, (void)file;
+  fuse_reply_err(req, EOPNOTSUPP);
+}
+
+static void on_write(fuse_req_t req, const char *data, size_t size, off_t offset, struct fuse_file_info *file) {
+  (void)data, (void)size, (void)offset, (void)file;
+  fuse_reply_err(req, EOPNOTSUPP);
+}
+
+static void on_ioctl(fuse_req_t req, int cmd, void *arg, struct fuse_file_info *file, unsigned flags,
+                     const void *in, size_t in_size, size_t out_size) {
+  (void)cmd, (void)arg, (void)file, (void)flags, (void)in, (void)in_size, (void)out_size;
+  fuse_reply_err(req, ENOTTY);
+}
+
 int main(int argc, char **argv) {
-    if (argc != 4) { fprintf(stderr, "usage: mock-device NAME MAJOR MINOR\n"); return 2; }
-    char *end;
-    unsigned long major = strtoul(argv[2], &end, 10);
-    if (*end || major > 4095) return 2;
-    unsigned long minor = strtoul(argv[3], &end, 10);
-    if (*end || minor > 255 || strlen(argv[1]) > 80 || strchr(argv[1], '/')) return 2;
-    char name[100];
-    snprintf(name, sizeof(name), "DEVNAME=%s", argv[1]);
-    const char *info[] = {name};
-    struct cuse_info ci = {.dev_major=(unsigned)major, .dev_minor=(unsigned)minor,
-                          .dev_info_argc=1, .dev_info_argv=info};
-    struct cuse_lowlevel_ops ops = {.open=device_open, .read=device_read,
-        .write=device_write, .ioctl=device_ioctl};
-    char *args[] = {argv[0], "-f"};
-    return cuse_lowlevel_main(2, args, &ci, &ops, NULL);
+  if (argc != 4) {
+    fprintf(stderr, "usage: %s NAME MAJOR MINOR\n", argv[0]);
+    return 2;
+  }
+  char name[128];
+  if (snprintf(name, sizeof(name), "DEVNAME=%s", argv[1]) >= (int)sizeof(name)) {
+    fprintf(stderr, "%s: name too long\n", argv[0]);
+    return 2;
+  }
+  const char *info[] = {name};
+  struct cuse_info device = {
+      .dev_major = strtoul(argv[2], NULL, 10),
+      .dev_minor = strtoul(argv[3], NULL, 10),
+      .dev_info_argc = 1,
+      .dev_info_argv = info,
+      // Otherwise the kernel reads the argument of an ioctl before asking us,
+      // and a caller with a bad pointer sees EFAULT instead of ENOTTY.
+      .flags = CUSE_UNRESTRICTED_IOCTL,
+  };
+  struct cuse_lowlevel_ops ops = {.open = on_open, .read = on_read, .write = on_write, .ioctl = on_ioctl};
+  char *options[] = {argv[0], "-f", "-s", NULL}; // foreground, one thread
+  return cuse_lowlevel_main(3, options, &device, &ops, NULL);
 }

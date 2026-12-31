@@ -4,14 +4,16 @@
 package console
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
@@ -31,34 +33,48 @@ type Server struct {
 // New wires the routes.
 func New(f *fleet.Fleet, t *sysfs.Tree) *Server {
 	s := &Server{fleet: f, tree: t, mux: http.NewServeMux(), workloads: map[int]map[string][2]int{}}
-	routes := map[string]http.HandlerFunc{
-		"/api/gpus":                 s.gpus,
-		"/api/gpus/":                s.gpu,
-		"/api/system":               s.system,
-		"/api/actions/crash":        s.act(func(i int, _ query) (fleet.GPU, error) { return f.Crash(i) }),
-		"/api/actions/recover":      s.act(func(i int, _ query) (fleet.GPU, error) { return f.Recover(i) }),
-		"/api/actions/idle":         s.act(func(i int, _ query) (fleet.GPU, error) { return f.Recover(i) }),
-		"/api/actions/busy":         s.act(func(i int, q query) (fleet.GPU, error) { return f.Busy(i, q.percent("util", 85), q.percent("mem", 70)) }),
-		"/api/actions/overheat":     s.act(func(i int, q query) (fleet.GPU, error) { return f.Overheat(i, q.int("temp", 105)) }),
-		"/api/actions/ecc-error":    s.act(func(i int, q query) (fleet.GPU, error) { return f.ECC(i, q.count(1<<62)) }),
-		"/api/actions/throttle":     s.act(func(i int, _ query) (fleet.GPU, error) { return f.Throttle(i) }),
-		"/api/actions/retire-page":  s.act(func(i int, q query) (fleet.GPU, error) { return f.RetirePages(i, q.count(sysfs.MaxBadPages)) }),
-		"/api/actions/xgmi-down":    s.act(func(i int, _ query) (fleet.GPU, error) { return f.XGMIDown(i) }),
+	reads := map[string]http.HandlerFunc{
+		"/api/gpus":         s.gpus,
+		"/api/gpus/":        s.gpu,
+		"/api/system":       s.system,
+		"/api/profiles":     s.profiles,
+		"/api/trays":        s.trays,
+		"/api/trays/layout": s.trayLayout,
+		"/api/partitions":   s.partitions,
+		"/metrics":          s.metrics,
+		"/":                 s.console,
+	}
+	// A fault action toggles, as the dashboard's buttons do. With set=1 the GPU
+	// ends up in the fault whatever it was in.
+	fault := func(status fleet.Status, toggle func(int, args) (fleet.GPU, error), options ...option) http.HandlerFunc {
+		return s.act(func(i int, a args) (fleet.GPU, error) {
+			if a["set"] == 1 {
+				return f.Set(i, status, a["temp"]+a["count"]) // a fault has one of them at most
+			}
+			return toggle(i, a)
+		}, append(options, option{"set", 0, 0, 1})...)
+	}
+	changes := map[string]http.HandlerFunc{
+		"/api/actions/crash":        fault(fleet.Crashed, func(i int, _ args) (fleet.GPU, error) { return f.Crash(i) }),
+		"/api/actions/recover":      s.act(func(i int, _ args) (fleet.GPU, error) { return f.Recover(i) }),
+		"/api/actions/idle":         s.act(func(i int, _ args) (fleet.GPU, error) { return f.Recover(i) }),
+		"/api/actions/busy":         s.act(func(i int, a args) (fleet.GPU, error) { return f.Busy(i, a["util"], a["mem"]) }, util, mem),
+		"/api/actions/overheat":     fault(fleet.Overheating, func(i int, a args) (fleet.GPU, error) { return f.Overheat(i, a["temp"]) }, option{"temp", 105, 0, 200}),
+		"/api/actions/ecc-error":    fault(fleet.ECCError, func(i int, a args) (fleet.GPU, error) { return f.ECC(i, a["count"]) }, option{"count", 1, 1, 1 << 30}),
+		"/api/actions/throttle":     fault(fleet.Throttling, func(i int, _ args) (fleet.GPU, error) { return f.Throttle(i) }),
+		"/api/actions/retire-page":  fault(fleet.PageRetired, func(i int, a args) (fleet.GPU, error) { return f.RetirePages(i, a["count"]) }, option{"count", 1, 1, sysfs.MaxBadPages}),
+		"/api/actions/xgmi-down":    fault(fleet.XGMIDown, func(i int, _ args) (fleet.GPU, error) { return f.XGMIDown(i) }),
 		"/api/workloads/start":      s.workload,
 		"/api/workloads/idle":       s.workload,
-		"/api/profiles":             s.profiles,
 		"/api/profiles/switch":      s.fixed(s.switchProfile),
 		"/api/profiles/switch-tray": s.fixed(s.switchTray),
-		"/api/trays":                s.trays,
-		"/api/trays/layout":         s.trayLayout,
-		"/api/partitions":           s.partitions,
 		"/api/partitions/set":       s.fixed(s.setPartition),
-		"/metrics":                  s.metrics,
-		"/healthz":                  s.healthz,
-		"/":                         s.console,
 	}
-	for pattern, h := range routes {
+	for pattern, h := range reads {
 		s.mux.HandleFunc(pattern, h)
+	}
+	for pattern, h := range changes {
+		s.mux.HandleFunc(pattern, postOnly(h))
 	}
 	return s
 }
@@ -66,8 +82,8 @@ func New(f *fleet.Fleet, t *sysfs.Tree) *Server {
 func (s *Server) workload(w http.ResponseWriter, r *http.Request) {
 	i, ok := index(r)
 	id := r.URL.Query().Get("lease")
-	if r.Method != http.MethodPost || !ok || id == "" {
-		http.Error(w, "POST with gpu and lease required", http.StatusBadRequest)
+	if !ok || id == "" {
+		http.Error(w, "?gpu=N&lease=ID required", http.StatusBadRequest)
 		return
 	}
 	loads := s.workloads[i]
@@ -75,10 +91,21 @@ func (s *Server) workload(w http.ResponseWriter, r *http.Request) {
 		loads = map[string][2]int{}
 	}
 	if strings.HasSuffix(r.URL.Path, "/start") {
-		loads[id] = [2]int{query{r}.percent("util", 85), query{r}.percent("mem", 70)}
+		a, err := parse(r, util, mem)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		loads[id] = [2]int{a["util"], a["mem"]}
 	} else {
 		if _, present := loads[id]; !present {
-			http.Error(w, "unknown workload lease", http.StatusNotFound)
+			// A recovery, crash or switch already ended this workload,
+			// perhaps along with its GPU.
+			if g, ok := s.fleet.Get(i); ok {
+				writeJSON(w, g)
+			} else {
+				writeJSON(w, struct{}{})
+			}
 			return
 		}
 		delete(loads, id)
@@ -95,7 +122,7 @@ func (s *Server) workload(w http.ResponseWriter, r *http.Request) {
 	var updateErr error
 	if g.Status != fleet.Crashed {
 		if len(loads) == 0 {
-			g, updateErr = s.fleet.Recover(i)
+			g, updateErr = s.fleet.Unload(i)
 		} else {
 			g, updateErr = s.fleet.Busy(i, util, mem)
 		}
@@ -115,41 +142,95 @@ func (s *Server) workload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, g)
 }
 
+// sameOrigin refuses changes another site's page asks for. Programs send none of
+// the headers it looks at.
+var sameOrigin = http.NewCrossOriginProtection()
+
+// ServeHTTP runs requests one at a time under the lock the simulator ticks
+// with. The client is read before and written to after, so a slow one holds
+// up nobody else.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.fleet.Serialize(func() { s.mux.ServeHTTP(w, r) })
-}
-
-// ListenAndServe serves on addr until it fails.
-func (s *Server) ListenAndServe(addr string) error {
-	log.Printf("API server listening on %s", addr)
-	server := &http.Server{Addr: addr, Handler: s, ReadHeaderTimeout: 5 * time.Second}
-	return server.ListenAndServe()
-}
-
-// query reads the optional parameters of an action, with a default for
-// anything missing or out of range.
-type query struct{ r *http.Request }
-
-func (q query) int(key string, def int) int {
-	if v, err := strconv.Atoi(q.r.URL.Query().Get(key)); err == nil {
-		return v
+	if r.URL.Path == "/healthz" {
+		s.healthz(w, r)
+		return
 	}
-	return def
+	if err := sameOrigin.Check(r); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	held := &heldResponse{ResponseWriter: w, code: http.StatusOK}
+	s.fleet.Serialize(func() { s.mux.ServeHTTP(held, r) })
+	w.WriteHeader(held.code)
+	w.Write(held.body.Bytes())
 }
 
-func (q query) percent(key string, def int) int {
-	if v := q.int(key, -1); v >= 0 && v <= 100 {
-		return v
+// postOnly keeps links, images and prefetches from changing state.
+func postOnly(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "POST required", http.StatusMethodNotAllowed)
+			return
+		}
+		h(w, r)
 	}
-	return def
 }
 
-// count is the "count" parameter, 1 unless it is between 1 and most.
-func (q query) count(most int) int {
-	if v := q.int("count", 0); v > 0 && v <= most {
-		return v
+// heldResponse keeps a reply in memory until the lock is released.
+type heldResponse struct {
+	http.ResponseWriter
+	code int
+	body bytes.Buffer
+}
+
+func (h *heldResponse) WriteHeader(code int)        { h.code = code }
+func (h *heldResponse) Write(b []byte) (int, error) { return h.body.Write(b) }
+
+// option is an integer parameter an action or workload takes besides its GPU.
+type option struct {
+	name          string
+	def, min, max int
+}
+
+var (
+	util = option{"util", 85, 0, 100}
+	mem  = option{"mem", 70, 0, 100}
+)
+
+type args map[string]int
+
+// parse reads the options of a request. One that is missing takes its
+// default. A value out of range or a name nobody reads is an error: a typo
+// must not test something else than its author meant.
+func parse(r *http.Request, options ...option) (args, error) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, err
 	}
-	return 1
+	delete(query, "gpu")
+	delete(query, "lease")
+	a := args{}
+	for _, o := range options {
+		a[o.name] = o.def
+		if text, present := query[o.name]; present {
+			v, err := strconv.Atoi(text[0])
+			if err != nil || v < o.min || v > o.max {
+				return nil, fmt.Errorf("%s must be a whole number from %d to %d, not %q", o.name, o.min, o.max, text[0])
+			}
+			a[o.name] = v
+		}
+		delete(query, o.name)
+	}
+	for name := range query {
+		return nil, fmt.Errorf("unknown parameter %q", name)
+	}
+	return a, nil
 }
 
 // index is the ?gpu=N every action needs.
@@ -159,17 +240,27 @@ func index(r *http.Request) (int, bool) {
 }
 
 // act serves an action on one GPU and writes the result through.
-func (s *Server) act(do func(int, query) (fleet.GPU, error)) http.HandlerFunc {
+func (s *Server) act(do func(int, args) (fleet.GPU, error), options ...option) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		i, ok := index(r)
 		if !ok {
 			http.Error(w, "?gpu=N required", http.StatusBadRequest)
 			return
 		}
-		g, err := do(i, query{r})
+		a, err := parse(r, options...)
 		if err != nil {
 			fail(w, err)
 			return
+		}
+		g, err := do(i, a)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		// Crashing or idling the GPU also ended its workloads, whether or
+		// not their commands live to release them.
+		if g.Status == fleet.Crashed || g.Status == fleet.Healthy && r.URL.Path != "/api/actions/busy" {
+			delete(s.workloads, i)
 		}
 		log.Printf("GPU %d %s via %s", i, g.Status, r.URL.Path)
 		if err := s.apply(&g); err != nil {
@@ -241,6 +332,9 @@ func (s *Server) gpu(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	if g.Status == fleet.Crashed {
+		delete(s.workloads, i)
+	}
 	log.Printf("GPU %d updated via API", i)
 	if err := s.apply(&g); err != nil {
 		http.Error(w, "state sync failed: "+err.Error(), http.StatusInternalServerError)
@@ -269,6 +363,7 @@ func (s *Server) switchProfile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "profile not found: "+slug, http.StatusNotFound)
 		return
 	}
+	clear(s.workloads)
 	if s.tree != nil {
 		if err := s.tree.Switch(p); err != nil {
 			http.Error(w, "profile sync failed: "+err.Error(), http.StatusInternalServerError)
@@ -296,6 +391,9 @@ func (s *Server) switchTray(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		http.Error(w, "gpu or profile not found", http.StatusNotFound)
 		return
+	}
+	for _, g := range gpus {
+		delete(s.workloads, g.Index)
 	}
 	log.Printf("tray of GPUs %d-%d switched to profile %s", gpus[0].Index, gpus[len(gpus)-1].Index, slug)
 	writeJSON(w, gpus)
@@ -325,21 +423,20 @@ func (s *Server) partitions(w http.ResponseWriter, _ *http.Request) {
 	if len(gpus) > 0 {
 		current = gpus[0].Partition
 	}
-	writeJSON(w, map[string]any{"current": current, "available": fleet.Modes})
+	writeJSON(w, map[string]any{"current": current, "available": s.fleet.Modes()})
 }
 
 func (s *Server) setPartition(w http.ResponseWriter, r *http.Request) {
-	name := r.URL.Query().Get("mode")
-	if name == "" {
-		http.Error(w, "?mode=SPX|DPX|QPX|CPX required", http.StatusBadRequest)
-		return
-	}
-	m, ok := fleet.LookupMode(name)
+	m, ok := s.fleet.SetMode(r.URL.Query().Get("mode"))
 	if !ok {
-		http.Error(w, "invalid mode: "+name, http.StatusBadRequest)
+		var names []string
+		for _, m := range s.fleet.Modes() {
+			names = append(names, m.Name)
+		}
+		http.Error(w, "?mode= must be one of "+strings.Join(names, ", "), http.StatusBadRequest)
 		return
 	}
-	s.fleet.SetMode(m)
+	clear(s.workloads)
 	log.Printf("compute partition set to %s (%d per GPU)", m.Name, m.Slices)
 	gpus, sys := s.fleet.All()
 	writeJSON(w, map[string]any{"mode": m.Name, "partitions": m.Slices, "total_gpus": len(gpus), "system": sys})
@@ -354,7 +451,7 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	for _, g := range gpus {
 		linksUp := g.Status != fleet.XGMIDown && g.Status != fleet.Crashed
 		for _, peer := range gpus {
-			if peer.Index != g.Index && (peer.Status == fleet.XGMIDown || peer.Status == fleet.Crashed) {
+			if peer.Index != g.Index && peer.Hive == g.Hive && (peer.Status == fleet.XGMIDown || peer.Status == fleet.Crashed) {
 				linksUp = false
 			}
 		}

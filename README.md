@@ -9,7 +9,7 @@ stack looks for: the KFD topology, the `amdgpu` sysfs attributes, `/dev/kfd`,
 a `libamd_smi.so`, an `amd-smi`. AMD's own device plugin, DRA driver and
 metrics exporter then run against it unmodified, so you can test scheduling,
 monitoring and failure handling on a laptop or in CI. Nothing is computed:
-there is no HIP, no VRAM behind the numbers, no ioctl that does anything.
+no GPU code runs, there is no VRAM behind the numbers, no ioctl that does anything.
 
 ![the fake-gpu console: two cards under load, one throttling, one with retired pages, one with its xGMI link down](docs/img/console.png)
 
@@ -57,7 +57,7 @@ kind create cluster --name fake-gpu --image kindest/node:v1.37.0 \
 docker build -t fake-gpu:dev .
 kind load docker-image fake-gpu:dev --name fake-gpu
 
-helm install fake-gpu charts/fake-gpu -n amd-mock --create-namespace \
+helm install fake-gpu charts/fake-gpu -n fake-gpu --create-namespace \
     --set image.repository=fake-gpu --set image.tag=dev --set image.pullPolicy=Never \
     --set dra.image.repository=docker.io/rocm/k8s-gpu-dra-driver --set dra.image.tag=v1.0.0 \
     --set monitoring.enabled=false --set metricsExporter.enabled=false
@@ -68,14 +68,18 @@ published by AMD's DRA driver. The [DRA guide](docs/guides/dra.md) requests one
 from a pod. If you would rather schedule with `amd.com/gpu`, the
 [device-plugin guide](docs/guides/device-plugin.md) swaps the allocator. For
 Prometheus and Grafana fed by AMD's real exporter, follow the
-[telemetry guide](docs/guides/telemetry.md); it needs two more images.
+[install guide](docs/guides/install.md); it needs two more images.
 
 `kind delete cluster --name fake-gpu` removes everything.
 
 ## Faults
 
-Each fault is a POST to the agent. `fakegpuctl`, the dashboard buttons and
-`curl -X POST 'localhost:8080/api/actions/throttle?gpu=1'` all do the same thing.
+Each fault is a POST to the agent. The dashboard buttons and
+`curl -X POST 'localhost:8080/api/actions/throttle?gpu=1'` toggle it: the same
+call again recovers the card. `fakegpuctl` and scenarios add `set=1`, which puts
+the card into the fault whatever state it was in, with exactly the `count` or
+`temp` given, so a script gives the same result every time. `recover` clears
+the fault and its counters.
 
 | Action | Effect |
 |---|---|
@@ -85,7 +89,7 @@ Each fault is a POST to the agent. `fakegpuctl`, the dashboard buttons and
 | `throttle` | Power budget and clocks are halved |
 | `retire-page` | Pages appear in `ras/gpu_vram_bad_pages` and in AMD SMI |
 | `xgmi-down` | `xgmi_error` is set and the xGMI links go down on both ends |
-| `busy util=N` | The card holds N percent load until told otherwise |
+| `busy util=N` | The card holds N percent load until told otherwise, in whatever fault it has |
 | `idle`, `recover` | Back to the profile defaults |
 
 A fault shows up where the real thing would: in sysfs, through
@@ -107,7 +111,7 @@ steps:
     gpu: 0
     do: busy
     args: {util: "100"}
-    expect: {utilization_pct: ">= 95", power_w: ">= 600"}
+    expect: {utilization_pct: ">= 95", power_w: ">= 250"}
   - at: 70s
     gpu: 0
     do: overheat
@@ -118,7 +122,7 @@ steps:
 $ fakegpuctl run examples/scenarios/thermal-runaway.yaml
 scenario: thermal runaway on card 0 (4 steps)
 [   0.0s] gpu 0 busy -> healthy
-[   0.0s] gpu 0 ok: power_w >= 600, utilization_pct >= 95
+[   0.0s] gpu 0 ok: power_w >= 250, utilization_pct >= 95
 [  10.0s] gpu 0 ok: temperature_c >= 60
 [  70.0s] gpu 0 overheat -> overheating
 [  70.0s] gpu 0 ok: clock_gfx_mhz < 1200, status overheating, throttled true
@@ -148,9 +152,10 @@ Prometheus takes those two from the agent, as `gpu_retired_pages` and
 ## HIP memory
 
 `libfakehip.so` implements the device and memory half of the HIP runtime:
-`hipGetDeviceCount`, `hipSetDevice`, `hipMalloc`, `hipFree`, `hipMemcpy`,
-`hipMemGetInfo` and their neighbours, with the real error codes. A program
-that only allocates and copies builds against `fakehip.h` and runs here:
+`hipGetDeviceCount`, `hipGetDeviceProperties`, `hipSetDevice`, `hipMalloc`,
+`hipFree`, `hipMemcpy`, `hipMemset`, `hipMemGetInfo` and their neighbours, with
+the error codes HIP 6.4 returns. A program that only allocates and copies builds
+against `fakehip.h` and runs here:
 
 ```c
 #include <fakehip.h>
@@ -161,16 +166,35 @@ if (hipMalloc(&weights, (size_t)64 << 30) == hipErrorOutOfMemory)
 ```
 
 Device memory is host memory mapped without reservation, so 64 GiB costs
-nothing until it is written. Clients sharing a writable state directory share
-the card's VRAM limit; read-only clients enforce a per-process limit and cannot
-publish usage. The limit comes from the profile, and
-`HIP_VISIBLE_DEVICES` narrows and reorders the cards by physical index. Unset
-or empty exposes all cards; `-1` exposes none. An invalid index stops the
-list, keeping only the valid prefix; repeated indices are skipped. What a
-process holds is added to the VRAM the agent reports, so it shows in
-`amd-smi`, in sysfs and in Grafana, and it is released when the process exits
-or is killed. The agent stages the library and header under
-`/var/lib/fake-gpu/driver/usr/` for other containers to build against.
+nothing until it is written. The limit is the VRAM in the profile. Clients
+sharing a writable state directory share it; a read-only client enforces it for
+its own process and cannot publish usage. A forked child counts as a new client
+and does not inherit its parent's allocations. On a crashed card every
+allocation fails with `hipErrorOutOfMemory`.
+
+What a process holds is added to the VRAM the agent reports, so it shows in
+`amd-smi`, in sysfs and in Grafana, and it is released when the process exits or
+is killed.
+
+`ROCR_VISIBLE_DEVICES` picks cards first, and `HIP_VISIBLE_DEVICES`, or
+`CUDA_VISIBLE_DEVICES` when that is unset or empty, then narrows and reorders
+what is left. Both take indices and `GPU-<unique id>`, and both stop at the first
+invalid entry. They differ as in ROCm: an empty `ROCR_VISIBLE_DEVICES` hides
+every card while an empty `HIP_VISIBLE_DEVICES` hides none, and a repeated card
+ends the first list but is skipped in the second.
+
+`hipGetDeviceProperties` fills in name, unique ID, VRAM, compute units, clocks,
+PCI address, architecture, LDS size and wave size, plus the values HIP sets alike
+for every AMD device. The other fields are zero, among them registers, work-group
+limits, textures and caches. `gcnArchName` is the bare target, `gfx942`, without
+the `sramecc` and `xnack` suffixes. Two cards are peers when the KFD topology
+links them.
+
+The agent stages the library and header under `/var/lib/fake-gpu/driver/usr/`
+for other containers to build against. For source that includes
+`hip/hip_runtime.h`, put a file of that name on the include path with the line
+`#include <fakehip.h>` in it. AMD's `device_query` sample builds and runs that
+way.
 
 It does not run kernels. A program that calls `hipLaunchKernel` or is linked
 against the real `libamdhip64` will not load against it.
@@ -192,12 +216,12 @@ a training job shows up as GPU load in whatever is watching.
 ## Profiles
 
 `--set gpu.profile=<name>` picks the card. Profiles are YAML files in
-`profiles/`, described in [docs/profiles.md](docs/reference/profiles.md).
+`profiles/`, described in [the profile reference](docs/reference/profiles.md).
 
 | Profile | Card | Memory | TDP |
 |---|---|---|---|
 | `mi210` | Instinct MI210 | 64 GB | 300 W |
-| `mi250x` | Instinct MI250X, 16 devices | 64 GB each | 500 W |
+| `mi250x` | Instinct MI250X, 16 devices | 64 GB each | 500 W per module |
 | `mi300a` | Instinct MI300A | 128 GB | 550 W |
 | `mi300x` | Instinct MI300X, the default | 192 GB | 750 W |
 | `mi325x` | Instinct MI325X | 256 GB | 1000 W |
@@ -222,13 +246,15 @@ profile for the card with the most VRAM;
 [examples/captured/rx9070xt.yaml](examples/captured/rx9070xt.yaml) is what it
 produced on a real one. Anything it could not read is listed
 at the top of the file. A suspended card hides its power caps and sensors, so
-run it while the GPU is awake. Serial-like IDs are replaced unless you pass
-`--keep-ids`.
+run it while the GPU is awake. Unique, hive and xGMI device IDs are
+replaced unless you pass `--keep-ids`. A card split into partitions is refused;
+switch it to SPX first.
 
 ## What is in the image
 
 `node-agent` renders the tree and serves the API and dashboard. `amd-smi` and
-`rocm-smi` print a subset of the real tools' output from the same state.
+`rocm-smi` answer the read commands of the real tools from the same state, with
+their flags, JSON and CSV, and print N/A for what the mock does not have.
 `fakegpuctl` drives the faults. `libamd_smi.so` implements the calls AMD's GPU
 Agent makes and returns `NOT_SUPPORTED` for the rest.
 
@@ -270,5 +296,5 @@ prerequisites and the CI workflow that runs it.
 
 ## License
 
-GNU Affero General Public License v3.0, see [LICENSE](LICENSE). Two AMD files
-keep their own licenses; [NOTICE](NOTICE) lists them.
+GNU Affero General Public License v3.0, see [LICENSE](LICENSE). AMD's SMI header
+and DRA chart keep their own licenses; [NOTICE](NOTICE) lists them.

@@ -1,0 +1,161 @@
+{{- $name := include "fake-gpu.fullname" . }}
+{{- $hash := include "fake-gpu.configHash" . }}
+{{- $image := printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) }}
+{{- $root := .Values.mockRootDir }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "fake-gpu.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    {{- .Files.Get (printf "profiles/%s.yaml" .Values.gpu.profile) | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "fake-gpu.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "fake-gpu.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "fake-gpu.selector" . | nindent 8 }}
+        fake-gpu.amd.com/config: {{ $hash | quote }}
+    spec:
+      {{- include "fake-gpu.placement" . | nindent 6 }}
+      containers:
+        - name: node-agent
+          image: {{ $image }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - node-agent
+            - --config=/etc/fake-gpu/config.yaml
+            - --partition={{ include "fake-gpu.partition" . }}
+            - --root={{ $root }}
+            - --api=:{{ .Values.api.port }}
+            {{- if .Values.driverMock.enabled }}
+            - --device-backend=cuse
+            - --cuse-host-dev=/host-dev
+            {{- end }}
+            {{- if .Values.kernelLog.enabled }}
+            - --kernel-log=/dev/kmsg
+            {{- end }}
+          ports:
+            - name: api
+              containerPort: {{ .Values.api.port }}
+          # Answers only once the sysfs tree and device nodes are complete.
+          readinessProbe:
+            httpGet: {path: /healthz, port: api}
+            periodSeconds: 2
+          # mknod in the node's /dev.
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - name: profile
+              mountPath: /etc/fake-gpu/config.yaml
+              subPath: config.yaml
+              readOnly: true
+            - name: root
+              mountPath: {{ $root }}
+              mountPropagation: Bidirectional
+            - name: dev
+              {{- if .Values.driverMock.enabled }}
+              # Not over /dev: what kubelet mounts there would reach the node too.
+              mountPath: /host-dev
+              mountPropagation: Bidirectional
+              {{- else }}
+              mountPath: /dev
+              {{- end }}
+            - name: etc-cdi
+              mountPath: /etc/cdi
+            - name: run-cdi
+              mountPath: /var/run/cdi
+        {{- if .Values.nri.enabled }}
+        - name: nri-plugin
+          image: {{ $image }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - nri-plugin
+            - --overlay-host={{ $root }}
+            - --overlay-mount=/opt/fake-gpu
+            - --release-namespace={{ .Release.Namespace }}
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - name: nri
+              mountPath: /var/run/nri
+            - name: root
+              mountPath: {{ $root }}
+              readOnly: true
+        {{- end }}
+      volumes:
+        - name: profile
+          configMap:
+            name: {{ $name }}
+        - name: root
+          hostPath: {path: {{ $root }}, type: DirectoryOrCreate}
+        - name: dev
+          hostPath: {path: /dev}
+        - name: etc-cdi
+          hostPath: {path: /etc/cdi, type: DirectoryOrCreate}
+        - name: run-cdi
+          hostPath: {path: /var/run/cdi, type: DirectoryOrCreate}
+        {{- if .Values.nri.enabled }}
+        - name: nri
+          hostPath: {path: /var/run/nri}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-metrics
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "fake-gpu.labels" . | nindent 4 }}
+spec:
+  type: {{ ternary "NodePort" "ClusterIP" .Values.dashboard.enabled }}
+  selector: {{- include "fake-gpu.selector" . | nindent 4 }}
+  ports:
+    - name: api
+      port: {{ .Values.api.port }}
+      targetPort: api
+      {{- if .Values.dashboard.enabled }}
+      nodePort: {{ .Values.dashboard.nodePort }}
+      {{- end }}
+{{- if or .Values.devicePlugin.enabled .Values.metricsExporter.enabled }}
+---
+# The agent on the caller's own node, if it runs this configuration.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-agent-{{ $hash }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  internalTrafficPolicy: Local
+  selector:
+    {{- include "fake-gpu.selector" . | nindent 4 }}
+    fake-gpu.amd.com/config: {{ $hash | quote }}
+  ports:
+    - name: api
+      port: {{ .Values.api.port }}
+      targetPort: api
+{{- end }}
+{{- if .Values.prometheus.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "fake-gpu.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "fake-gpu.selector" . | nindent 6 }}
+  endpoints:
+    - port: api
+      interval: {{ .Values.prometheus.serviceMonitor.interval }}
+{{- end }}

@@ -1,0 +1,42 @@
+# One MI300X shared by two containers, each with a 96 GiB half of its own.
+# Needs DRA and a chart installed with gpu.partition=DPX. matchAttribute is
+# what makes both halves come from the same card.
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaim
+metadata:
+  name: one-card
+spec:
+  devices:
+    requests:
+      - name: left
+        exactly: &half
+          deviceClassName: gpu.amd.com
+          selectors:
+            - cel:
+                expression: device.attributes["gpu.amd.com"].type == "amdgpu-partition"
+      - name: right
+        exactly: *half
+    constraints:
+      - requests: [left, right]
+        matchAttribute: resource.kubernetes.io/pciBusID
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: partition-pair
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 1
+  resourceClaims:
+    - {name: card, resourceClaimName: one-card}
+  containers:
+    - name: left
+      image: public.ecr.aws/docker/library/busybox:1.37.0
+      command: [sleep, infinity]
+      resources:
+        claims: [{name: card, request: left}]
+    - name: right
+      image: public.ecr.aws/docker/library/busybox:1.37.0
+      command: [sleep, infinity]
+      resources:
+        claims: [{name: card, request: right}]

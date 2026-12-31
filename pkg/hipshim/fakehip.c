@@ -9,35 +9,54 @@
 #define _GNU_SOURCE
 #include "fakehip.h"
 
+#include <ctype.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #define MAX_GPUS 64
+#ifndef DRI_DIR
+#define DRI_DIR "/dev/dri"
+#endif
+
+typedef struct {
+  int card;           // index in the state directory
+  size_t total;       // VRAM in bytes
+  size_t other;       // VRAM in use that no HIP client holds
+  size_t used;        // held by this process
+  int crashed;
+  char name[128];
+  int domain, bus, device;            // PCI address
+  int cus, gfx_target;                // gfx_target is 90402 for gfx942
+  int gfx_mhz, mem_mhz;               // maximum clocks
+  int render_minor;                   // 0 when the snapshot has none
+  int node;                           // KFD topology node; it and the rest are 0 without one
+  uint64_t unique_id;
+  int lds_kib, wave_size;
+} gpu_t;
 
 typedef struct block {
   void *ptr;
   size_t size;
-  int gpu;
+  int gpu; // -1 for host memory, which counts against no card
   struct block *next;
 } block_t;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int ready;                      // 1 once the state directory was read
 static int gpu_count;                  // devices visible to this process
-static int physical[MAX_GPUS];         // visible ordinal -> fake-gpu index
-static size_t total_bytes[MAX_GPUS];   // by visible ordinal
-static size_t used_bytes[MAX_GPUS];    // held by this process
-static char names[MAX_GPUS][128];
-static block_t *blocks;                // ponytail: linked list, O(n) free; hash it if a workload holds thousands of live blocks
+static gpu_t gpus[MAX_GPUS];           // by visible ordinal
+static block_t *blocks;                // ponytail: linked list, O(n) lookup; hash it if a workload holds thousands of live blocks
 static int usage_fd = -1;
 static int shared_fd = -1;
 static char usage_path[512];
@@ -62,14 +81,58 @@ static void publish(void) {
   char text[MAX_GPUS * 40];
   int n = 0;
   for (int i = 0; i < gpu_count; i++)
-    if (used_bytes[i])
-      n += snprintf(text + n, sizeof(text) - n, "%d %zu\n", physical[i], used_bytes[i]);
+    if (gpus[i].used)
+      n += snprintf(text + n, sizeof(text) - n, "%d %zu\n", gpus[i].card, gpus[i].used);
   if (ftruncate(usage_fd, 0) == 0 && n > 0 && pwrite(usage_fd, text, n, 0) != n)
     fprintf(stderr, "fakehip: cannot publish usage: %s\n", strerror(errno));
 }
 
-static void retire(void) {
-  unlink(usage_path);
+__attribute__((destructor)) static void retire(void) {
+  if (usage_fd >= 0)
+    unlink(usage_path);
+}
+
+static void before_fork(void) { pthread_mutex_lock(&lock); }
+static void after_fork(void) { pthread_mutex_unlock(&lock); }
+
+// A forked child holds none of its parent's device memory, and the inherited
+// descriptors share the parent's file locks. Dropping them makes the child
+// register as a client of its own on its next call.
+static void forked(void) {
+  if (usage_fd >= 0)
+    close(usage_fd);
+  if (shared_fd >= 0)
+    close(shared_fd);
+  usage_fd = shared_fd = -1;
+  while (blocks) {
+    block_t *b = blocks;
+    blocks = b->next;
+    free(b);
+  }
+  ready = gpu_count = current = 0;
+  pthread_mutex_unlock(&lock);
+}
+
+__attribute__((constructor)) static void watch_forks(void) {
+  pthread_atfork(before_fork, after_fork, forked);
+}
+
+// open_lock opens the lock file every client shares. O_CREAT is only for the
+// client that makes it: in a sticky directory Linux refuses O_CREAT on another
+// user's file when fs.protected_regular is set.
+static int open_lock(const char *path) {
+  for (;;) {
+    int fd = open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    if (fd >= 0 || errno != ENOENT)
+      return fd;
+    fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    if (fd >= 0) {
+      fchmod(fd, 0666);
+      return fd;
+    }
+    if (errno != EEXIST)
+      return -1;
+  }
 }
 
 static void shared_lock(int operation) {
@@ -77,32 +140,64 @@ static void shared_lock(int operation) {
     while (flock(shared_fd, operation) && errno == EINTR) {}
 }
 
-// Count only live clients while holding the shared directory lock.
+// read_card loads one snapshot; pkg/smistate documents its rows. The used figure
+// of the first one includes HIP clients as of the last tick, so what others
+// use comes from the other_vram line.
+static int read_card(int card, gpu_t *g) {
+  char path[512], status[32] = "";
+  snprintf(path, sizeof(path), "%s/smi/gpu%d", state_dir(), card);
+  FILE *f = fopen(path, "r");
+  if (!f)
+    return 0;
+  *g = (gpu_t){.card = card};
+  size_t total = 0, other = 0;
+  int ok = fscanf(f, "%*d %*d %*d %*d %*d %zu %*d %*d %*d\n%127[^\n]", &total, g->name) == 2;
+  int rest = fscanf(f, "%*s %x:%x:%x.%*x %31s %*d %*d %*d %d %d %d %d %d", (unsigned *)&g->domain,
+                    (unsigned *)&g->bus, (unsigned *)&g->device, status, &g->cus, &g->gfx_target,
+                    &g->render_minor, &g->gfx_mhz, &g->mem_mhz);
+  (void)rest; // older snapshots end earlier
+  char line[256];
+  while (fgets(line, sizeof(line), f) && sscanf(line, "other_vram %zu", &other) != 1) {}
+  fclose(f);
+  g->total = total << 20;
+  g->other = other > total ? g->total : other << 20;
+  g->crashed = !strcmp(status, "crashed");
+  return ok;
+}
+
+// allocated sums what live clients hold on a card, this one included. Called
+// with the shared lock held.
 static size_t allocated(int gpu) {
   if (shared_fd < 0)
-    return used_bytes[gpu];
+    return gpus[gpu].used;
   char dir[512], path[1024];
   snprintf(dir, sizeof(dir), "%s/hip", state_dir());
   DIR *d = opendir(dir);
   if (!d)
-    return used_bytes[gpu];
-  size_t sum = 0;
+    return gpus[gpu].used;
+  size_t sum = usage_fd < 0 ? gpus[gpu].used : 0; // no file to find it in
   struct dirent *entry;
   while ((entry = readdir(d))) {
     if (entry->d_name[0] == '.')
       continue;
     snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name);
-    FILE *f = fopen(path, "r");
-    if (!f)
+    // Any user can put anything here: never follow a link or wait on a FIFO.
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    struct stat st;
+    FILE *f = fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? fdopen(fd, "r") : NULL;
+    if (!f) {
+      if (fd >= 0)
+        close(fd);
       continue;
+    }
     if (flock(fileno(f), LOCK_EX | LOCK_NB) == 0) {
       unlink(path);
     } else if (errno == EWOULDBLOCK) {
-      int physical_gpu;
+      int card;
       size_t bytes;
-      while (fscanf(f, "%d %zu", &physical_gpu, &bytes) == 2)
-        if (physical_gpu == physical[gpu]) {
-          size_t room = total_bytes[gpu] - sum;
+      while (fscanf(f, "%d %zu", &card, &bytes) == 2)
+        if (card == gpus[gpu].card) {
+          size_t room = gpus[gpu].total - sum;
           sum += bytes > room ? room : bytes;
         }
     }
@@ -110,6 +205,157 @@ static size_t allocated(int gpu) {
   }
   closedir(d);
   return sum;
+}
+
+// kfd_node fills in what the KFD topology says about a card.
+static void kfd_node(gpu_t *g) {
+  for (int node = 0; node <= MAX_GPUS; node++) {
+    char path[512], key[64], value[64];
+    unsigned long long unique_id = 0;
+    int minor = 0, lds = 0, wave = 0;
+    snprintf(path, sizeof(path), "%s/sys/class/kfd/kfd/topology/nodes/%d/properties", state_dir(), node);
+    FILE *f = fopen(path, "r");
+    if (!f)
+      return;
+    while (fscanf(f, "%63s %63s", key, value) == 2) {
+      if (!strcmp(key, "drm_render_minor"))
+        minor = atoi(value);
+      else if (!strcmp(key, "lds_size_in_kb"))
+        lds = atoi(value);
+      else if (!strcmp(key, "wave_front_size"))
+        wave = atoi(value);
+      else if (!strcmp(key, "unique_id"))
+        unique_id = strtoull(value, NULL, 0);
+    }
+    fclose(f);
+    if (minor == g->render_minor) {
+      g->node = node;
+      g->unique_id = unique_id;
+      g->lds_kib = lds;
+      g->wave_size = wave;
+      return;
+    }
+  }
+}
+
+// next_token copies the text up to the next comma and steps over it. A token
+// that does not fit is no valid device either way.
+static int next_token(const char **list, char tok[32]) {
+  if (!**list)
+    return 0;
+  size_t n = strcspn(*list, ",");
+  snprintf(tok, 32, "%.*s", n < 32 ? (int)n : 1, n < 32 ? *list : "?");
+  *list += n + ((*list)[n] == ',');
+  return 1;
+}
+
+static int listed(const int *list, int n, int value) {
+  for (int i = 0; i < n; i++)
+    if (list[i] == value)
+      return 1;
+  return 0;
+}
+
+// rocr_index resolves one ROCR_VISIBLE_DEVICES token the way ROCr's RvdFilter
+// does: an index in any base strtol knows, or the start of exactly one UUID.
+static int rocr_index(const char *tok, const gpu_t *all, int count) {
+  if (toupper((unsigned char)*tok) != 'G') {
+    char *end;
+    long index = strtol(tok, &end, 0);
+    return !*end && index >= 0 && index < count ? (int)index : -1;
+  }
+  size_t len = strlen(tok);
+  int found = -1;
+  for (int i = 0; i < count && len >= 5; i++) {
+    char uuid[32];
+    snprintf(uuid, sizeof(uuid), "GPU-%016llx", (unsigned long long)all[i].unique_id);
+    if (!all[i].unique_id || strncasecmp(tok, uuid, len))
+      continue;
+    if (found >= 0)
+      return -1;
+    found = i;
+  }
+  return found;
+}
+
+static char *trim(char *s) {
+  while (isspace((unsigned char)*s))
+    s++;
+  for (size_t n = strlen(s); n && isspace((unsigned char)s[n - 1]); n--)
+    s[n - 1] = 0;
+  return s;
+}
+
+// rocr_filter lists the cards ROCr would surface. Unset means all, empty means
+// none, and the first token that is invalid or repeated ends the list. An empty
+// token before the end makes hsa_init fail, which leaves none.
+static int rocr_filter(const gpu_t *all, int count, int *cards) {
+  const char *list = getenv("ROCR_VISIBLE_DEVICES");
+  int n = 0;
+  if (!list) {
+    for (; n < count; n++)
+      cards[n] = n;
+    return n;
+  }
+  char tok[32];
+  while (n < count && next_token(&list, tok)) {
+    char *name = trim(tok);
+    if (!*name)
+      return 0;
+    int index = rocr_index(name, all, count);
+    if (index < 0 || listed(cards, n, index))
+      break;
+    cards[n++] = index;
+  }
+  return n;
+}
+
+// hip_index resolves one HIP_VISIBLE_DEVICES token among the cards ROCr left: a
+// plain decimal index, or any part of a UUID that contains "GPU-".
+static int hip_index(const char *tok, const gpu_t *all, const int *cards, int count) {
+  for (int i = 0; i < count; i++) {
+    char text[32];
+    snprintf(text, sizeof(text), "%d", i);
+    if (!strcmp(tok, text))
+      return i;
+    snprintf(text, sizeof(text), "GPU-%016llx", (unsigned long long)all[cards[i]].unique_id);
+    if (all[cards[i]].unique_id && strstr(tok, "GPU-") && strstr(text, tok))
+      return i;
+  }
+  return -1;
+}
+
+// hip_filter narrows and reorders what ROCr left, as HIP does in
+// rocdevice.cpp: an invalid token ends the list, a repeated one is skipped.
+static int hip_filter(const gpu_t *all, int *cards, int count) {
+  const char *list = getenv("HIP_VISIBLE_DEVICES");
+  if (!list || !*list)
+    list = getenv("CUDA_VISIBLE_DEVICES");
+  if (!list || !*list)
+    return count;
+  int chosen[MAX_GPUS], n = 0, index;
+  char tok[32];
+  while (next_token(&list, tok) && (index = hip_index(tok, all, cards, count)) >= 0)
+    if (!listed(chosen, n, cards[index]))
+      chosen[n++] = cards[index];
+  memcpy(cards, chosen, sizeof(*cards) * (size_t)n);
+  return n;
+}
+
+// reachable drops the cards whose render node the container was not given, as
+// ROCr does with a node it cannot open. FAKE_GPU marks a container the NRI plugin
+// prepared; elsewhere /dev/dri may be missing or belong to real GPUs.
+static int reachable(gpu_t *all, int count) {
+  if (!getenv("FAKE_GPU"))
+    return count;
+  int n = 0;
+  for (int i = 0; i < count; i++) {
+    char path[64];
+    snprintf(path, sizeof(path), DRI_DIR "/renderD%d", all[i].render_minor);
+    if (!access(path, F_OK))
+      all[n++] = all[i];
+  }
+  return n;
 }
 
 // load reads the device list once. Called with the lock held.
@@ -120,59 +366,26 @@ static hipError_t load(void) {
   char path[512];
   snprintf(path, sizeof(path), "%s/smi/count", state_dir());
   FILE *f = fopen(path, "r");
-  int all = 0;
-  if (!f || fscanf(f, "%d", &all) != 1 || all < 1 || all > MAX_GPUS) {
-    if (f)
-      fclose(f);
-    return hipErrorNoDevice;
-  }
-  fclose(f);
-
-  // HIP_VISIBLE_DEVICES narrows and reorders the devices, as in real HIP.
-  int chosen[MAX_GPUS], n = 0;
-  const char *visible = getenv("HIP_VISIBLE_DEVICES");
-  if (visible && *visible) {
-    const char *tok = visible;
-    while (*tok && n < MAX_GPUS) {
-      char *end;
-      errno = 0;
-      long idx = strtol(tok, &end, 10);
-      if (errno || end == tok || (*end && *end != ',') || idx < 0 || idx >= all)
-        break;
-      char canonical[16];
-      int len = snprintf(canonical, sizeof(canonical), "%ld", idx);
-      if (end - tok != len || strncmp(tok, canonical, (size_t)len))
-        break;
-      int duplicate = 0;
-      for (int i = 0; i < n; i++)
-        if (chosen[i] == idx)
-          duplicate = 1;
-      if (!duplicate)
-        chosen[n++] = (int)idx;
-      if (!*end)
-        break;
-      tok = end + 1;
-    }
-  } else {
-    for (; n < all; n++)
-      chosen[n] = n;
-  }
-
-  for (int i = 0; i < n; i++) {
-    snprintf(path, sizeof(path), "%s/smi/gpu%d", state_dir(), chosen[i]);
-    if (!(f = fopen(path, "r")))
-      continue;
-    int v[9];
-    char name[128] = "";
-    if (fscanf(f, "%d %d %d %d %d %d %d %d %d\n%127[^\n]", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6],
-               &v[7], &v[8], name) == 10) {
-      physical[gpu_count] = chosen[i];
-      total_bytes[gpu_count] = (size_t)v[5] << 20; // sixth value is total VRAM in MiB
-      snprintf(names[gpu_count], sizeof(names[0]), "%s", name);
-      gpu_count++;
-    }
+  int count = 0;
+  if (f) {
+    if (fscanf(f, "%d", &count) != 1 || count > MAX_GPUS)
+      count = 0;
     fclose(f);
   }
+  static gpu_t all[MAX_GPUS];
+  for (int i = 0; i < count; i++) {
+    if (!read_card(i, &all[i])) {
+      count = i; // the agent is switching to a profile with fewer cards
+      break;
+    }
+    if (all[i].render_minor)
+      kfd_node(&all[i]);
+  }
+  count = reachable(all, count);
+  int cards[MAX_GPUS];
+  gpu_count = hip_filter(all, cards, rocr_filter(all, count, cards));
+  for (int i = 0; i < gpu_count; i++)
+    gpus[i] = all[cards[i]];
   if (!gpu_count)
     return hipErrorNoDevice;
 
@@ -181,17 +394,13 @@ static hipError_t load(void) {
   snprintf(path, sizeof(path), "%s/hip", state_dir());
   mkdir(path, 0777);
   snprintf(path, sizeof(path), "%s/hip/.lock", state_dir());
-  shared_fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-  if (shared_fd >= 0)
-    fchmod(shared_fd, 0666);
+  shared_fd = open_lock(path);
   shared_lock(LOCK_EX);
   snprintf(usage_path, sizeof(usage_path), "%s/hip/%s-%d-XXXXXX", state_dir(), host, (int)getpid());
   usage_fd = mkostemp(usage_path, O_CLOEXEC);
   if (usage_fd >= 0) {
     fchmod(usage_fd, 0644);
-    if (flock(usage_fd, LOCK_EX | LOCK_NB) == 0) {
-      atexit(retire);
-    } else {
+    if (flock(usage_fd, LOCK_EX | LOCK_NB)) {
       close(usage_fd);
       usage_fd = -1;
       unlink(usage_path);
@@ -201,6 +410,18 @@ static hipError_t load(void) {
   return hipSuccess;
 }
 
+// available re-reads the current card and returns its free VRAM. Called with the
+// shared lock held.
+static size_t available(gpu_t *now) {
+  const gpu_t *g = &gpus[current];
+  if (!read_card(g->card, now))
+    *now = *g;
+  size_t left = g->total - allocated(current);
+  return now->other < left ? left - now->other : 0;
+}
+
+// ENTER comes before any argument check: without a device HIP answers every call
+// with hipErrorNoDevice.
 #define ENTER()                                                                                              \
   pthread_mutex_lock(&lock);                                                                                 \
   hipError_t init_status = load();                                                                           \
@@ -215,19 +436,17 @@ static hipError_t load(void) {
   } while (0)
 
 hipError_t hipInit(unsigned int flags) {
-  (void)flags;
   ENTER();
-  LEAVE(hipSuccess);
+  LEAVE(flags ? hipErrorInvalidValue : hipSuccess);
 }
 
 hipError_t hipGetDeviceCount(int *count) {
   if (!count)
     return fail(hipErrorInvalidValue);
   pthread_mutex_lock(&lock);
-  load();
-  *count = gpu_count; // zero devices is an answer, not an error
-  pthread_mutex_unlock(&lock);
-  return hipSuccess;
+  hipError_t status = load();
+  *count = gpu_count;
+  LEAVE(status);
 }
 
 hipError_t hipSetDevice(int id) {
@@ -239,17 +458,17 @@ hipError_t hipSetDevice(int id) {
 }
 
 hipError_t hipGetDevice(int *id) {
-  if (!id)
-    return fail(hipErrorInvalidValue);
   ENTER();
+  if (!id)
+    LEAVE(hipErrorInvalidValue);
   *id = current;
   LEAVE(hipSuccess);
 }
 
 hipError_t hipDeviceGet(hipDevice_t *device, int ordinal) {
-  if (!device)
-    return fail(hipErrorInvalidValue);
   ENTER();
+  if (!device)
+    LEAVE(hipErrorInvalidValue);
   if (ordinal < 0 || ordinal >= gpu_count)
     LEAVE(hipErrorInvalidDevice);
   *device = ordinal;
@@ -257,22 +476,110 @@ hipError_t hipDeviceGet(hipDevice_t *device, int ordinal) {
 }
 
 hipError_t hipDeviceGetName(char *name, int len, hipDevice_t device) {
-  if (!name || len <= 0)
-    return fail(hipErrorInvalidValue);
   ENTER();
   if (device < 0 || device >= gpu_count)
     LEAVE(hipErrorInvalidDevice);
-  snprintf(name, (size_t)len, "%s", names[device]);
+  if (!name || len <= 0)
+    LEAVE(hipErrorInvalidValue);
+  snprintf(name, (size_t)len, "%s", gpus[device].name);
   LEAVE(hipSuccess);
 }
 
 hipError_t hipDeviceTotalMem(size_t *bytes, hipDevice_t device) {
-  if (!bytes)
-    return fail(hipErrorInvalidValue);
   ENTER();
   if (device < 0 || device >= gpu_count)
     LEAVE(hipErrorInvalidDevice);
-  *bytes = total_bytes[device];
+  if (!bytes)
+    LEAVE(hipErrorInvalidValue);
+  *bytes = gpus[device].total;
+  LEAVE(hipSuccess);
+}
+
+// Fields neither the snapshot, the KFD topology nor HIP itself settles stay 0.
+hipError_t hipGetDeviceProperties(hipDeviceProp_t *prop, int device) {
+  ENTER();
+  if (!prop)
+    LEAVE(hipErrorInvalidValue);
+  if (device < 0 || device >= gpu_count)
+    LEAVE(hipErrorInvalidDevice);
+  const gpu_t *g = &gpus[device];
+  int lds = g->lds_kib << 10;
+  *prop = (hipDeviceProp_t){
+      .totalGlobalMem = g->total,
+      .sharedMemPerBlock = lds,
+      .sharedMemPerBlockOptin = lds,
+      .maxSharedMemoryPerMultiProcessor = lds,
+      .warpSize = g->wave_size,
+      .clockRate = g->gfx_mhz * 1000,
+      .memoryClockRate = g->mem_mhz * 1000,
+      .multiProcessorCount = g->cus,
+      .major = g->gfx_target / 10000,
+      .minor = g->gfx_target / 100 % 100,
+      .pciDomainID = g->domain,
+      .pciBusID = g->bus,
+      .pciDeviceID = g->device,
+      .multiGpuBoardGroupID = g->device,
+      // The rest is the same for every AMD device: hip_device.cpp sets it.
+      .maxGridSize = {INT32_MAX, UINT16_MAX + 1, UINT16_MAX + 1},
+      .concurrentKernels = 1,
+      .canMapHostMemory = 1,
+      .globalL1CacheSupported = 1,
+      .localL1CacheSupported = 1,
+      .arch = {.hasGlobalInt32Atomics = 1,
+               .hasGlobalFloatAtomicExch = 1,
+               .hasSharedInt32Atomics = 1,
+               .hasSharedFloatAtomicExch = 1,
+               .hasFloatAtomicAdd = 1,
+               .hasGlobalInt64Atomics = 1,
+               .hasSharedInt64Atomics = 1,
+               .hasDoubles = 1,
+               .hasWarpVote = 1,
+               .hasWarpBallot = 1,
+               .hasWarpShuffle = 1,
+               .hasThreadFenceSystem = 1,
+               .has3dGrid = 1},
+  };
+  snprintf(prop->name, sizeof(prop->name), "%s", g->name);
+  if (g->unique_id) { // HIP stores the hex digits, not the number
+    char hex[17];
+    snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)g->unique_id);
+    memcpy(prop->uuid.bytes, hex, sizeof(prop->uuid.bytes));
+  }
+  if (g->gfx_target)
+    snprintf(prop->gcnArchName, sizeof(prop->gcnArchName), "gfx%d%x%x", prop->major, prop->minor, g->gfx_target % 100);
+  LEAVE(hipSuccess);
+}
+
+// linked reports whether the KFD topology has a link from one node to another.
+// ROCr allows peer access over any link, xGMI or PCIe.
+static int linked(int from, int to, const char *kind) {
+  for (int i = 0; i <= MAX_GPUS; i++) {
+    char path[512], key[64], value[64];
+    snprintf(path, sizeof(path), "%s/sys/class/kfd/kfd/topology/nodes/%d/%s/%d/properties", state_dir(), from, kind, i);
+    FILE *f = fopen(path, "r");
+    if (!f)
+      continue;
+    int found = 0;
+    while (!found && fscanf(f, "%63s %63s", key, value) == 2)
+      found = !strcmp(key, "node_to") && atoi(value) == to;
+    fclose(f);
+    if (found)
+      return 1;
+  }
+  return 0;
+}
+
+hipError_t hipDeviceCanAccessPeer(int *can, int device, int peer) {
+  ENTER();
+  if (!can)
+    LEAVE(hipErrorInvalidValue);
+  *can = 0;
+  if (device == peer)
+    LEAVE(hipSuccess); // before the range check, as in HIP
+  if (device < 0 || device >= gpu_count || peer < 0 || peer >= gpu_count)
+    LEAVE(hipErrorInvalidDevice);
+  int from = gpus[device].node, to = gpus[peer].node;
+  *can = from && to && (linked(from, to, "io_links") || linked(from, to, "p2p_links"));
   LEAVE(hipSuccess);
 }
 
@@ -283,24 +590,28 @@ hipError_t hipDeviceSynchronize(void) {
 
 hipError_t hipMemGetInfo(size_t *free_bytes, size_t *total) {
   ENTER();
+  gpu_t now;
   shared_lock(LOCK_EX);
   if (total)
-    *total = total_bytes[current];
+    *total = gpus[current].total;
   if (free_bytes)
-    *free_bytes = total_bytes[current] - allocated(current);
+    *free_bytes = available(&now);
   shared_lock(LOCK_UN);
   LEAVE(hipSuccess);
 }
 
 hipError_t hipMalloc(void **ptr, size_t size) {
-  if (!ptr)
-    return fail(hipErrorInvalidValue);
-  *ptr = NULL;
   ENTER();
+  if (!ptr)
+    LEAVE(hipErrorInvalidValue);
+  *ptr = NULL;
   if (size == 0)
     LEAVE(hipSuccess); // HIP hands back a null pointer for an empty request
   shared_lock(LOCK_EX);
-  if (size > total_bytes[current] - allocated(current)) {
+  gpu_t now;
+  // Out of memory is the one error HIP has for a failed allocation, so a
+  // crashed card gives it too.
+  if (size > available(&now) || now.crashed) {
     shared_lock(LOCK_UN);
     LEAVE(hipErrorOutOfMemory);
   }
@@ -315,60 +626,119 @@ hipError_t hipMalloc(void **ptr, size_t size) {
   }
   *b = (block_t){.ptr = mem, .size = size, .gpu = current, .next = blocks};
   blocks = b;
-  used_bytes[current] += size;
+  gpus[current].used += size;
   publish();
   shared_lock(LOCK_UN);
   *ptr = mem;
   LEAVE(hipSuccess);
 }
 
+// Both frees take either kind of memory, as in HIP.
 hipError_t hipFree(void *ptr) {
-  if (!ptr)
-    return hipSuccess;
   ENTER();
+  if (!ptr)
+    LEAVE(hipSuccess);
   for (block_t **at = &blocks; *at; at = &(*at)->next) {
     block_t *b = *at;
     if (b->ptr != ptr)
       continue;
     *at = b->next;
-    shared_lock(LOCK_EX);
-    used_bytes[b->gpu] -= b->size;
-    munmap(b->ptr, b->size);
+    if (b->gpu < 0) {
+      free(b->ptr);
+    } else {
+      shared_lock(LOCK_EX);
+      gpus[b->gpu].used -= b->size;
+      munmap(b->ptr, b->size);
+      publish();
+      shared_lock(LOCK_UN);
+    }
     free(b);
-    publish();
-    shared_lock(LOCK_UN);
     LEAVE(hipSuccess);
   }
   LEAVE(hipErrorInvalidValue);
 }
 
+hipError_t hipHostFree(void *ptr) { return hipFree(ptr); }
+
 hipError_t hipHostMalloc(void **ptr, size_t size, unsigned int flags) {
-  (void)flags;
+  ENTER();
   if (!ptr)
-    return fail(hipErrorInvalidValue);
-  *ptr = size ? malloc(size) : NULL;
-  return fail(size && !*ptr ? hipErrorOutOfMemory : hipSuccess);
+    LEAVE(hipErrorInvalidValue);
+  *ptr = NULL;
+  if (size == 0)
+    LEAVE(hipSuccess);
+  if ((flags & hipHostMallocCoherent) && (flags & hipHostMallocNonCoherent))
+    LEAVE(hipErrorInvalidValue);
+  block_t *b = malloc(sizeof(*b));
+  void *mem = malloc(size);
+  if (!b || !mem) {
+    free(b);
+    free(mem);
+    LEAVE(hipErrorOutOfMemory);
+  }
+  *b = (block_t){.ptr = mem, .size = size, .gpu = -1, .next = blocks};
+  blocks = b;
+  *ptr = mem;
+  LEAVE(hipSuccess);
 }
 
-hipError_t hipHostFree(void *ptr) {
-  free(ptr);
-  return hipSuccess;
+// room returns the bytes from ptr to the end of the HIP allocation it points
+// into, or 0 for memory HIP did not allocate. Called with the lock held.
+static size_t room(const void *ptr) {
+  for (block_t *b = blocks; b; b = b->next) {
+    size_t offset = (uintptr_t)ptr - (uintptr_t)b->ptr; // wraps, so past the size, when ptr is below the block
+    if (offset < b->size)
+      return b->size - offset;
+  }
+  return 0;
 }
 
 hipError_t hipMemcpy(void *dst, const void *src, size_t n, hipMemcpyKind kind) {
-  if (n && (!dst || !src))
-    return fail(hipErrorInvalidValue);
-  if (kind < hipMemcpyHostToHost || kind > hipMemcpyDefault)
-    return fail(hipErrorInvalidValue);
+  ENTER();
+  if (n == 0)
+    LEAVE(hipSuccess);
+  if (!dst || !src)
+    LEAVE(hipErrorInvalidValue);
+  if ((unsigned)kind > hipMemcpyDefault && kind != hipMemcpyDeviceToDeviceNoCU)
+    LEAVE(hipErrorInvalidMemcpyDirection);
+  size_t to = room(dst), from = room(src);
+  if ((to && n > to) || (from && n > from))
+    LEAVE(hipErrorInvalidValue);
+  // Between two plain host pointers only these two kinds are valid; the others
+  // need XNACK, which amdgpu leaves off by default.
+  if (!to && !from && kind != hipMemcpyHostToHost && kind != hipMemcpyDefault)
+    LEAVE(hipErrorInvalidValue);
+  pthread_mutex_unlock(&lock);
   memmove(dst, src, n); // device memory is host memory here, so every direction is one copy
   return hipSuccess;
 }
 
-hipError_t hipMemset(void *dst, int value, size_t n) {
-  if (n && !dst)
-    return fail(hipErrorInvalidValue);
-  memset(dst, value, n);
+// fill writes count copies of a value of the given width.
+static hipError_t fill(void *dst, const void *value, size_t width, size_t count) {
+  ENTER();
+  if (count > room(dst) / width) // plain host memory has no room either
+    LEAVE(hipErrorInvalidValue);
+  pthread_mutex_unlock(&lock);
+  if (width == 1 && count)
+    memset(dst, *(const unsigned char *)value, count);
+  else
+    for (size_t i = 0; i < count; i++)
+      memcpy((char *)dst + i * width, value, width);
   return hipSuccess;
+}
+
+hipError_t hipMemset(void *dst, int value, size_t n) { return hipMemsetD8(dst, (unsigned char)value, n); }
+hipError_t hipMemsetD8(hipDeviceptr_t dst, unsigned char value, size_t n) { return fill(dst, &value, 1, n); }
+hipError_t hipMemsetD16(hipDeviceptr_t dst, unsigned short value, size_t n) { return fill(dst, &value, 2, n); }
+hipError_t hipMemsetD32(hipDeviceptr_t dst, int value, size_t n) { return fill(dst, &value, 4, n); }
+
+// Device and host share one address space here, as pinned memory does on AMD.
+hipError_t hipHostGetDevicePointer(void **device_ptr, void *host_ptr, unsigned int flags) {
+  ENTER();
+  if (!device_ptr || flags || !room(host_ptr))
+    LEAVE(hipErrorInvalidValue);
+  *device_ptr = host_ptr;
+  LEAVE(hipSuccess);
 }
 
 hipError_t hipGetLastError(void) {
@@ -379,17 +749,30 @@ hipError_t hipGetLastError(void) {
 
 hipError_t hipPeekAtLastError(void) { return last; }
 
+static const struct {
+  hipError_t code;
+  const char *name, *text;
+} errors[] = {
+    {hipSuccess, "hipSuccess", "no error"},
+    {hipErrorInvalidValue, "hipErrorInvalidValue", "invalid argument"},
+    {hipErrorOutOfMemory, "hipErrorOutOfMemory", "out of memory"},
+    {hipErrorNotInitialized, "hipErrorNotInitialized", "initialization error"},
+    {hipErrorInvalidMemcpyDirection, "hipErrorInvalidMemcpyDirection", "invalid copy direction for memcpy"},
+    {hipErrorNoDevice, "hipErrorNoDevice", "no ROCm-capable device is detected"},
+    {hipErrorInvalidDevice, "hipErrorInvalidDevice", "invalid device ordinal"},
+    {hipErrorNotSupported, "hipErrorNotSupported", "operation not supported"},
+};
+
 const char *hipGetErrorName(hipError_t e) {
-  switch (e) {
-  case hipSuccess: return "hipSuccess";
-  case hipErrorInvalidValue: return "hipErrorInvalidValue";
-  case hipErrorOutOfMemory: return "hipErrorOutOfMemory";
-  case hipErrorNotInitialized: return "hipErrorNotInitialized";
-  case hipErrorNoDevice: return "hipErrorNoDevice";
-  case hipErrorInvalidDevice: return "hipErrorInvalidDevice";
-  case hipErrorNotSupported: return "hipErrorNotSupported";
-  default: return "hipErrorUnknown";
-  }
+  for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); i++)
+    if (errors[i].code == e)
+      return errors[i].name;
+  return "hipErrorUnknown";
 }
 
-const char *hipGetErrorString(hipError_t e) { return hipGetErrorName(e); }
+const char *hipGetErrorString(hipError_t e) {
+  for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); i++)
+    if (errors[i].code == e)
+      return errors[i].text;
+  return "unknown error";
+}

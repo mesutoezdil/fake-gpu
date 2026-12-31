@@ -1,18 +1,19 @@
 #!/bin/sh
+# Start AMD's GPU Agent, then the exporter that reads from it.
 set -eu
-run() {
- if [ "$(uname -m)" = aarch64 ]; then
-  /usr/bin/qemu-x86_64-static -L /opt/amd64 -E LD_LIBRARY_PATH=/mock "$@"
- else
-  LD_LIBRARY_PATH=/mock "$@"
- fi
-}
-run /home/amd/bin/gpuagent -s /var/run/gpuagent.sock &
-agent=$!
-trap 'kill "$agent" "${server:-}" 2>/dev/null || true' EXIT INT TERM
-sleep 3
-run /home/amd/bin/server "$@" &
-server=$!
-# Fail the container if either half of AMD's collection pipeline stops.
-while kill -0 "$agent" 2>/dev/null && kill -0 "$server" 2>/dev/null; do sleep 2; done
-exit 1
+
+emulator=
+if [ -x /native/qemu-x86_64 ]; then emulator=/native/qemu-x86_64; fi
+
+socket=/var/run/gpuagent.sock
+rm -f "$socket"
+$emulator /home/amd/bin/gpuagent -s "$socket" &
+
+# The agent opens its socket after it has enumerated the GPUs.
+until [ -S "$socket" ]; do
+    kill -0 $! 2>/dev/null || { echo "gpuagent exited before it was ready" >&2; exit 1; }
+    sleep 1
+done
+
+# Nothing restarts the agent in here, so leave that to the container runtime.
+exec $emulator /home/amd/bin/server -exit-on-agent-down "$@"

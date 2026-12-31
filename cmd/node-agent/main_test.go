@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -31,6 +32,36 @@ func TestAPIFailureStopsAgent(t *testing.T) {
 	failed <- failure
 	if err := wait(nil, failed); !errors.Is(err, failure) {
 		t.Fatalf("API failure ignored: %v", err)
+	}
+}
+
+// Running consumers have the staged library mapped across an agent restart.
+func TestCopyFileKeepsTheOldInode(t *testing.T) {
+	src, dst := filepath.Join(t.TempDir(), "lib.so"), filepath.Join(t.TempDir(), "staged/lib.so")
+	stage := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(src, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := copyFile(src, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stage("old")
+	mapped, err := os.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mapped.Close()
+	stage("newer")
+	if old, err := io.ReadAll(mapped); err != nil || string(old) != "old" {
+		t.Fatalf("the open library changed to %q, %v", old, err)
+	}
+	if now, err := os.ReadFile(dst); err != nil || string(now) != "newer" {
+		t.Fatalf("staged %q, %v", now, err)
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(dst)); len(entries) != 1 {
+		t.Fatalf("temporary files left: %v", entries)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,7 +20,7 @@ type Options struct {
 	BDF          string // reference GPU; empty picks the one with the most VRAM
 	Name         string // marketing name; empty falls back to sysfs product_name
 	Architecture string
-	KeepIDs      bool // keep the cards' real unique IDs instead of placeholders
+	KeepIDs      bool // keep the real unique, hive and xGMI device IDs instead of placeholders
 }
 
 const (
@@ -32,7 +33,8 @@ const (
 type gpu struct {
 	props, bank map[string]uint64
 	bdf         string
-	xgmi        uint32
+	xgmi        uint32   // links to other cards
+	linkMBps    uint64   // bandwidth of the first of them
 	dirs        []string // PCI device, DRM cards, their hwmon devices
 }
 
@@ -79,19 +81,22 @@ func scan(sys string) []*gpu {
 	cards, _ := filepath.Glob(filepath.Join(sys, "class/drm/card*/device"))
 	var gpus []*gpu
 	for _, dir := range nodes {
-		props := readProps(filepath.Join(dir, "properties"))
+		props := ReadProps(filepath.Join(dir, "properties"))
 		if props["vendor_id"] != amd || props["simd_count"] == 0 {
 			continue // the CPU, or a node that cannot be read
 		}
 		loc := props["location_id"]
 		g := &gpu{
 			props: props,
-			bank:  readProps(filepath.Join(dir, "mem_banks/0/properties")),
+			bank:  ReadProps(filepath.Join(dir, "mem_banks/0/properties")),
 			bdf:   fmt.Sprintf("%04x:%02x:%02x.%x", props["domain"], loc>>8&0xff, loc>>3&0x1f, loc&7),
 		}
 		links, _ := filepath.Glob(filepath.Join(dir, "io_links/*/properties"))
 		for _, link := range links {
-			if readProps(link)["type"] == xgmiType {
+			if l := ReadProps(link); l["type"] == xgmiType {
+				if g.xgmi == 0 {
+					g.linkMBps = l["max_bandwidth"]
+				}
 				g.xgmi++
 			}
 		}
@@ -145,6 +150,10 @@ func Capture(root string, o Options) (*profile.Profile, []string, error) {
 		}
 	}
 
+	if err := whole(gpus); err != nil {
+		return nil, nil, err
+	}
+
 	p := &profile.Profile{Version: "1.0"}
 	if v, err := os.ReadFile(filepath.Join(sys, "module/amdgpu/version")); err == nil {
 		p.Software.Driver = strings.TrimSpace(string(v))
@@ -153,13 +162,32 @@ func Capture(root string, o Options) (*profile.Profile, []string, error) {
 	}
 	c.card(&p.Card, o)
 	if hive := ref.props["hive_id"]; hive != 0 || ref.xgmi > 0 {
-		p.XGMI = profile.XGMI{LinksPerGPU: ref.xgmi, LinkType: xgmiType}
-		if hive != 0 {
+		p.XGMI = profile.XGMI{LinksPerGPU: ref.xgmi, LinkType: xgmiType, LinkGBps: uint32(ref.linkMBps / 1000)}
+		switch {
+		case hive != 0 && o.KeepIDs:
 			p.XGMI.Hive = fmt.Sprintf("0x%016x", hive)
+		case hive != 0:
+			p.XGMI.Hive = "0xfa4e100000000001"
 		}
 	}
 	p.Devices, p.Topology = devices(gpus, p.Card.Device, o.KeepIDs)
 	return p, c.notes, nil
+}
+
+// whole refuses partitioned cards. KFD has a node per partition and numbers
+// them in the function bits of location_id, so they would read as PCI devices
+// that do not exist, and a profile describes the full card anyway.
+func whole(gpus []*gpu) error {
+	seen := map[string]bool{}
+	for _, g := range gpus {
+		slot, _, _ := strings.Cut(g.bdf, ".")
+		mode, ok := g.attr("current_compute_partition")
+		if (ok && mode != "" && mode != "SPX") || seen[slot] {
+			return fmt.Errorf("the card at %s.0 is partitioned (compute mode %q); switch it to SPX and capture again", slot, mode)
+		}
+		seen[slot] = true
+	}
+	return nil
 }
 
 // capturer reads the reference GPU and records what it could not.
@@ -172,23 +200,35 @@ func (c *capturer) notef(format string, args ...any) {
 	c.notes = append(c.notes, fmt.Sprintf(format, args...))
 }
 
-// need reads an attribute the profile cannot do without.
-func (c *capturer) need(what, name string, unit uint64) uint32 {
-	v, ok := c.ref.scaled(name, unit)
+// read is the first of the attributes that is there, divided by unit. A
+// value none of them has is noted and left 0.
+func (c *capturer) read(what string, unit uint64, names ...string) uint32 {
+	for _, name := range names {
+		if v, ok := c.ref.scaled(name, unit); ok {
+			return v
+		}
+	}
+	c.notef("%s unknown: %s not readable", what, strings.Join(names, ", "))
+	return 0
+}
+
+// bytes reads a memory size, noting it when it is not there.
+func (c *capturer) bytes(what, name string) uint64 {
+	v, ok := c.ref.num(name)
 	if !ok {
 		c.notef("%s unknown: %s not readable", what, name)
 	}
 	return v
 }
 
-// either reads the first attribute that is there.
-func (c *capturer) either(unit uint64, names ...string) uint32 {
-	for _, n := range names {
-		if v, ok := c.ref.scaled(n, unit); ok {
-			return v
-		}
+// linkGen reads a link speed such as "32.0 GT/s PCIe" as its generation.
+func (c *capturer) linkGen(what, name string) uint32 {
+	speed, _ := c.ref.attr(name)
+	gen := PCIeGen(speed)
+	if gen == 0 {
+		c.notef("%s unknown: %s not readable", what, name)
 	}
-	return 0
+	return gen
 }
 
 func (c *capturer) card(d *profile.Card, o Options) {
@@ -207,8 +247,8 @@ func (c *capturer) card(d *profile.Card, o Options) {
 		d.Architecture = "unknown"
 	}
 	d.Vendor, d.Device = amd, uint32(k["device_id"])
-	d.SubsystemVendor = c.need("subsystem vendor", "subsystem_vendor", 1)
-	d.SubsystemDevice = c.need("subsystem device", "subsystem_device", 1)
+	d.SubsystemVendor = c.read("subsystem vendor", 1, "subsystem_vendor")
+	d.SubsystemDevice = c.read("subsystem device", 1, "subsystem_device")
 	d.GFXTarget = uint32(k["gfx_target_version"])
 
 	d.Compute = profile.Compute{
@@ -222,58 +262,59 @@ func (c *capturer) card(d *profile.Card, o Options) {
 	}
 	if d.Compute.SIMDPerCU > 0 {
 		d.Compute.CUs = d.Compute.SIMDs / d.Compute.SIMDPerCU
-		d.Compute.StreamProcessors = d.Compute.CUs * d.Compute.Wavefront
+		d.Compute.StreamProcessors = d.Compute.CUs * 64 // also where shaders run in waves of 32
 	}
 
 	m := &d.Memory
-	m.Type, _ = g.attr("mem_info_vram_vendor")
+	c.notef("VRAM type unknown: sysfs has only its vendor, set vram_type by hand")
 	m.VRAM, m.BusWidth, m.MaxClockMHz = g.bank["size_in_bytes"], uint32(g.bank["width"]), uint32(g.bank["mem_clk_max"])
 	if v, ok := g.num("mem_info_vram_total"); ok {
 		m.VRAM = v
 	}
-	m.VRAMUsed, _ = g.num("mem_info_vram_used")
+	m.VRAMUsed = c.bytes("VRAM in use", "mem_info_vram_used")
 	if m.VisibleVRAM, _ = g.num("mem_info_vis_vram_total"); m.VisibleVRAM == 0 {
 		m.VisibleVRAM = m.VRAM
 	}
-	m.GTT, _ = g.num("mem_info_gtt_total")
+	m.GTT = c.bytes("GTT size", "mem_info_gtt_total")
 
-	d.Power.MaxCap = c.need("power cap", "power1_cap_max", uW)
+	d.Power.MaxCap = c.read("power cap", uW, "power1_cap_max")
 	if d.Power.MaxCap == 0 {
 		c.notef("max_power_cap_w is 0, so the mock cannot derive power or temperature: set it by hand. A suspended GPU hides its sensors until it is active again; an integrated GPU has no power cap at all")
 	}
-	d.Power.DefaultCap = c.either(uW, "power1_cap_default", "power1_cap")
-	d.Power.MinCap = c.either(uW, "power1_cap_min")
-	d.Power.Socket = c.either(uW, "power1_average", "power1_input")
+	d.Power.DefaultCap = c.read("default power cap", uW, "power1_cap_default", "power1_cap")
+	d.Power.MinCap = c.read("lowest power cap", uW, "power1_cap_min")
+	d.Power.Socket = c.read("power", uW, "power1_average", "power1_input")
 
-	d.Thermal.Edge = c.need("edge temperature", "temp1_input", mC)
-	d.Thermal.Hotspot = c.either(mC, "temp2_input")
-	d.Thermal.Mem = c.either(mC, "temp3_input")
-	d.Thermal.Slowdown = c.either(mC, "temp1_crit")
-	d.Thermal.Shutdown = c.either(mC, "temp1_emergency")
+	// GC 9.4.3 and later have no edge sensor, so amdgpu hides temp1_* there.
+	d.Thermal.Edge = c.read("edge temperature", mC, "temp1_input", "temp2_input")
+	if _, ok := g.attr("temp1_input"); !ok && d.Thermal.Edge > 0 {
+		c.notef("edge temperature is the hotspot's: the card has no edge sensor")
+	}
+	d.Thermal.Hotspot = c.read("hotspot temperature", mC, "temp2_input")
+	d.Thermal.Mem = c.read("memory temperature", mC, "temp3_input")
+	d.Thermal.Slowdown = c.read("slowdown temperature", mC, "temp1_crit", "temp2_crit")
+	d.Thermal.Shutdown = c.read("shutdown temperature", mC, "temp1_emergency", "temp2_emergency")
 
 	clk := &d.Clocks
 	var ok bool
 	if clk.GFXMin, clk.GFXMax, clk.GFX, ok = levels(g, "pp_dpm_sclk"); !ok {
 		c.notef("GFX clock range unknown: pp_dpm_sclk not readable")
 	}
-	clk.MemMin, clk.MemMax, clk.Mem, _ = levels(g, "pp_dpm_mclk")
-	if clk.MemMax == 0 {
+	if clk.MemMin, clk.MemMax, clk.Mem, ok = levels(g, "pp_dpm_mclk"); !ok {
+		c.notef("memory clock range unknown: pp_dpm_mclk not readable")
 		clk.MemMax, clk.Mem = m.MaxClockMHz, m.MaxClockMHz
 	}
 
-	d.PCIe.Gen = linkGen(g, "current_link_speed")
-	d.PCIe.Width = c.need("PCIe width", "current_link_width", 1)
-	d.PCIe.MaxGen = linkGen(g, "max_link_speed")
-	d.PCIe.MaxWidth = c.either(1, "max_link_width")
+	d.PCIe.Gen = c.linkGen("PCIe speed", "current_link_speed")
+	d.PCIe.Width = c.read("PCIe width", 1, "current_link_width")
+	d.PCIe.MaxGen = c.linkGen("highest PCIe speed", "max_link_speed")
+	d.PCIe.MaxWidth = c.read("highest PCIe width", 1, "max_link_width")
 
 	if _, err := os.Stat(filepath.Join(g.dirs[0], "ras")); err == nil {
 		d.ECC.Enabled = true
 	}
 	d.Firmware.PMFW, _ = g.attr("fw_version/smc_fw_version")
 	d.Partition = profile.Modes{Compute: "SPX", Memory: "NPS1"}
-	if mode, ok := g.attr("current_compute_partition"); ok && mode != "" {
-		d.Partition.Compute = mode
-	}
 }
 
 var rootComplex = regexp.MustCompile(`pci[0-9a-f]{4}:[0-9a-f]{2}`)
@@ -288,10 +329,12 @@ func devices(gpus []*gpu, model uint32, keepIDs bool) ([]profile.Device, profile
 			UUID:     fmt.Sprintf("GPU-amd-%04x-0000-0000-%012d", model, i),
 			UniqueID: fmt.Sprintf("0x%016x", 0xfa4e000000000000+uint64(i)+1),
 		}
+		if d.XGMIID, _ = g.attr("xgmi_device_id"); d.XGMIID != "" && !keepIDs {
+			d.XGMIID = strconv.Itoa(i + 1)
+		}
 		if keepIDs {
 			d.UniqueID = fmt.Sprintf("0x%016x", g.props["unique_id"])
 		}
-		d.XGMIID, _ = g.attr("xgmi_device_id")
 		devs = append(devs, d)
 
 		id, numa := "pci0000:00", 0
@@ -323,8 +366,8 @@ func devices(gpus []*gpu, model uint32, keepIDs bool) ([]profile.Device, profile
 	return devs, t
 }
 
-// readProps parses the "key value" lines of a KFD property file.
-func readProps(path string) map[string]uint64 {
+// ReadProps parses the "key value" lines of a KFD property file.
+func ReadProps(path string) map[string]uint64 {
 	props := map[string]uint64{}
 	data, _ := os.ReadFile(path)
 	for _, line := range strings.Split(string(data), "\n") {
@@ -339,27 +382,36 @@ func readProps(path string) map[string]uint64 {
 
 var dpmLevel = regexp.MustCompile(`(?i)(\d+)\s*mhz\s*(\*?)`)
 
-// levels reads a pp_dpm_* table such as "0: 600Mhz *\n1: 2200Mhz".
-func levels(g *gpu, name string) (lo, hi, current uint32, ok bool) {
-	table, _ := g.attr(name)
-	for _, m := range dpmLevel.FindAllStringSubmatch(table, -1) {
+// DPM reads a pp_dpm_* table such as "0: 600Mhz *\n1: 2200Mhz": the clock of
+// each level, and which one has the star, -1 when none does.
+func DPM(table string) (mhz []uint32, current int) {
+	current = -1
+	for i, m := range dpmLevel.FindAllStringSubmatch(table, -1) {
 		v, _ := strconv.Atoi(m[1])
-		mhz := uint32(v)
-		if !ok || mhz < lo {
-			lo = mhz
-		}
-		hi = max(hi, mhz)
+		mhz = append(mhz, uint32(v))
 		if m[2] == "*" {
-			current = mhz
+			current = i
 		}
-		ok = true
 	}
-	return
+	return mhz, current
 }
 
-// linkGen maps a link speed such as "32.0 GT/s PCIe" to its generation.
-func linkGen(g *gpu, name string) uint32 {
-	speed, _ := g.attr(name)
+// levels is the range of a DPM table and the clock in use.
+func levels(g *gpu, name string) (lo, hi, current uint32, ok bool) {
+	table, _ := g.attr(name)
+	mhz, star := DPM(table)
+	if len(mhz) == 0 {
+		return 0, 0, 0, false
+	}
+	if star >= 0 {
+		current = mhz[star]
+	}
+	return slices.Min(mhz), slices.Max(mhz), current, true
+}
+
+// PCIeGen is the generation of a link speed such as "32.0 GT/s PCIe", 0 when
+// it is none.
+func PCIeGen(speed string) uint32 {
 	for gen, prefix := range []string{"2.5 ", "5.0 ", "8.0 ", "16.0 ", "32.0 ", "64.0 "} {
 		if strings.HasPrefix(speed, prefix) {
 			return uint32(gen + 1)

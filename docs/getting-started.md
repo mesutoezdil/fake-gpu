@@ -1,3 +1,4 @@
 # Quick start
 
-The documentation build extracts this page from the [repository quick start](../README.md#on-kubernetes).
+See [On Kubernetes](../README.md#on-kubernetes) in the README. The
+documentation site shows that section on this page.

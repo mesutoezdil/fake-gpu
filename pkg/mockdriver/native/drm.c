@@ -1,125 +1,175 @@
-// SPDX-License-Identifier: AGPL-3.0-only
-// Deliberate user-space ABI simulator. No DRM ioctl or compute implementation.
+// The part of libdrm_amdgpu that capacity probes call, answered from the
+// agent's state directory instead of the kernel.
+//
+// A file descriptor names a GPU by its device number: the major the agent
+// wrote to device-major, and the minor of a DRM card or render node. All other
+// facts come from smi/gpuN, whose rows pkg/smistate documents. It is read
+// again for every query, so usage and faults are current.
 #include <amdgpu.h>
 #include <amdgpu_drm.h>
+
 #include <errno.h>
-#include <stdint.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
-#include <unistd.h>
 
-struct mock_handle { int card; };
-static struct mock_handle handles[64];
-static const char *root(void) {
-    const char *p = getenv("AMD_DRIVER_MOCK_ROOT");
-    return p ? p : "/var/lib/fake-gpu";
+#define API __attribute__((visibility("default")))
+
+enum { MAX_GPUS = 64, FIRST_RENDER_MINOR = 128 };
+
+struct amdgpu_device {
+  int index;
+  char name[256];
+};
+
+struct gpu {
+  char name[256];
+  uint32_t device_id, compute_units;
+  uint64_t vram, used; // bytes
+};
+
+static FILE *open_state(const char *file) {
+  const char *root = getenv("FAKE_GPU_STATE_DIR");
+  char path[PATH_MAX];
+  int n = snprintf(path, sizeof(path), "%s/%s", root && *root ? root : "/var/lib/fake-gpu", file);
+  return n < (int)sizeof(path) ? fopen(path, "re") : NULL;
 }
-static int property(int card, const char *key, uint64_t *out) {
-    char path[1024], name[128], line[512], value[128];
-    snprintf(path, sizeof(path), "%s/sys/class/kfd/kfd/topology/nodes/%d/properties", root(), card + 1);
-    FILE *f = fopen(path, "r");
-    if (!f) return -ENODEV;
-    while (fgets(line, sizeof(line), f)) {
-        if (sscanf(line, "%127s %127s", name, value) == 2 && !strcmp(name, key)) {
-            char *end; errno=0; unsigned long long parsed=strtoull(value,&end,0);
-            fclose(f); if(errno || *end) return -ENODATA; *out=parsed; return 0;
-        }
-    }
-    fclose(f); return -ENODATA;
+
+// load fills g, or fails with ENODEV for a GPU that is absent or has a fatal
+// fault, and EIO for a snapshot it cannot parse.
+static int load(int index, struct gpu *g) {
+  char file[32], row[6][256], status[32];
+  snprintf(file, sizeof(file), "smi/gpu%d", index);
+  FILE *f = open_state(file);
+  if (!f)
+    return -ENODEV;
+  int rows = 0;
+  while (rows < 6 && fgets(row[rows], sizeof(row[rows]), f))
+    rows++;
+  fclose(f);
+
+  unsigned long long used, total, uncorrectable;
+  if (rows < 6 || sscanf(row[0], "%*d %*d %*d %*d %llu %llu %llu", &used, &total, &uncorrectable) != 3 ||
+      sscanf(row[4], "%31s", status) != 1 || sscanf(row[5], "%u %u", &g->device_id, &g->compute_units) != 2 ||
+      total > UINT64_MAX >> 20 || used > total)
+    return -EIO;
+  // The same rule as ras/fatal_error in the agent's sysfs tree.
+  if (!strcmp(status, "crashed") || uncorrectable)
+    return -ENODEV;
+  row[1][strcspn(row[1], "\n")] = 0;
+  strcpy(g->name, row[1]);
+  g->vram = (uint64_t)total << 20;
+  g->used = (uint64_t)used << 20;
+  return 0;
 }
-static int card_of(amdgpu_device_handle dev) {
-    for (int i = 0; i < 64; i++) if ((void *)dev == &handles[i]) return i;
+
+// gpu_index maps an open DRM node to its GPU, or returns -1.
+static int gpu_index(int fd) {
+  struct stat st;
+  unsigned ours;
+  if (fstat(fd, &st) || !S_ISCHR(st.st_mode))
     return -1;
+  FILE *f = open_state("device-major");
+  if (!f)
+    return -1;
+  int parsed = fscanf(f, "%u", &ours);
+  fclose(f);
+  if (parsed != 1 || major(st.st_rdev) != ours)
+    return -1;
+  unsigned minor = minor(st.st_rdev);
+  if (minor >= FIRST_RENDER_MINOR)
+    minor -= FIRST_RENDER_MINOR;
+  return minor < MAX_GPUS ? (int)minor : -1;
 }
-static int available(int card) {
-    char path[1024];
-    snprintf(path, sizeof(path), "%s/sys/class/kfd/kfd/topology/nodes/%d/ras/fatal_error", root(), card+1);
-    FILE *f = fopen(path, "r");
-    if (f) { int fatal = 0; int ok = fscanf(f, "%d", &fatal); fclose(f); if(ok != 1 || fatal) return 0; }
-    uint64_t simds; return property(card, "simd_count", &simds) == 0 && simds > 0;
+
+API int amdgpu_device_initialize(int fd, uint32_t *major_version, uint32_t *minor_version,
+                                 amdgpu_device_handle *handle) {
+  if (!major_version || !minor_version || !handle)
+    return -EINVAL;
+  struct gpu g;
+  int index = gpu_index(fd);
+  int err = index < 0 ? -ENODEV : load(index, &g);
+  if (err)
+    return err;
+  struct amdgpu_device *dev = malloc(sizeof(*dev));
+  if (!dev)
+    return -ENOMEM;
+  dev->index = index;
+  strcpy(dev->name, g.name);
+  // amdgpu has been DRM driver version 3 since 2015. Minor 0 claims none of
+  // the features later minors added.
+  *major_version = 3;
+  *minor_version = 0;
+  *handle = dev;
+  return 0;
 }
-int amdgpu_device_initialize(int fd, uint32_t *maj, uint32_t *min, amdgpu_device_handle *out) {
-    struct stat st;
-    if (!maj || !min || !out) return -EINVAL;
-    *out = NULL;
-    if (fstat(fd, &st)) return -errno;
-    // Match the dynamic major assigned by the actual CUSE provider. Never
-    // accept /dev/null, a regular fixture, or an unrelated real device.
-    char path[1024]; unsigned expected_major;
-    snprintf(path,sizeof(path),"%s/device-major",root());
-    FILE *provider=fopen(path,"r");
-    if(!provider) return -ENODEV;
-    int ok=fscanf(provider,"%u",&expected_major); fclose(provider);
-    if(ok!=1 || !expected_major || !S_ISCHR(st.st_mode) || major(st.st_rdev) != expected_major || (minor(st.st_rdev) >= 64 && (minor(st.st_rdev) < 128 || minor(st.st_rdev) >= 192))) return -ENODEV;
-    int card = (int)minor(st.st_rdev);
-    if (card >= 128) card -= 128;
-    if (!available(card)) return -ENODEV;
-    *out = (amdgpu_device_handle)&handles[card];
-    *maj = 3; *min = 0;
-    fprintf(stderr, "amd-driver-mock: libdrm initialize card%d (CUSE provider, library backend)\n", card);
-    return 0;
+
+API int amdgpu_device_deinitialize(amdgpu_device_handle dev) {
+  if (!dev)
+    return -EINVAL;
+  free(dev);
+  return 0;
 }
-int amdgpu_device_deinitialize(amdgpu_device_handle dev) { return card_of(dev) < 0 ? -EINVAL : 0; }
-int amdgpu_query_gpu_info(amdgpu_device_handle dev, struct amdgpu_gpu_info *info) {
-    int card = card_of(dev); uint64_t simds, percu, device;
-    if (card < 0 || !info) return -EINVAL;
-    if (!available(card)) return -ENODEV;
-    if(property(card,"simd_count",&simds) || property(card,"simd_per_cu",&percu) || !percu || simds % percu || property(card,"device_id",&device)) return -ENODATA;
-    memset(info, 0, sizeof(*info)); info->cu_active_number = simds / percu;
-    info->asic_id = device;
-    // Family identification is deliberately not modeled by this capacity subset.
-    info->family_id = 0;
-    return 0;
+
+API const char *amdgpu_get_marketing_name(amdgpu_device_handle dev) {
+  return dev ? dev->name : NULL;
 }
-int amdgpu_query_info(amdgpu_device_handle dev, unsigned id, unsigned size, void *out) {
-    int card = card_of(dev); uint64_t bytes;
-    if (card < 0 || !out) return -EINVAL;
-    if (!available(card)) return -ENODEV;
-    if (id != AMDGPU_INFO_MEMORY && id != AMDGPU_INFO_VRAM_GTT) return -EOPNOTSUPP;
-    if(property(card,"local_mem_size",&bytes)) return -ENODATA;
-    if (id == AMDGPU_INFO_VRAM_GTT) {
-        struct drm_amdgpu_info_vram_gtt mem = {0};
-        if (!size || size > sizeof(mem)) return -EINVAL;
-        mem.vram_size = bytes; mem.vram_cpu_accessible_size = bytes;
-        memcpy(out, &mem, size); return 0;
-    }
-    // MEMORY and VRAM_GTT have different UAPI structures. A short MEMORY
-    // request is a prefix of memory_info, not a reinterpreted vram_gtt reply.
-    struct drm_amdgpu_memory_info mem = {0};
-    if (!size || size > sizeof(mem)) return -EINVAL;
-    char path[1024], line[512]; unsigned long long used_mb;
-    snprintf(path,sizeof(path),"%s/smi/gpu%d",root(),card);
-    FILE *f = fopen(path,"r");
-    if (!f) return -ENODATA;
-    int ok = fgets(line,sizeof(line),f) && sscanf(line,"%*u %*u %*u %*u %llu",&used_mb)==1;
-    fclose(f); if (!ok || used_mb > bytes / (1024*1024)) return -ENODATA;
-    mem.vram.total_heap_size = bytes;
-    mem.vram.usable_heap_size = bytes;
-    mem.vram.heap_usage = used_mb * 1024 * 1024;
-    mem.vram.max_allocation = bytes - mem.vram.heap_usage;
-    // The optional backend models all profile VRAM as CPU-accessible and
-    // does not model GTT. Neither field describes physical host allocation.
-    mem.cpu_accessible_vram = mem.vram;
-    memcpy(out, &mem, size); return 0;
+
+API int amdgpu_query_gpu_info(amdgpu_device_handle dev, struct amdgpu_gpu_info *info) {
+  struct gpu g;
+  if (!dev || !info)
+    return -EINVAL;
+  int err = load(dev->index, &g);
+  if (err)
+    return err;
+  *info = (struct amdgpu_gpu_info){.asic_id = g.device_id, .cu_active_number = g.compute_units};
+  return 0;
 }
-int amdgpu_query_firmware_version(amdgpu_device_handle dev, unsigned type, unsigned ip, unsigned index, uint32_t *version, uint32_t *feature) {
-    (void)dev; (void)type; (void)ip; (void)index; (void)version; (void)feature;
+
+API int amdgpu_query_firmware_version(amdgpu_device_handle dev, unsigned type, unsigned instance, unsigned index,
+                                      uint32_t *version, uint32_t *feature) {
+  (void)type, (void)instance, (void)index;
+  return dev && version && feature ? -EOPNOTSUPP : -EINVAL;
+}
+
+// All VRAM is CPU visible, nothing is pinned, and there is no GTT.
+API int amdgpu_query_info(amdgpu_device_handle dev, unsigned id, unsigned size, void *value) {
+  if (!dev || !value || !size)
+    return -EINVAL;
+  struct gpu g;
+  int err = load(dev->index, &g);
+  if (err)
+    return err;
+
+  union {
+    struct drm_amdgpu_info_vram_gtt vram_gtt;
+    struct drm_amdgpu_memory_info memory;
+  } reply = {0};
+  size_t full;
+  switch (id) {
+  case AMDGPU_INFO_VRAM_GTT:
+    full = sizeof(reply.vram_gtt);
+    reply.vram_gtt.vram_size = reply.vram_gtt.vram_cpu_accessible_size = g.vram;
+    break;
+  case AMDGPU_INFO_MEMORY:
+    full = sizeof(reply.memory);
+    reply.memory.vram = (struct drm_amdgpu_heap_info){
+        .total_heap_size = g.vram,
+        .usable_heap_size = g.vram,
+        .heap_usage = g.used,
+        .max_allocation = g.vram / 4 * 3, // amdgpu_kms.c: three quarters of the usable heap
+    };
+    reply.memory.cpu_accessible_vram = reply.memory.vram;
+    break;
+  default:
     return -EOPNOTSUPP;
-}
-const char *amdgpu_get_marketing_name(amdgpu_device_handle dev) {
-    static _Thread_local char name[256];
-    int card = card_of(dev);
-    if (card < 0 || !available(card)) return NULL;
-    char path[1024];
-    snprintf(path, sizeof(path), "%s/smi/gpu%d", root(), card);
-    FILE *f = fopen(path, "r");
-    if (!f) return NULL;
-    // Original renderer SMI format: version line followed by marketing name.
-    if (!fgets(name, sizeof(name), f) || !fgets(name, sizeof(name), f)) {
-        fclose(f); return NULL;
-    }
-    fclose(f); name[strcspn(name, "\r\n")] = 0; return name;
+  }
+  // Like the kernel, answer a short buffer with the start of the structure.
+  if (size > full)
+    return -EINVAL;
+  memcpy(value, &reply, size);
+  return 0;
 }

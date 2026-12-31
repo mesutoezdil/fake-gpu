@@ -1,291 +1,93 @@
 # Architecture
 
-The mock supplies device contracts read by AMD software. It does not execute
-HIP kernels, emulate GPU memory or implement KFD ioctls.
+fake-gpu replaces what lies below AMD's software: the kernel driver's files and
+the libraries that talk to the driver. Everything above it is the real thing.
 
-## System overview
-
-```text
- HOST: Docker / Podman Linux VM
- +-----------------------------------------------------------------------------------------+
- | KIND NODE: Kubernetes 1.37 / containerd / AMD container runtime / CDI                   |
- |                                                                                         |
- |  Profile YAML -----+                  Browser: http://localhost:8080                    |
- |                    |                              |                                     |
- |                    v                              | dashboard actions + state polling   |
- |            +----------------------+               v                                     |
- |            | Mock node agent      |<--- NodePort 30080 <--- kind host-port mapping      |
- |            | API + runtime state  |                                                     |
- |            | dynamic simulator    |                                                     |
- |            +----------------------+                                                     |
- |                    | renders / synchronizes                                             |
- |          +---------+---------------------------+                                        |
- |          v                                     v                                        |
- |  +--------------------------+          +----------------------------+                   |
- |  | Mock device surfaces     |          | Atomic SMI device state    |                   |
- |  | KFD / PCI / DRM sysfs    |          | /var/lib/fake-gpu/smi  |                   |
- |  | driver bindings + RAS    |          | per-GPU sensor snapshots   |                   |
- |  | /dev/kfd + card/render   |          +----------------------------+                   |
- |  +--------------------------+                      | read through vendor ABI            |
- |          | discovery                                v                                   |
- |          v                             +----------------------------+                   |
- |  +--------------------------+          | Mock libamd_smi.so.27      |                   |
- |  | AMD DRA driver (default) |          | identity / sensors / ECC   |                   |
- |  | publishes ResourceSlices |          +----------------------------+                   |
- |  | prepares/unprepares CDI  |                       | AMD SMI results                   |
- |  +--------------------------+                       v                                   |
- |          |                             +----------------------------+                   |
- |          | Kubernetes API              | Real AMD GPU Agent         |                   |
- |          v                             +----------------------------+                   |
- |  +--------------------------+                       | GPU Agent RPC                     |
- |  | API server               |                       v                                   |
- |  | Pods / claims / slices   |          +----------------------------+                   |
- |  +--------------------------+          | Real AMD metrics exporter  |                   |
- |       ^               |                +----------------------------+                   |
- |       | reads/writes  | bound Pod                    ^                  | /metrics      |
- |  +-----------+        v                             |                  v                |
- |  | Scheduler |  +-----------+   real pod-resources --+          +------------+          |
- |  | DRA plugin|  | Kubelet   |                                  | Prometheus |           |
- |  +-----------+  +-----------+                                  +------------+           |
- |                       | prepare claim via DRA driver                  | queries         |
- |                       v                                              v                  |
- |                +-------------------------+                     +------------+           |
- |                | containerd + AMD runtime |                     | Grafana    |          |
- |                | inject allocated nodes  |                     +------------+           |
- |                +-------------------------+                                              |
- |                       |                                                                 |
- |                       v                                                                 |
- |                +-------------------------+                                              |
- |                | Workload container      |                                              |
- |                | /dev/kfd + selected GPU |                                              |
- |                | no GPU compute backend  |                                              |
- |                +-------------------------+                                              |
- +-----------------------------------------------------------------------------------------+
-
- ALTERNATIVE ALLOCATOR (instead of DRA):
-   Mock sysfs --> AMD device plugin --> kubelet device manager
-                         |                       |
-                         | capacity/health       +--> Allocate --> device injection
-                         v
-                    Node amd.com/gpu --> scheduler --> bound workload
+```mermaid
+flowchart TB
+    profile[Profile, YAML] --> agent[node-agent]
+    api[HTTP API, console, fakegpuctl] <--> agent
+    subgraph files["/var/lib/fake-gpu on the node"]
+        sys["sys: KFD, DRM and PCI tree"]
+        smi["smi: state for the libraries"]
+        driver["driver: libraries, header"]
+    end
+    agent --> sys & smi & driver
+    agent --> dev["/dev/kfd, /dev/dri"]
+    sys --> allocator["AMD's DRA driver or device plugin"]
+    smi --> exporter["AMD's metrics exporter"]
+    allocator --> kubelet
+    dev --> pod
+    kubelet --> pod
+    exporter --> prometheus[Prometheus]
 ```
 
-The diagram shows data and control flow, not network isolation. API objects
-live in Kubernetes; the scheduler reads and updates them. Allocation details
-and the fault boundary are expanded below. Bundled Prometheus uses DNS endpoint discovery; the optional external stack
-uses a ServiceMonitor. Grafana's provisioned dashboard queries the real AMD metrics.
+## The agent
 
-DRA and the device plugin are mutually exclusive. Telemetry works alongside
-either allocator and reads kubelet's real pod-resources socket for workload
-labels. The optional Operator smoke path uses its own device plugin and node
-labeller; disable both bundled allocators before using it.
+`node-agent` runs once per node, privileged on Kubernetes because it creates
+device nodes. At the start it loads a profile, writes the directory tree, creates
+the nodes and then opens its API. `/healthz` answers only after that, so a ready
+agent is a complete one.
 
-## DRA: discovery, scheduling and workload lifetime
+From then on it holds the state of the cards in memory. A ticker moves power,
+temperature and clocks once a second, and actions from the API change the state
+directly. Both end in the same step, which writes the changed values to the files.
+The files are what everybody else reads. State lives in the agent: a restart
+clears faults and load.
 
-```text
- DISCOVERY                      SCHEDULING / ALLOCATION              EXECUTION SETUP
+| Path below `/var/lib/fake-gpu` | What it is for |
+| --- | --- |
+| `sys/` | The sysfs tree. AMD's DRA driver and device plugin get it as `/sys` |
+| `dev/` | Copies of the device nodes, for containers without the node's `/dev` |
+| `smi/` | One small text file per card, for the SMI library |
+| `hip/` | Written by HIP clients: how much memory each holds |
+| `driver/` | `libamd_smi.so`, `libfakehip.so` and `fakehip.h`, with CUSE also libdrm |
+| `cdi/` | The CDI spec, also in `/etc/cdi` and `/var/run/cdi` |
+| `health/` | Socket through which the exporter tells the device plugin about bad cards |
 
- Profile YAML
-      |
-      v
- Mock sysfs --> AMD DRA driver --> ResourceSlices -----+
-                                                      |
- Pod + ResourceClaimTemplate                          v
-      |                                  +-------------------------+
-      +--> generated ResourceClaim ----->| Kubernetes scheduler     |
-                                         | DRA allocation logic    |
-                                         | match class + selectors |
-                                         | choose devices + node   |
-                                         +-------------------------+
-                                                      |
-                              +-----------------------+--------------------+
-                              v                                            v
-                    Claim allocation in API                       Pod bound to node
-                              |                                            |
-                              +-----------------------+--------------------+
-                                                      v
-                                                  Kubelet
-                                                      |
-                                            prepare allocated claim
-                                                      v
-                                               AMD DRA driver
-                                                      |
-                                    write per-claim CDI spec on host
-                                    return allocated CDI device IDs
-                                                      v
-                                         containerd + AMD runtime
-                                                      |
-                                      inject shared /dev/kfd plus
-                                      allocated cardN / renderDN
-                                                      v
-                                             Workload container
-                                             (scripted Tiny LLM,
-                                              scheduling tests)
-                                                      |
-                                               delete consumer
-                                                      v
-                           kubelet --> DRA unprepare --> remove claim CDI spec
-                                         |
-                                         +--> release/deallocation + claim lifecycle
-                                              --> GPU reusable by another request
-```
+## Allocation
 
-The scheduler acts on advertised devices and claim requests, not dashboard
-telemetry. A generated claim follows its pod's lifetime; an explicit claim
-can remain after its consumers leave. Shared explicit claims and restart
-checkpoint behavior are covered in the [DRA lifecycle guide](../guides/dra.md#release-explicit-claims-and-driver-restarts).
-A prepared container has device nodes, but no real GPU execution backend.
+Neither AMD's DRA driver nor its device plugin talks to a card. They walk
+`/sys/class/kfd`, `/sys/class/drm` and the PCI tree, and look for the nodes in
+`/dev`. The chart mounts the mock's `sys` over `/sys` in their pods and changes
+nothing else. What they publish, how the scheduler decides and how kubelet and the
+container runtime inject devices is the normal path.
 
-## Dashboard failures: two paths, different consequences
-
-```text
- USER: Overheat / ECC Error / Crash / Busy / Idle / Recover
-                              |
-                              | POST /api/actions/<action>?gpu=N
-                              v
-                    +-------------------------+
-                    | Node-agent runtime state|
-                    +-------------------------+
-                              |
-                +-------------+----------------------------+
-                |                                          |
-                v                                          v
-      DEVICE / DISCOVERY PATH                     SENSOR / TELEMETRY PATH
-      mock sysfs + host devices                   atomic per-GPU SMI snapshot
-                |                                          |
-                | crash: remove driver binding             | temperature / power /
-                |        and card/render nodes             | activity / VRAM / ECC
-                | ECC: update RAS counters                 v
-                | overheat: update hwmon           mock AMD SMI ABI 27
-                | recover: restore surfaces                |
-                v                                          v
-      AMD discovery consumers                      real AMD GPU Agent
-                |                                          |
-                | explicit rediscovery                     v
-                | required by tested paths         real AMD metrics exporter
-                v                                          |
-      device plugin: reduced/restored capacity             v
-      after restart in profile fault tests          Prometheus --> Grafana
-                |                                          |
-                v                                          +--> visible readings
-      kubelet --> Node capacity --> scheduler               +--> workload labels via
-      affects NEW scheduling decisions                          kubelet pod-resources
-
-      DRA: no tested live device-health / hot-plug propagation
-       X--> automatic ResourceSlice health update
-       X--> automatic claim revocation or reallocation
-       X--> automatic eviction / restart of an existing workload
-
-      Telemetry:
-       X--> scheduler decisions from temperature or ECC metrics
-       X--> configured alerts / automatic remediation
-
-      Dashboard state polling <--- node-agent runtime state (direct, fast)
-      Prometheus / Grafana     <--- collector + scrape cycle (delayed)
-```
-
-`X-->` marks behavior the current setup does not implement or guarantee.
-A dashboard crash changes discovery surfaces and zeroes exported power,
-activity and clocks. It does not make AMD SMI report a lost device or force
-an already-running pod to terminate. Removing a host device path is not
-proof that existing container mounts disappear. DRA discovery occurs at
-startup; do not treat an injected fault as guaranteed deallocation.
-Recovery restores mock state; allocation consumers still require the
-appropriate rediscovery. See [dashboard action coverage](../guides/telemetry.md#other-dashboard-actions)
-and [test scope](../contributing/testing.md).
-
-## Node agent
-
-The chart deploys a privileged DaemonSet. It stages mock sysfs under
-`/var/lib/fake-gpu/sys`, creates `/dev/kfd` and DRM character devices,
-and writes CDI specs. KFD properties include vendor/device IDs, SIMD counts,
-GFX targets and memory. PCI/DRM links supply physical identity and topology.
-The staged driver module and bindings allow discovery without an AMD driver.
-
-Profiles initialize runtime state. The simulator updates healthy temperature,
-power, activity and clocks each second. Dashboard actions update that same
-state and synchronize the staged sysfs and atomic AMD SMI snapshots. The
-node agent also serves its own diagnostic `/metrics`; the real exporter
-setup scrapes the separate AMD collector endpoint instead.
-
-## Allocation and runtime
-
-Chart 0.1.0 defaults to AMD's unchanged DRA v1.0.0 driver, republished for
-AMD64 and ARM64. Its chart mounts mock sysfs at the driver's `/sys`. Kubernetes
-allocates ResourceClaims; kubelet calls prepare/unprepare; the driver writes
-per-claim CDI specs. Containerd injects only the allocated card/render devices
-and shared `/dev/kfd`. See the [DRA guide](../guides/dra.md).
-
-The alternative device plugin reads the same sysfs and registers physical
-GPU capacity as `amd.com/gpu`. See the [device-plugin guide](../guides/device-plugin.md).
-
-The published `amd-mock-kind-node:0.1.0` contains Kubernetes v1.37.0 and AMD's
-container toolkit, with CDI enabled. Both allocation paths use this image.
-Chart 0.1.0 uses node-agent image `fake-gpu:v0.1.0`. The kind configuration
-maps localhost:8080 to dashboard NodePort 30080 automatically.
-
-## Optional native device/library consumers
-
-The default backend stages device nodes and sysfs as before. Consumers that
-need native device opens and libdrm queries can opt into the
-[CUSE/library backend](../guides/driver-mock.md), using published driver image
-`fake-gpu-driver:v0.1.0` with `driverMock.enabled=true`.
-
-```text
-(1) Profile + simulator + dashboard faults
-                  |
-                  v
-(2) Original node-agent renderer (one shared GPU inventory)
-         |                |                  |
-         v                v                  v
-     mock sysfs      atomic SMI state    CUSE device supervisor
-         |                |                  |
-         v                v                  v
-(3) AMD allocator    mock AMD SMI /     /dev/kfd + card/render nodes
-    discovers GPUs  libdrm_amdgpu queries    |
-         |                ^                  |
-         v                |                  |
-(4) Kubernetes allocates; kubelet injects allocated devices into Pod
-                          |                  |
-                          +--- (5) consumer --+
-```
-
-CUSE requires a Linux host with `/dev/cuse`; AMD64 and ARM64 are validated.
-This backend models device opens, discovery and selected library queries.
-Raw GPU ioctls, real GPU memory isolation and HIP execution are outside its
-scope.
+An init container makes them wait for the agent, because they look at the cards
+only once. When the profile or partition changes, `helm upgrade` restarts them.
 
 ## Telemetry
 
-The default chart exporter DaemonSet contains unchanged AMD v1.5.2 collector
-binaries and a dedicated AMD SMI replacement compiled against the matching
-GPU Agent ABI 27 header. It reads node-agent snapshots through a read-only
-host mount. This replacement is separate from the legacy handwritten library
-staged for other consumers. Unsupported APIs return NOT_SUPPORTED.
+The exporter's GPU Agent links against `libamd_smi.so.27`. The image replaces that
+file by one that implements the calls the agent makes and returns "not supported"
+for the rest of AMD's header. It reads `smi/` on every call, so a fault is visible
+at the next poll. See [Telemetry](../guides/telemetry.md).
 
-AMD's published collector is x86-64. AMD64 executes it directly; ARM64 uses
-explicit QEMU emulation. Prometheus, Grafana, Kubernetes and the node agent
-run natively. Bundled Prometheus uses DNS discovery of a headless exporter Service and
-preserves consumer labels. Grafana is provisioned and exposed at localhost:3000
-by the kind mapping. An external Prometheus Operator stack uses a ServiceMonitor.
-The demo config coordinates ports and enable switches for both dashboards. See the [telemetry guide](../guides/telemetry.md)
-for setup, fault flows, tests, provenance and limitations.
+## Device nodes
 
-## Partitioning limits
+`/dev/kfd` is 234:0 and the DRM nodes have major 226, as with the real driver, but
+no driver answers for these cards, so opening them fails.
+The optional [CUSE image](../guides/driver-mock.md) creates nodes with a process
+behind each.
 
-SPX/DPX/QPX/CPX API transitions create virtual dashboard entries and divide
-reported memory. They do not create independently schedulable partitions,
-increase allocator capacity or implement AMD MxGPU/SR-IOV passthrough. Active
-claims must not be combined with live profile changes. Profile/count changes
-require consumer rediscovery and matching device nodes.
+## User containers
 
-## Fixed DPX/NPS2 allocation
+A container gets device nodes and nothing else, like on a node with a real card:
+libraries come from its image. The optional [NRI plugin](../guides/hip.md#in-a-pod)
+adds the mock libraries to containers with a GPU.
 
-A fixed MI300X DPX/NPS2 startup uses partition-specific card/render/KFD nodes
-and shared physical PCI/KFD identity. It exposes sixteen DRA devices across
-eight physical GPUs. The scheduler matches the physical parent attribute;
-AMD NodePrepare produces per-request CDI edits and the runtime applies them.
-See [the partition architecture and responsibility table](../guides/partition-allocation.md#allocation-path)
-for the ASCII path, lifecycle, and verified boundaries. This startup topology
-is separate from the virtual dashboard API transitions described above.
+## Source code
 
+| Directory | Contents |
+| --- | --- |
+| `cmd/node-agent` | Start, staging of the files, device nodes |
+| `pkg/profile` | Reads and checks profiles, splits cards for DPX |
+| `pkg/fleet` | State of the cards, faults, the simulation of power and temperature |
+| `pkg/sysfs` | The tree, its updates and the kernel log |
+| `pkg/smistate`, `pkg/mocksmi` | The state files and the SMI library that reads them, in C |
+| `pkg/hipshim` | `libfakehip.so`, in C |
+| `pkg/mockdriver` | CUSE devices and the libdrm replacement |
+| `pkg/cdi` | CDI specs |
+| `pkg/console` | API, metrics and the console |
+| `pkg/capture`, `cmd/capture-profile` | Turns a real card into a profile |
+| `cmd/amd-smi`, `cmd/fakegpuctl`, `cmd/nri-plugin` | The command line tools and the NRI plugin |

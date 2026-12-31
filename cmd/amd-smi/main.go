@@ -1,186 +1,253 @@
-// amd-smi is a stand-in for the AMD SMI CLI that reports the mock GPUs. It
-// reads the same snapshots as the mock libamd_smi.so and prints a subset of
-// the real tool's subcommands in the same layout. Invoked as rocm-smi it
-// prints the legacy summary table.
+// amd-smi answers the read commands of AMD's CLI from the files the agent
+// renders, so scripts written for the real tool run against the mock. Flags,
+// JSON keys and tables follow amdsmi_cli of ROCm 7.0. A value the mock does
+// not have is N/A, as the real tool prints it. Under the name rocm-smi it
+// answers that tool's show flags.
 package main
 
 import (
-	"encoding/json"
-	"flag"
+	"cmp"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"text/tabwriter"
-
-	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
-	"github.com/mesutoezdil/fake-gpu/pkg/smistate"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
 )
-
-const usage = "usage: amd-smi {list|static|metric|monitor|bad-pages|version} [--json] [--gpu N]"
 
 func main() { os.Exit(run(os.Args, os.Stdout, os.Stderr)) }
 
+// failure is an error with the code amd-smi reports for it.
+type failure struct {
+	code int
+	text string
+}
+
+func (f failure) Error() string { return f.text }
+
+func failf(code int, format string, args ...any) error {
+	return failure{code, fmt.Sprintf(format, args...)}
+}
+
 func run(args []string, out, errOut io.Writer) int {
-	dir := os.Getenv("MOCK_AMDSMI_STATE_DIR")
-	if dir == "" {
-		dir = "/var/lib/fake-gpu/smi"
-	}
-	cmd := "monitor"
-	if filepath.Base(args[0]) != "rocm-smi" {
-		if len(args) < 2 {
-			fmt.Fprintln(errOut, usage)
+	dir := filepath.Join(cmp.Or(os.Getenv("FAKE_GPU_STATE_DIR"), "/var/lib/fake-gpu"), "smi")
+	if filepath.Base(args[0]) == "rocm-smi" {
+		if err := rocmSMI(dir, args[1:], out); err != nil {
+			fmt.Fprintln(errOut, "rocm-smi: error:", err)
 			return 2
 		}
-		cmd, args = args[1], args[1:]
-	}
-	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
-	fs.SetOutput(errOut)
-	asJSON := fs.Bool("json", false, "print JSON")
-	only := fs.Int("gpu", -1, "limit output to one GPU index")
-	if err := fs.Parse(args[1:]); err != nil {
-		return 2
-	}
-	if cmd == "version" {
-		fmt.Fprintln(out, "AMDSMI Tool: fake-gpu mock | AMDSMI Library version: mock")
 		return 0
 	}
-	gpus, err := smistate.Read(dir)
+	format := ""
+	for _, a := range args[1:] {
+		if a = strings.ToLower(a); a == "--json" || a == "--csv" {
+			format = a[2:]
+		}
+	}
+	err := amdSMI(dir, args[1:], out, errOut)
+	if err == nil {
+		return 0
+	}
+	f, coded := err.(failure)
+	switch {
+	case coded && format == "json":
+		_ = render(errOut, format, page{json: obj{{"error", f.text}, {"code", f.code}}})
+	case coded && format == "csv":
+		fmt.Fprintf(errOut, "error,code\n%s, %d\n", f.text, f.code)
+	case coded:
+		fmt.Fprintf(errOut, "%s Error code: %d\n", f.text, f.code)
+	default:
+		fmt.Fprintln(errOut, "amd-smi:", err)
+	}
+	return 1
+}
+
+// command is one amd-smi subcommand.
+type command struct {
+	name, alias string
+	help        string
+	watch       bool
+	opts        []opt
+	page        func(*request) (page, error)
+}
+
+// request is a parsed command line and the GPUs it is about.
+type request struct {
+	set    map[string][]string
+	format string  // json, csv or empty
+	cards  []*card // selected
+	node   []*card // every one of the node
+	stamp  int64   // time of a --watch round, 0 without
+}
+
+func (r *request) has(name string) bool { _, ok := r.set[name]; return ok }
+
+// wants reports whether a part of the output is asked for. Naming none of
+// them means all.
+func (r *request) wants(name string, all []opt) bool {
+	return r.has(name) || !slices.ContainsFunc(all, func(o opt) bool { return r.has(o.key()) })
+}
+
+// row starts the record of a GPU.
+func (r *request) row(c *card, rest ...obj) obj {
+	o := obj{{"gpu", c.Index}}
+	if r.stamp != 0 {
+		o = append(o, pair{"timestamp", r.stamp})
+	}
+	return append(o, slices.Concat(rest...)...)
+}
+
+var modifiers = []opt{
+	{name: "json", help: "Print JSON"},
+	{name: "csv", help: "Print CSV"},
+	{name: "file", args: one, help: "Append the output to this file, or to a new one in this directory"},
+	{name: "loglevel", args: one, help: "Accepted and ignored"},
+	{name: "help", short: 'h', help: "Show this help"},
+}
+
+var gpuOption = opt{name: "gpu", short: 'g', args: many, help: "GPUs by index, BDF or UUID, or all"}
+
+var watchOptions = []opt{
+	{name: "watch", short: 'w', args: one, help: "Repeat every so many seconds"},
+	{name: "watch_time", short: 'W', args: one, help: "Stop repeating after so many seconds"},
+	{name: "iterations", short: 'i', args: one, help: "Stop after so many rounds"},
+}
+
+// writes are commands of the real tool that change or follow the driver.
+var writes = []string{"set", "reset", "event", "profile", "ras"}
+
+func amdSMI(dir string, args []string, out, errOut io.Writer) error {
+	name := "default"
+	if len(args) > 0 && args[0] != "--json" && args[0] != "--csv" {
+		name, args = strings.ToLower(args[0]), args[1:]
+	}
+	if name == "-h" || name == "--help" {
+		return usage(out)
+	}
+	if slices.Contains(writes, name) {
+		return failf(-7, "Command '%s' is not supported on the system. Run '--help' for more info.", name)
+	}
+	i := slices.IndexFunc(commands, func(c command) bool { return name == c.name || name == c.alias })
+	if i < 0 {
+		return failf(-10, "AMD-SMI Command '%s' is invalid. Must receive valid AMD-SMI Command first. Run 'amd-smi -h' for more info.", name)
+	}
+	cmd := commands[i]
+	opts := slices.Concat(cmd.opts, modifiers)
+	if cmd.name != "version" && cmd.name != "default" {
+		opts = append(opts, gpuOption)
+	}
+	if cmd.watch {
+		opts = append(opts, watchOptions...)
+	}
+	set, err := parse("amd-smi "+name, opts, args)
 	if err != nil {
-		fmt.Fprintf(errOut, "amd-smi: no mock GPU state in %s: %v\n", dir, err)
-		return 1
+		return err
 	}
-	if *only >= 0 {
-		if *only >= len(gpus) {
-			fmt.Fprintf(errOut, "amd-smi: GPU %d not found\n", *only)
-			return 1
+	r := &request{set: set}
+	if r.has("help") {
+		fmt.Fprintf(out, "usage: amd-smi %s [options]\n\n%s\n\n", name, cmd.help)
+		return describe(out, opts)
+	}
+	switch {
+	case r.has("json") && r.has("csv"):
+		return failf(-2, "Parameter '--csv' is invalid. Run 'amd-smi %s -h' for more info.", name)
+	case r.has("json"):
+		r.format = "json"
+	case r.has("csv"):
+		r.format = "csv"
+	}
+	wait, rounds, end, err := watching(r, name)
+	if err != nil {
+		return err
+	}
+	refresh := func() error {
+		// The version is worth printing without a running agent.
+		if r.node, err = load(dir); err != nil && cmd.name != "version" {
+			return fmt.Errorf("no mock GPU state in %s: %w", dir, err)
 		}
-		gpus = gpus[*only : *only+1]
+		r.cards, err = pick(r.node, set["gpu"], name)
+		return err
 	}
-	view, ok := views[cmd]
-	if !ok {
-		fmt.Fprintln(errOut, usage)
-		return 2
+	if err := refresh(); err != nil {
+		return err
 	}
-	if cmd == "monitor" && !*asJSON {
-		monitor(out, gpus)
-		return 0
-	}
-	if *asJSON {
-		rows := make([]section, len(gpus))
-		for i, g := range gpus {
-			rows[i] = append(section{{"gpu", g.Index}}, view(g)...)
-		}
-		enc := json.NewEncoder(out)
-		enc.SetIndent("", "    ")
-		enc.Encode(rows)
-		return 0
-	}
-	for _, g := range gpus {
-		fmt.Fprintf(out, "GPU: %d\n", g.Index)
-		printSection(out, view(g), "    ")
-		fmt.Fprintln(out)
-	}
-	return 0
-}
-
-// section is an ordered map: a value is a scalar, a quantity or a section.
-type section []struct {
-	Key string
-	Val any
-}
-
-type quantity struct {
-	Value int    `json:"value"`
-	Unit  string `json:"unit"`
-}
-
-func (s section) MarshalJSON() ([]byte, error) {
-	buf := []byte{'{'}
-	for i, kv := range s {
-		if i > 0 {
-			buf = append(buf, ',')
-		}
-		k, _ := json.Marshal(kv.Key)
-		v, err := json.Marshal(kv.Val)
+	if r.has("file") {
+		f, err := output(set["file"][0], r.format)
 		if err != nil {
-			return nil, err
+			return failf(-4, "Path '%s' cannot be found.", set["file"][0])
 		}
-		buf = append(append(append(buf, k...), ':'), v...)
+		defer f.Close()
+		out = f
 	}
-	return append(buf, '}'), nil
-}
-
-func printSection(out io.Writer, s section, indent string) {
-	for _, kv := range s {
-		key := upper(kv.Key)
-		switch v := kv.Val.(type) {
-		case section:
-			fmt.Fprintf(out, "%s%s:\n", indent, key)
-			printSection(out, v, indent+"    ")
-		case quantity:
-			fmt.Fprintf(out, "%s%s: %d %s\n", indent, key, v.Value, v.Unit)
-		default:
-			fmt.Fprintf(out, "%s%s: %v\n", indent, key, v)
+	if wait > 0 {
+		fmt.Fprintln(errOut, "'CTRL' + 'C' to stop watching output:")
+	}
+	for n := 1; ; n++ {
+		if wait > 0 {
+			r.stamp = time.Now().Unix()
 		}
-	}
-}
-
-func upper(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		if c >= 'a' && c <= 'z' {
-			b[i] = c - 32
+		p, err := cmd.page(r)
+		if err != nil {
+			return err
+		}
+		if err := render(out, r.format, p); err != nil {
+			return err
+		}
+		if n == rounds || !end.IsZero() && !time.Now().Add(wait).Before(end) {
+			return nil
+		}
+		time.Sleep(wait)
+		if err := refresh(); err != nil {
+			return err
 		}
 	}
-	return string(b)
 }
 
-var views = map[string]func(fleet.GPU) section{
-	"list": func(g fleet.GPU) section {
-		return section{{"bdf", g.BDF}, {"uuid", g.UUID}, {"node_id", g.Index + 1}}
-	},
-	"static": func(g fleet.GPU) section {
-		return section{
-			{"asic", section{{"market_name", g.Name}}},
-			{"bus", section{{"bdf", g.BDF}}},
-			{"limit", section{{"max_power", quantity{g.PowerCapW, "W"}}}},
-			{"vram", section{{"size", quantity{g.MemTotalMB, "MB"}}}},
+// output opens the file of --file. A directory gets a new file.
+func output(path, format string) (*os.File, error) {
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		ext := format
+		if ext == "" {
+			ext = "txt"
 		}
-	},
-	"metric":  metric,
-	"monitor": metric,
-	"bad-pages": func(g fleet.GPU) section {
-		return section{{"retired", g.RetiredPages}}
-	},
+		path = filepath.Join(path, fmt.Sprintf("%d-amdsmi-output.%s", time.Now().Unix(), ext))
+	}
+	return os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 }
 
-func metric(g fleet.GPU) section {
-	throttle := "UNTHROTTLED"
-	if g.Throttled {
-		throttle = "THROTTLED"
+// watching reads -w, -W and -i. Without -w there is one round.
+func watching(r *request, command string) (wait time.Duration, rounds int, end time.Time, err error) {
+	var n [3]int
+	for i, o := range watchOptions {
+		v, ok := r.set[o.name]
+		if !ok {
+			continue
+		}
+		if n[i], err = strconv.Atoi(v[0]); err != nil || n[i] <= 0 {
+			return 0, 0, end, failf(-5, "Value '%s' is not of valid type or format. Run 'amd-smi %s -h' for more info.", v[0], command)
+		}
+		if n[0] == 0 {
+			return 0, 0, end, failf(-2, "Parameter '--%s' is invalid without --watch. Run 'amd-smi %s -h' for more info.", o.name, command)
+		}
 	}
-	return section{
-		{"status", g.Status},
-		{"usage", section{{"gfx_activity", quantity{g.Util, "%"}}}},
-		{"power", section{{"socket_power", quantity{g.PowerW, "W"}}, {"throttle_status", throttle}}},
-		{"clock", section{{"gfx_0", section{{"clk", quantity{g.GFXClockMHz, "MHz"}}}}, {"mem_0", section{{"clk", quantity{g.MemClockMHz, "MHz"}}}}}},
-		{"temperature", section{{"edge", quantity{g.TempC, "°C"}}}},
-		{"ecc", section{{"total_uncorrectable_count", g.ECCErrors}}},
-		{"mem_usage", section{
-			{"total_vram", quantity{g.MemTotalMB, "MB"}},
-			{"used_vram", quantity{g.MemUsedMB, "MB"}},
-			{"free_vram", quantity{g.MemTotalMB - g.MemUsedMB, "MB"}},
-		}},
+	if n[0] == 0 {
+		return 0, 1, end, nil
 	}
+	if n[1] > 0 {
+		end = time.Now().Add(time.Duration(n[1]) * time.Second)
+	}
+	return time.Duration(n[0]) * time.Second, n[2], end, nil
 }
 
-func monitor(out io.Writer, gpus []fleet.GPU) {
-	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', tabwriter.AlignRight)
-	fmt.Fprintln(w, "GPU\tPOWER\tGPU_TEMP\tGFX_UTIL\tGFX_CLOCK\tMEM_CLOCK\tVRAM_USED\tVRAM_TOTAL\tSTATUS\t")
-	for _, g := range gpus {
-		fmt.Fprintf(w, "%d\t%d W\t%d °C\t%d %%\t%d MHz\t%d MHz\t%d MB\t%d MB\t%s\t\n",
-			g.Index, g.PowerW, g.TempC, g.Util, g.GFXClockMHz, g.MemClockMHz, g.MemUsedMB, g.MemTotalMB, g.Status)
+func usage(out io.Writer) error {
+	fmt.Fprint(out, "usage: amd-smi [command] [options]\n\nReads the GPUs that fake-gpu mocks.\n\n")
+	for _, c := range commands {
+		if c.name != "default" {
+			fmt.Fprintf(out, "    %-12s %s\n", c.name, c.help)
+		}
 	}
-	w.Flush()
+	_, err := fmt.Fprintln(out, "\nOptions of a command: amd-smi [command] -h")
+	return err
 }

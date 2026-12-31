@@ -1,116 +1,102 @@
-# fake-gpu chart values. Defaults give the DRA quick start on kind with the
-# dashboard, the real AMD exporter, Prometheus and Grafana.
-
-# ── Mock GPUs ───────────────────────────────────────────────────────────────
+# Install one release per cluster. Unknown keys are rejected by
+# values.schema.json, so a typo fails instead of being ignored.
 
 gpu:
-  # GPU profile: mi210, mi250x, mi300a, mi300x, mi325x, mi350x, mi355x
+  # A file name in profiles/, without .yaml.
   profile: mi300x
-  # Fixed schedulable topology: SPX or MI300X DPX/NPS2 (two 96-GiB partitions).
+  # SPX, or DPX to start every MI300X as two 96 GiB devices.
   partition: SPX
 
-# Host directory the agent renders sysfs, /dev, SMI state and CDI specs into.
+# Where the agent writes the mock sysfs, device nodes and libraries on the
+# node. dra.mockSysPath has to follow it.
 mockRootDir: /var/lib/fake-gpu
-
-# ── Node agent ──────────────────────────────────────────────────────────────
 
 image:
   repository: ghcr.io/mesutoezdil/fake-gpu
-  # Empty means the chart's appVersion.
-  tag: ""
+  tag: "" # the chart's appVersion
   pullPolicy: IfNotPresent
 
+# Placement of the agent, the device plugin and the exporter. The DRA driver
+# has its own copy under dra.kubeletPlugin.
 nodeSelector: {}
-
 tolerations:
   - operator: Exists
 
 api:
   port: 8080
 
-# The kind quick start maps this NodePort to localhost:8080.
+# The console on a node port. The API behind it always runs.
 dashboard:
   enabled: true
   nodePort: 30080
 
-# Write a line per fault transition into the node's real kernel log (dmesg).
-# Off by default: on a shared kernel (kind) the lines land in the host log.
+# Fault lines in the node's real kernel log.
 kernelLog:
   enabled: false
 
+# Mount the mock into every pod through containerd's NRI.
 nri:
-  # NRI injects GPU visibility into pods that don't request amd.com/gpu.
-  # Not needed for standard GPU scheduling: only for monitoring/debugging pods.
   enabled: false
 
-# Agent metrics for an external Prometheus Operator.
+# CUSE character devices that can be opened. Needs the fake-gpu-driver image.
+driverMock:
+  enabled: false
+
+# ServiceMonitor for the agent's own /metrics.
 prometheus:
   serviceMonitor:
     enabled: false
     interval: 15s
 
-# Optional native-open and libdrm capacity backend. Requires host CUSE.
-# Select the dedicated published driver image as described in the guide.
-driverMock:
-  enabled: false
-
-# ── Allocators: enable exactly one ──────────────────────────────────────────
-
-# DRA is the default allocator. For device-plugin mode set dra.enabled=false
-# and devicePlugin.enabled=true.
-# This installs the pinned upstream driver; no user image build is needed.
+# Allocator, choice one: AMD's DRA driver. The remaining keys are those of
+# charts/k8s-gpu-dra-driver.
 dra:
   enabled: true
   allowDefaultNamespace: false
+  mockSysPath: /var/lib/fake-gpu/sys
   image:
     repository: ghcr.io/mesutoezdil/amd-gpu-dra-driver
     tag: v1.0.0-fake.1
     pullPolicy: IfNotPresent
-  # Must equal mockRootDir + /sys.
-  mockSysPath: /var/lib/fake-gpu/sys
   kubeletPlugin:
-    # Match nodeSelector above when limiting the mock to particular nodes.
     nodeSelector: {}
+    tolerations:
+      - operator: Exists
+    containers:
+      init:
+        image: public.ecr.aws/docker/library/busybox:1.36
 
+# Allocator, choice two: AMD's device plugin, which serves amd.com/gpu.
 devicePlugin:
   enabled: false
-  image: rocm/k8s-device-plugin:latest
+  image: docker.io/rocm/k8s-device-plugin:1.31.0.12
   imagePullPolicy: IfNotPresent
 
-# ── Telemetry ───────────────────────────────────────────────────────────────
-
-# Real AMD exporter + GPU Agent, using the AMD SMI mock backend.
+# AMD's metrics exporter. With the device plugin it also decides which GPUs
+# are healthy enough to schedule.
 metricsExporter:
   enabled: true
-  # Metrics collection can exceed one second on emulated workers.
-  readinessTimeoutSeconds: 5
   image: ghcr.io/mesutoezdil/amd-device-metrics-exporter:v1.5.2-fake.1
   imagePullPolicy: IfNotPresent
+  # Raise it where the exporter runs under emulation.
+  readinessTimeoutSeconds: 5
   serviceMonitor:
     enabled: false
     interval: 15s
 
-# Standard Prometheus + Grafana, scraping the real AMD exporter.
-# For an external monitoring stack set monitoring.enabled=false.
+# Prometheus and Grafana without persistence. Both need metricsExporter.
 monitoring:
   enabled: true
   prometheus:
     image: docker.io/prom/prometheus:v3.15.0-distroless
     resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        memory: 512Mi
+      requests: {cpu: 100m, memory: 128Mi}
+      limits: {memory: 512Mi}
   grafana:
     enabled: true
     image: docker.io/grafana/grafana:13.2.3-distroless
-    adminPassword: amdmock
-    # kind maps this to localhost:3000; host port is configured separately.
     nodePort: 30300
+    adminPassword: fake-gpu
     resources:
-      requests:
-        cpu: 100m
-        memory: 256Mi
-      limits:
-        memory: 1Gi
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {memory: 1Gi}

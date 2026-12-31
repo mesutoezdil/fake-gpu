@@ -1,0 +1,46 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: gpu-service
+spec:
+  selector: {app: gpu-service}
+  ports:
+    - {port: 80, targetPort: 8000}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-service
+spec:
+  selector:
+    matchLabels: {app: gpu-service}
+  template:
+    metadata:
+      labels: {app: gpu-service}
+    spec:
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: app
+          image: public.ecr.aws/docker/library/python:3.13.18-slim-trixie
+          command: [python3, -u, /app/app.py]
+          env:
+            - name: FAKE_GPU_API
+              value: http://fake-gpu-metrics.fake-gpu:8080
+            - name: MODEL_GIB
+              value: "48"
+          ports:
+            - containerPort: 8000
+          readinessProbe:
+            httpGet: {path: /, port: 8000}
+            periodSeconds: 2
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+          volumeMounts:
+            - {name: app, mountPath: /app}
+            - {name: fake-gpu, mountPath: /var/lib/fake-gpu}
+      volumes:
+        - name: app
+          configMap: {name: gpu-service}
+        # The mock's libfakehip.so and its account of who holds device memory.
+        - name: fake-gpu
+          hostPath: {path: /var/lib/fake-gpu, type: Directory}

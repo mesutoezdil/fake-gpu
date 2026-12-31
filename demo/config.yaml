@@ -1,27 +1,13 @@
-# One configuration for kind port mappings AND Helm workloads.
-# Edit before creating the cluster; existing kind port mappings cannot change.
+# Values for demo/setup.sh. The kind block sets the host ports; every other key
+# belongs to charts/fake-gpu.
 kind:
   mockDashboardPort: 8080
   grafanaPort: 3000
 
-dashboard:
-  enabled: true
-  nodePort: 30080
-
-monitoring:
-  enabled: true
-  grafana:
-    enabled: true
-    nodePort: 30300
-    adminPassword: amdmock
-
-metricsExporter:
-  enabled: true
-
 gpu:
   profile: mi300x
 
-# Choose ONE allocator; the default is DRA.
+# Exactly one of the two allocators. setup.sh --allocator overrides this.
 dra:
   enabled: true
 devicePlugin:

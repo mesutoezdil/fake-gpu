@@ -38,6 +38,17 @@ class RunTest(unittest.TestCase):
     def test_unchecked_failure_returns_result(self):
         self.assertEqual(e2e.run(['sh', '-c', 'exit 4'], check=False).returncode, 4)
 
+    def test_does_not_wait_for_the_callers_stdin(self):
+        read, write = os.pipe()
+        saved = os.dup(0)
+        os.dup2(read, 0)
+        try:
+            self.assertEqual(e2e.run(['cat'], timeout=5).stdout, '')
+        finally:
+            os.dup2(saved, 0)
+            for fd in (read, write, saved):
+                os.close(fd)
+
     def test_timeout_is_a_command_error(self):
         with self.assertRaises(e2e.CommandError) as caught:
             e2e.run(['sleep', '5'], timeout=0.2)
@@ -143,9 +154,9 @@ class KubectlTest(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][-4:], ['-n', 'test-ns', '-f', '-'])
 
     def test_exec_places_container_before_command(self):
-        out = self.k.exec('ds/x', 'cat', '/f', namespace='amd-mock', container='agent').stdout
+        out = self.k.exec('ds/x', 'cat', '/f', namespace='fake-gpu', container='agent').stdout
         self.assertEqual(json.loads(out)['argv'],
-                         ['--context', 'kind-x', 'exec', '-n', 'amd-mock', 'ds/x', '-c', 'agent', '--', 'cat', '/f'])
+                         ['--context', 'kind-x', 'exec', '-n', 'fake-gpu', 'ds/x', '-c', 'agent', '--', 'cat', '/f'])
 
     def test_allocation_of_unallocated_claim_is_empty(self):
         with mock.patch.object(self.k, 'get', return_value={'status': {}}):
@@ -290,7 +301,7 @@ class GrafanaTest(unittest.TestCase):
                 grafana.query('expr')
 
     def test_basic_auth(self):
-        self.assertEqual(e2e.basic_auth('admin', 'amdmock'), 'Basic YWRtaW46YW1kbW9jaw==')
+        self.assertEqual(e2e.basic_auth('admin', 'fake-gpu'), 'Basic YWRtaW46ZmFrZS1ncHU=')
 
 
 class CommonShTest(unittest.TestCase):

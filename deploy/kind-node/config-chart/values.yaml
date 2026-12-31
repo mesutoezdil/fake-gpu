@@ -1,3 +1,4 @@
+# Host ports. Everything below shares its keys with charts/fake-gpu.
 kind:
   mockDashboardPort: 8080
   grafanaPort: 3000
@@ -9,3 +10,4 @@ monitoring:
   grafana:
     enabled: true
     nodePort: 30300
+    adminPassword: fake-gpu

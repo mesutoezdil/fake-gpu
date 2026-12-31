@@ -1,186 +1,131 @@
-//go:build dradiscovery
-
-// Command probe checks fake-gpu against the GPU discovery code in AMD's
-// DRA driver (github.com/ROCm/k8s-gpu-dra-driver/pkg/amdgpu), unmodified.
+// probe is the mock's side of the discovery check.
 //
-//	probe render <profile.yaml> <root>   render the mock sysfs tree under <root>
-//	probe check  <profile.yaml>          run AMD's discovery against /sys and
-//	                                     compare each device with the profile
+//	probe render PROFILE DIR    write the profile's tree to DIR
+//	probe check PROFILE         compare AMD's findings, JSON on stdin, with it
 //
-// AMD's code reads hardcoded /sys paths, so "check" must run with the
-// rendered tree mounted at /sys. test/container/dra_discovery/run.sh does that in a
-// private mount namespace, and builds this file in GOPATH mode so it can use
-// AMD's package without pulling in the driver's whole module (which needs a
-// newer Go and the Kubernetes dependency tree). The build tag keeps this file
-// out of "go build ./..." in module mode.
+// PARTITION_MODE selects SPX or DPX. Run it from the repository root.
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"log"
+	"maps"
 	"os"
-	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 	"github.com/mesutoezdil/fake-gpu/pkg/sysfs"
-
-	"github.com/ROCm/k8s-gpu-dra-driver/pkg/amdgpu"
 )
 
+// devices are GetAMDGPUs' results: attributes by sysfs device name.
+type devices map[string]map[string]any
+
 func main() {
+	log.SetFlags(0)
 	if len(os.Args) < 3 {
-		usage()
+		log.Fatal("usage: probe render PROFILE DIR | probe check PROFILE")
 	}
-	p := loadProfile(os.Args[2])
-	if mode := os.Getenv("PARTITION_MODE"); mode != "" {
-		var err error
-		p, err = profile.Partition(p, mode)
-		if err != nil {
-			fatalf("partition: %v", err)
-		}
+	slug := os.Args[2]
+	p, err := load(slug)
+	if err != nil {
+		log.Fatal(err)
 	}
-	switch os.Args[1] {
-	case "render":
-		if len(os.Args) != 4 {
-			usage()
-		}
+	if os.Args[1] == "render" {
 		if err := sysfs.New(p, os.Args[3]).Render(); err != nil {
-			fatalf("render: %v", err)
+			log.Fatal(err)
 		}
-	case "check":
-		if n := check(p); n > 0 {
-			fmt.Printf("FAIL: %d mismatch(es)\n", n)
-			os.Exit(1)
-		}
-		fmt.Println("PASS")
-	default:
-		usage()
+		return
 	}
+	var found devices
+	if err := json.NewDecoder(os.Stdin).Decode(&found); err != nil {
+		log.Fatalf("%s: AMD's discovery printed no result: %v", slug, err)
+	}
+	wrong := differences(expected(p), found)
+	for _, line := range wrong {
+		log.Printf("%s: %s", slug, line)
+	}
+	if len(wrong) > 0 {
+		os.Exit(1)
+	}
+	fmt.Printf("PASS: %s: AMD's discovery finds all %d devices of the profile, every field right\n", slug, len(found))
 }
 
-func check(p *profile.Profile) int {
-	fails := 0
-	failf := func(format string, a ...any) {
-		fails++
-		fmt.Printf("  FAIL "+format+"\n", a...)
+func load(slug string) (*profile.Profile, error) {
+	p, err := profile.Load("profiles/" + slug + ".yaml")
+	if err != nil {
+		return nil, err
 	}
+	mode := os.Getenv("PARTITION_MODE")
+	if mode == "" {
+		mode = "SPX"
+	}
+	return profile.Partition(p, mode)
+}
 
-	// The DRA chart's driver-init container loops until these exist.
-	for _, dir := range []string{"/sys/class/kfd", "/sys/module/amdgpu/drivers"} {
-		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-			failf("init container would wait forever: %s is not a directory", dir)
+// expected is what a node with these GPUs should report.
+func expected(p *profile.Profile) devices {
+	c := p.Card
+	want := devices{}
+	for i, d := range p.Devices {
+		// A partition besides the first is a platform device, not a PCI one.
+		name := d.BDF
+		if d.Slice > 0 {
+			name = fmt.Sprintf("amdgpu_xcp_%d", d.Index)
+		}
+		root, _ := p.Root(d.BDF)
+		slot, _, _ := strings.Cut(d.BDF, ".")
+		want[name] = map[string]any{
+			"card":                 d.Index,
+			"renderD":              d.RenderMinor,
+			"nodeId":               i + 1, // KFD node 0 is the CPU
+			"pciAddr":              d.BDF,
+			"kfdID":                slot + ":0", // shared by the partitions of a GPU
+			"pcieRoot":             root.ID,
+			"numaNode":             root.NUMA,
+			"deviceID":             fmt.Sprintf("0x%x", c.Device),
+			"productName":          strings.ReplaceAll(c.ProductName(), " ", "_"),
+			"driverVersion":        p.Software.Driver,
+			"computePartitionType": strings.ToLower(c.Partition.Compute),
+			"memoryPartitionType":  strings.ToLower(c.Partition.Memory),
+			"simdCount":            c.Compute.CUs * c.Compute.SIMDPerCU,
+			"simdPerCU":            c.Compute.SIMDPerCU,
+			"cuCount":              c.Compute.CUs,
+			"vramBytes":            c.Memory.VRAM,
 		}
 	}
+	return want
+}
 
-	got := amdgpu.GetAMDGPUs()
-	if len(got) != len(p.Devices) {
-		failf("AMD's discovery found %d devices, profile defines %d", len(got), len(p.Devices))
-	}
-
-	d := p.Card
-	// AMD's discovery turns the sysfs product_name into an attribute value
-	// with this replacer.
-	wantName := strings.NewReplacer(" ", "_", "(", "", ")", "").Replace(d.ProductName())
-
-	for _, dev := range p.Devices {
-		if !bdfRe.MatchString(dev.BDF) {
-			failf("%s: not a lowercase extended BDF; Kubernetes rejects it as pciBusID", dev.BDF)
-		}
-		key := dev.BDF
-		if dev.Slice > 0 {
-			key = fmt.Sprintf("amdgpu_xcp_%d", dev.Index)
-		}
-		g, ok := got[key]
-		if !ok {
-			failf("%s: not discovered", dev.BDF)
+// differences lists every device or field that is missing, extra or wrong.
+func differences(want, got devices) []string {
+	var out []string
+	for _, name := range union(want, got) {
+		w, g := want[name], got[name]
+		if w == nil || g == nil {
+			out = append(out, fmt.Sprintf("%s: in the profile %t, found by AMD %t", name, w != nil, g != nil))
 			continue
 		}
-		wantRoot, wantNUMA := rootComplex(p, dev.BDF)
-		if wantRoot == "" {
-			failf("%s: not listed under any pcie_topology root complex, so it gets no PCI device, NUMA node or pcieRoot", dev.BDF)
-		}
-		want := []struct {
-			key  string
-			want any
-		}{
-			{"pciAddr", dev.BDF},
-			{"card", dev.Index},
-			{"renderD", dev.RenderMinor},
-			{"deviceID", fmt.Sprintf("0x%04x", d.Device)},
-			{"productName", wantName},
-			{"driverVersion", p.Software.Driver},
-			{"cuCount", d.Compute.CUs},
-			{"simdCount", d.Compute.SIMDs},
-			{"vramBytes", d.Memory.VRAM},
-			{"numaNode", wantNUMA},
-			{"computePartitionType", strings.ToLower(d.Partition.Compute)},
-			{"memoryPartitionType", strings.ToLower(d.Partition.Memory)},
-		}
-		for _, w := range want {
-			if fmt.Sprint(g[w.key]) != fmt.Sprint(w.want) {
-				failf("%s: %s = %q, want %q", dev.BDF, w.key, fmt.Sprint(g[w.key]), fmt.Sprint(w.want))
+		for _, key := range union(w, g) {
+			if a, b := text(w[key]), text(g[key]); a != b {
+				out = append(out, fmt.Sprintf("%s %s: profile says %s, AMD reads %s", name, key, a, b))
 			}
 		}
-		root, err := pcieRoot(dev.BDF)
-		if err != nil {
-			failf("%s: pcieRoot: %v", dev.BDF, err)
-		} else if root != wantRoot {
-			failf("%s: pcieRoot = %q, want %q", dev.BDF, root, wantRoot)
-		}
-		fmt.Printf("  ok   %s card%v renderD%v %v cu=%v vram=%v numa=%v root=%s driver=%v\n",
-			dev.BDF, g["card"], g["renderD"], g["productName"], g["cuCount"],
-			g["vramBytes"], g["numaNode"], root, g["driverVersion"])
 	}
-	return fails
+	return out
 }
 
-// bdfRe is the format k8s.io/dynamic-resource-allocation/deviceattribute
-// accepts for the standard pciBusID attribute.
-var bdfRe = regexp.MustCompile(`^([0-9a-f]{4}):([0-9a-f]{2}):([0-9a-f]{2})\.([0-9a-f]{1})$`)
-
-// pcieRoot resolves the PCIe root the way
-// k8s.io/dynamic-resource-allocation/deviceattribute.GetPCIeRootAttributeByPCIBusID
-// does (that package needs Go 1.25+, so it is mirrored here): follow
-// /sys/bus/pci/devices/<BDF> and take the first element under /sys/devices.
-func pcieRoot(bdf string) (string, error) {
-	sysBusPath := filepath.Join("bus", "pci", "devices", bdf)
-	target, err := os.Readlink(filepath.Join("/sys", sysBusPath))
-	if err != nil {
-		return "", err
-	}
-	if !filepath.IsAbs(target) {
-		target = filepath.Clean(filepath.Join(filepath.Dir(sysBusPath), target))
-	}
-	if !strings.HasPrefix(target, filepath.Join("devices", "pci")) {
-		return "", fmt.Errorf("symlink target %q must start with devices/pci", target)
-	}
-	if filepath.Base(target) != bdf {
-		return "", fmt.Errorf("symlink target %q must end with %s", target, bdf)
-	}
-	return strings.Split(strings.TrimPrefix(target, "devices/"), "/")[0], nil
+func union[V any](a, b map[string]V) []string {
+	keys := maps.Clone(a)
+	maps.Copy(keys, b)
+	return slices.Sorted(maps.Keys(keys))
 }
 
-func rootComplex(p *profile.Profile, bdf string) (string, int) {
-	if rc, ok := p.Root(bdf); ok {
-		return rc.ID, rc.NUMA
+// text makes a value comparable with one that went through JSON.
+func text(v any) string {
+	if f, ok := v.(float64); ok {
+		return fmt.Sprintf("%.0f", f)
 	}
-	return "", -1
-}
-
-func loadProfile(path string) *profile.Profile {
-	p, err := profile.Load(path)
-	if err != nil {
-		fatalf("%v", err)
-	}
-	return p
-}
-
-func usage() {
-	fatalf("usage: probe render <profile.yaml> <root> | probe check <profile.yaml>")
-}
-
-func fatalf(format string, a ...any) {
-	fmt.Fprintf(os.Stderr, format+"\n", a...)
-	os.Exit(2)
+	return fmt.Sprint(v)
 }

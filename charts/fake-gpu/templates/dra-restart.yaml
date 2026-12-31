@@ -1,0 +1,84 @@
+{{- /*
+AMD's DRA driver looks for GPUs once, at startup, and a subchart's pod
+template cannot depend on gpu.profile. After an upgrade that changes the GPUs,
+this hook waits for the new agents and restarts the driver.
+*/}}
+{{- if and .Values.dra.enabled .Release.IsUpgrade }}
+{{- $agent := include "fake-gpu.fullname" . }}
+{{- $driver := printf "%s-kubeletplugin" (include "k8s-gpu-dra-driver.fullname" .Subcharts.dra) }}
+{{- $live := lookup "apps/v1" "DaemonSet" .Release.Namespace $agent }}
+{{- $running := dig "spec" "template" "metadata" "labels" "fake-gpu.amd.com/config" "" $live }}
+{{- if ne $running (include "fake-gpu.configHash" .) }}
+{{- $name := printf "%s-dra-restart" $agent }}
+{{- $kubectl := printf "registry.k8s.io/kubectl:v%s.%s.0" (regexFind "[0-9]+" .Capabilities.KubeVersion.Major) (regexFind "[0-9]+" .Capabilities.KubeVersion.Minor) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/hook: post-upgrade
+    helm.sh/hook-weight: "-1"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/hook: post-upgrade
+    helm.sh/hook-weight: "-1"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    resourceNames: [{{ $driver }}]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/hook: post-upgrade
+    helm.sh/hook-weight: "-1"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/hook: post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $name }}
+      {{- include "fake-gpu.placement" . | nindent 6 }}
+      initContainers:
+        - name: agents-ready
+          image: {{ $kubectl }}
+          args: [rollout, status, daemonset/{{ $agent }}, --timeout=240s]
+      containers:
+        - name: restart-driver
+          image: {{ $kubectl }}
+          args: [rollout, restart, daemonset/{{ $driver }}]
+{{- end }}
+{{- end }}

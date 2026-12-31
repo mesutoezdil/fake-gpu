@@ -1,0 +1,31 @@
+# Half of an eight-GPU node, then all of it. While half-node runs, whole-node
+# stays Pending. Device plugin; several-gpus-dra.yaml is the same with claims.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: half-node
+  labels: {step: first}
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: app
+      image: public.ecr.aws/docker/library/busybox:1.37.0
+      command: [sleep, infinity]
+      resources:
+        limits: {amd.com/gpu: 4}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: whole-node
+  labels: {step: second}
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: app
+      image: public.ecr.aws/docker/library/busybox:1.37.0
+      command: [sleep, infinity]
+      resources:
+        limits: {amd.com/gpu: 8}

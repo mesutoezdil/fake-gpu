@@ -1,8 +1,8 @@
-# Claim one mock GPU through DRA instead of the amd.com/gpu extended resource.
-# Requires AMD's DRA driver running against the mock; see docs/guides/dra.md.
+# One GPU through DRA. Each pod gets a claim of its own from the template it
+# names, and the claim goes away with the pod.
 #
 #   kubectl apply -f deploy/workloads/dra-claim.yaml
-#   kubectl logs dra-gpu-demo
+#   kubectl exec dra-gpu-demo -- ls -l /dev/kfd /dev/dri
 apiVersion: resource.k8s.io/v1
 kind: ResourceClaimTemplate
 metadata:
@@ -15,8 +15,7 @@ spec:
           exactly:
             deviceClassName: gpu.amd.com
 ---
-# Same request narrowed with a CEL selector on an attribute the driver
-# publishes. productName comes from the profile's product_name.
+# Any GPU of one model: name this template in the pod instead.
 apiVersion: resource.k8s.io/v1
 kind: ResourceClaimTemplate
 metadata:
@@ -38,15 +37,13 @@ metadata:
   name: dra-gpu-demo
 spec:
   restartPolicy: Never
-  terminationGracePeriodSeconds: 2
-  containers:
-    - name: demo
-      image: docker.io/busybox:1.36
-      # The DRA driver's CDI spec injects the allocated GPU's device nodes.
-      command: ["sh", "-c", "ls -l /dev/kfd /dev/dri/ && sleep 3600"]
-      resources:
-        claims:
-          - name: gpu
+  terminationGracePeriodSeconds: 1
   resourceClaims:
     - name: gpu
       resourceClaimTemplateName: amd-gpu
+  containers:
+    - name: app
+      image: public.ecr.aws/docker/library/busybox:1.37.0
+      command: [sleep, infinity]
+      resources:
+        claims: [{name: gpu}]

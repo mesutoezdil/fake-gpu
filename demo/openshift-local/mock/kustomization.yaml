@@ -1,0 +1,20 @@
+# What OpenShift needs changed in the rendered chart, which run.sh writes to
+# chart.yaml: one namespace, a service account that may use the privileged SCC,
+# and the node's own /dev in the device plugin, because CRI-O does not start a
+# container whose /dev has no null device.
+namespace: fake-gpu
+resources: [namespace.yaml, account.yaml, chart.yaml]
+patches:
+  - target: {kind: DaemonSet}
+    patch: |
+      - {op: add, path: /spec/template/spec/serviceAccountName, value: fake-gpu-node}
+  - target: {kind: DaemonSet, name: fake-gpu-device-plugin}
+    patch: |
+      kind: DaemonSet
+      metadata: {name: fake-gpu-device-plugin}
+      spec:
+        template:
+          spec:
+            volumes:
+              - name: dev
+                hostPath: {path: /dev, type: Directory}

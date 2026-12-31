@@ -6,13 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/containerd/nri/pkg/api"
 )
 
 func testPlugin() *plugin {
-	return newPlugin("/var/lib/fake-gpu", "/opt/fake-gpu", excludedNamespaces("kube-system", "amd-mock"))
+	return newPlugin("/var/lib/fake-gpu", "/opt/fake-gpu", excludedNamespaces("kube-system", "fake-gpu"))
 }
 
 func gpuContainer() *api.Container {
@@ -20,12 +21,12 @@ func gpuContainer() *api.Container {
 }
 
 func TestExcludedNamespaces(t *testing.T) {
-	got := excludedNamespaces(" kube-system, ,monitoring ,", "amd-mock")
-	want := map[string]bool{"amd-mock": true, "kube-system": true, "monitoring": true}
+	got := excludedNamespaces(" kube-system, ,monitoring ,", "fake-gpu")
+	want := map[string]bool{"fake-gpu": true, "kube-system": true, "monitoring": true}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("excludedNamespaces = %v, want %v", got, want)
 	}
-	if got := excludedNamespaces("", "amd-mock"); !reflect.DeepEqual(got, map[string]bool{"amd-mock": true}) {
+	if got := excludedNamespaces("", "fake-gpu"); !reflect.DeepEqual(got, map[string]bool{"fake-gpu": true}) {
 		t.Fatalf("empty list must still exclude the release namespace, got %v", got)
 	}
 }
@@ -37,7 +38,7 @@ func TestCreateContainerSkips(t *testing.T) {
 		pod  *api.PodSandbox
 		ctr  *api.Container
 	}{
-		{"release namespace", &api.PodSandbox{Namespace: "amd-mock"}, gpuContainer()},
+		{"release namespace", &api.PodSandbox{Namespace: "fake-gpu"}, gpuContainer()},
 		{"excluded namespace", &api.PodSandbox{Namespace: "kube-system"}, gpuContainer()},
 		{"opt-out annotation", &api.PodSandbox{Namespace: "default", Annotations: map[string]string{"fake-gpu.amd.com/inject": "false"}}, gpuContainer()},
 		{"no GPU and no annotation", &api.PodSandbox{Namespace: "default"}, &api.Container{Name: "app"}},
@@ -53,14 +54,20 @@ func TestCreateContainerSkips(t *testing.T) {
 	}
 }
 
+// mounts maps each destination to "source mode". Nothing may be mounted below
+// /sys: a node without amdgpu lacks the directories and the runtime cannot
+// create them there, so the container would not start.
 func mounts(t *testing.T, adj *api.ContainerAdjustment) map[string]string {
 	t.Helper()
 	m := map[string]string{}
 	for _, mount := range adj.Mounts {
-		if !reflect.DeepEqual(mount.Options, []string{"rbind", "ro"}) || mount.Type != "bind" {
-			t.Fatalf("mount %v is not a read-only bind", mount)
+		if mount.Type != "bind" || len(mount.Options) != 2 || mount.Options[0] != "rbind" {
+			t.Fatalf("mount %v is not a bind", mount)
 		}
-		m[mount.Destination] = mount.Source
+		if strings.HasPrefix(mount.Destination, "/sys/") {
+			t.Errorf("mount over %s keeps the container from starting", mount.Destination)
+		}
+		m[mount.Destination] = mount.Source + " " + mount.Options[1]
 	}
 	return m
 }
@@ -82,19 +89,14 @@ func TestCreateContainerInjectsOverlayForAllocatedGPU(t *testing.T) {
 		if err != nil || adj == nil {
 			t.Fatalf("%s: CreateContainer = %v, %v; want an adjustment", path, adj, err)
 		}
-		wantMounts := map[string]string{
-			"/opt/fake-gpu":      "/var/lib/fake-gpu",
-			"/sys/class/kfd":     "/var/lib/fake-gpu/sys/class/kfd",
-			"/sys/module/amdgpu": "/var/lib/fake-gpu/sys/module/amdgpu",
-		}
+		wantMounts := map[string]string{"/opt/fake-gpu": "/var/lib/fake-gpu ro"}
 		if got := mounts(t, adj); !reflect.DeepEqual(got, wantMounts) {
 			t.Errorf("%s: mounts = %v, want %v", path, got, wantMounts)
 		}
 		wantEnv := map[string]string{
-			"LD_LIBRARY_PATH":       "/opt/fake-gpu/driver/usr/lib64",
-			"MOCK_AMDSMI_STATE_DIR": "/opt/fake-gpu/smi",
-			"FAKE_GPU_STATE_DIR":    "/opt/fake-gpu",
-			"FAKE_GPU":              "1",
+			"LD_LIBRARY_PATH":    "/opt/fake-gpu/driver/usr/lib64",
+			"FAKE_GPU_STATE_DIR": "/opt/fake-gpu",
+			"FAKE_GPU":           "1",
 		}
 		if got := env(adj); !reflect.DeepEqual(got, wantEnv) {
 			t.Errorf("%s: env = %v, want %v", path, got, wantEnv)
@@ -135,8 +137,36 @@ func TestCreateContainerInjectsDevicesForAnnotation(t *testing.T) {
 			t.Errorf("device %d = %v, want %s", i, d, want)
 		}
 	}
-	if len(mounts(t, adj)) != 3 {
-		t.Errorf("annotated container must also get the overlay mounts")
+	if got := mounts(t, adj); !reflect.DeepEqual(got, map[string]string{"/opt/fake-gpu": p.overlayHostPath + " ro"}) {
+		t.Errorf("annotated container has mounts %v", got)
+	}
+	// ROCr reads any value that is not a list of indexes as "no GPU".
+	if v, set := env(adj)["ROCR_VISIBLE_DEVICES"]; set {
+		t.Errorf("ROCR_VISIBLE_DEVICES = %q hides the GPUs", v)
+	}
+}
+
+// HIP clients write their usage below hip/; the rest stays read-only.
+func TestOnlyHIPDirectoryIsWritable(t *testing.T) {
+	p := testPlugin()
+	p.overlayHostPath = t.TempDir()
+	if err := os.Mkdir(filepath.Join(p.overlayHostPath, "hip"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	adj, _, err := p.CreateContainer(context.Background(), &api.PodSandbox{Namespace: "default"}, gpuContainer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"/opt/fake-gpu":     p.overlayHostPath + " ro",
+		"/opt/fake-gpu/hip": p.overlayHostPath + "/hip rw",
+	}
+	if got := mounts(t, adj); !reflect.DeepEqual(got, want) {
+		t.Errorf("mounts = %v, want %v", got, want)
+	}
+	// The overlay covers its own hip directory unless it is mounted first.
+	if adj.Mounts[0].Destination != "/opt/fake-gpu" {
+		t.Errorf("mount order %v", adj.Mounts)
 	}
 }
 

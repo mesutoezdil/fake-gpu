@@ -5,9 +5,9 @@ import (
 	"strings"
 )
 
-// slices is the number of schedulable compute partitions per card for each
+// startupModes is the number of schedulable compute partitions per card for each
 // startup mode. Only MI300X DPX (with NPS2 memory) is modelled beyond SPX.
-var slices = map[string]int{"SPX": 1, "DPX": 2}
+var startupModes = map[string]int{"SPX": 1, "DPX": 2}
 
 // Partition returns the profile a node reports when its cards boot in mode.
 //
@@ -18,7 +18,7 @@ var slices = map[string]int{"SPX": 1, "DPX": 2}
 // allocation see; there is no execution or isolation behind it.
 func Partition(p *Profile, mode string) (*Profile, error) {
 	mode = strings.ToUpper(mode)
-	n, ok := slices[mode]
+	n, ok := startupModes[mode]
 	if !ok {
 		return nil, fmt.Errorf("invalid partition mode %q: use SPX or DPX", mode)
 	}
@@ -42,6 +42,13 @@ func Partition(p *Profile, mode string) (*Profile, error) {
 	c.Memory.VisibleVRAM /= uint64(n)
 	c.Compute.CUs /= uint32(n)
 	c.Compute.SIMDs /= uint32(n)
+	c.Compute.StreamProcessors /= uint32(n)
+	c.Compute.Arrays /= uint32(n)
+	// KFD hands each node its share of the SDMA engines and calls the first
+	// two PCIe engines, the rest xGMI (kfd_get_num_sdma_engines).
+	sdma := (c.Compute.SDMAEngines + c.Compute.SDMAXGMIEngines) / uint32(n)
+	c.Compute.SDMAEngines = min(sdma, 2)
+	c.Compute.SDMAXGMIEngines = sdma - c.Compute.SDMAEngines
 	c.Compute.XCCs /= uint32(n)
 	c.Power.Socket /= uint32(n)
 	c.Power.DefaultCap /= uint32(n)
@@ -54,9 +61,36 @@ func Partition(p *Profile, mode string) (*Profile, error) {
 			d.Index = len(out.Devices)
 			d.RenderMinor = 128 + d.Index
 			d.Slice = s
-			d.UUID = fmt.Sprintf("%s-part%d", card.UUID, s)
+			d.UUID = uuid(c.Device, card.UniqueID, uint8(s))
 			out.Devices = append(out.Devices, d)
 		}
 	}
 	return &out, nil
+}
+
+// ComputeMode is a compute partition mode and the devices it makes of a card.
+type ComputeMode struct {
+	Name   string
+	Slices int
+}
+
+// ComputeModes lists the modes amdgpu accepts for the card's XCC count, by
+// the rules of __is_valid_mode in aqua_vanjaram.c. Cards with one XCC, such
+// as MI210 and MI250X, cannot be partitioned.
+func (c *Card) ComputeModes() []ComputeMode {
+	n := int(c.Compute.XCCs) * max(startupModes[c.Partition.Compute], 1) // Partition splits the XCCs
+	modes := []ComputeMode{{"SPX", 1}}
+	if n <= 1 {
+		return modes
+	}
+	if n%4 == 0 {
+		modes = append(modes, ComputeMode{"DPX", 2})
+	}
+	if n%3 == 0 {
+		modes = append(modes, ComputeMode{"TPX", 3})
+	}
+	if n/4 >= 2 {
+		modes = append(modes, ComputeMode{"QPX", 4})
+	}
+	return append(modes, ComputeMode{"CPX", n})
 }

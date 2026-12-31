@@ -3,12 +3,15 @@ package console
 import (
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/cdi"
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
@@ -91,8 +94,7 @@ func TestActions(t *testing.T) {
 			t.Fatalf("recover after %s: %+v", action, g)
 		}
 	}
-	// Scripts call actions with GET as well.
-	if g := x.gpu("GET", "/api/actions/overheat?gpu=1&temp=99"); g.TempC != 99 {
+	if g := x.gpu("POST", "/api/actions/overheat?gpu=1&temp=99"); g.TempC != 99 {
 		t.Fatal(g)
 	}
 	if g := x.gpu("POST", "/api/actions/idle?gpu=1"); g.Status != fleet.Healthy {
@@ -110,14 +112,8 @@ func TestActions(t *testing.T) {
 			t.Fatalf("repeated busy did not publish utilization %s", util)
 		}
 	}
-	if g := x.gpu("POST", "/api/actions/busy?gpu=3&util=400&mem=-1"); g.Util != 85 || g.MemUsedMB != g.MemTotalMB*70/100 {
-		t.Fatalf("out of range parameters fall back to defaults: %+v", g)
-	}
-	if g := x.gpu("POST", "/api/actions/ecc-error?gpu=4&count=-2"); g.ECCErrors != 1 {
-		t.Fatal(g)
-	}
-	if g := x.gpu("POST", "/api/actions/retire-page?gpu=5&count=5000"); g.RetiredPages != 1 {
-		t.Fatalf("a count past the bad page limit counts one: %+v", g)
+	if g := x.gpu("POST", "/api/actions/busy?gpu=3"); g.Util != 85 || g.MemUsedMB != g.MemTotalMB*70/100 {
+		t.Fatalf("busy without parameters: %+v", g)
 	}
 	if g := x.gpu("POST", "/api/actions/retire-page?gpu=6&count=1024"); g.RetiredPages != 1024 {
 		t.Fatal(g)
@@ -134,6 +130,96 @@ func TestActions(t *testing.T) {
 	}
 	x.do("POST", "/api/actions/crash?gpu=99", "", 404)
 	x.do("POST", "/api/actions/typo?gpu=0", "", 404)
+}
+
+func TestOnlySameOriginPostsChangeState(t *testing.T) {
+	x := setup(t, "SPX", false)
+	before, _ := x.fleet.All()
+	unchanged := func(what string) {
+		t.Helper()
+		if after, _ := x.fleet.All(); len(after) != len(before) || after[2] != before[2] {
+			t.Fatalf("%s changed the fleet", what)
+		}
+	}
+	for _, url := range []string{
+		"/api/actions/crash?gpu=2", "/api/workloads/start?gpu=2&lease=a", "/api/profiles/switch?profile=mi250x",
+		"/api/profiles/switch-tray?gpu=2&profile=mi210", "/api/partitions/set?mode=CPX",
+	} {
+		x.do("GET", url, "", 405)
+		x.do("HEAD", url, "", 405)
+		unchanged("GET " + url)
+	}
+	for _, c := range []struct {
+		site, origin string
+		code         int
+	}{
+		{"cross-site", "http://evil.example", 403},
+		{"same-site", "", 403},
+		{"", "http://evil.example", 403},
+		{"", "null", 403},
+		{"", "http://example.com", 200}, // the host httptest requests go to
+		{"same-origin", "http://proxy.example", 200},
+	} {
+		for method, url := range map[string]string{"POST": "/api/actions/throttle?gpu=2", "PATCH": "/api/gpus/2"} {
+			r := httptest.NewRequest(method, url, strings.NewReader(`{"power_w":1}`))
+			r.Header.Set("Sec-Fetch-Site", c.site)
+			r.Header.Set("Origin", c.origin)
+			rec := httptest.NewRecorder()
+			x.srv.ServeHTTP(rec, r)
+			if rec.Code != c.code {
+				t.Fatalf("%s from %+v: HTTP %d", method, c, rec.Code)
+			}
+			if c.code != 200 {
+				unchanged(method)
+			}
+		}
+	}
+}
+
+func TestInvalidParametersChangeNothing(t *testing.T) {
+	x := setup(t, "SPX", false)
+	before, _ := x.fleet.Get(0)
+	for _, call := range []string{
+		"actions/busy?util=-5", "actions/busy?util=NaN", "actions/busy?util=101", "actions/busy?util=", "actions/busy?util=1e2",
+		"actions/busy?utill=20", "actions/busy?mem=200", "actions/busy?util=20;mem=5", "actions/crash?force=1",
+		"actions/ecc-error?count=0", "actions/ecc-error?count=-1", "actions/ecc-error?count=4611686018427387904",
+		"actions/retire-page?count=zz", "actions/retire-page?count=1025", "actions/overheat?temp=NaN", "actions/overheat?temp=999",
+		"workloads/start?lease=a&util=150", "workloads/start?lease=a&util=-5", "workloads/start?lease=a&utl=20",
+	} {
+		x.do("POST", "/api/"+call+"&gpu=0", "", 400)
+		if after, _ := x.fleet.Get(0); after != before {
+			t.Fatalf("%s changed the GPU: %+v", call, after)
+		}
+	}
+	if g := x.gpu("POST", "/api/workloads/start?gpu=0&lease=b&util=20"); g.TargetUtil != 20 {
+		t.Fatalf("a refused workload still counts: %+v", g)
+	}
+}
+
+// The dashboard's buttons toggle a fault; set=1 does not.
+func TestSetFaults(t *testing.T) {
+	x := setup(t, "SPX", false)
+	for action, want := range map[string]fleet.Status{
+		"crash": fleet.Crashed, "overheat": fleet.Overheating, "ecc-error": fleet.ECCError,
+		"throttle": fleet.Throttling, "retire-page": fleet.PageRetired, "xgmi-down": fleet.XGMIDown,
+	} {
+		url := "/api/actions/" + action + "?gpu=0"
+		for _, set := range []string{"", "&set=1", "&set=1"} {
+			if g := x.gpu("POST", url+set); g.Status != want {
+				t.Fatalf("%s%s: %s", action, set, g.Status)
+			}
+		}
+		if g := x.gpu("POST", url); g.Status != fleet.Healthy {
+			t.Fatalf("%s no longer toggles: %s", action, g.Status)
+		}
+	}
+	x.gpu("POST", "/api/actions/retire-page?gpu=0&count=2")
+	if g := x.gpu("POST", "/api/actions/retire-page?gpu=0&count=4&set=1"); g.RetiredPages != 4 {
+		t.Fatalf("%d pages, want exactly 4", g.RetiredPages)
+	}
+	if g := x.gpu("POST", "/api/actions/overheat?gpu=1&temp=99&set=1"); g.TempC != 99 {
+		t.Fatal(g)
+	}
 }
 
 func TestSyncFailureIsReported(t *testing.T) {
@@ -179,7 +265,7 @@ func TestGPUResource(t *testing.T) {
 		System fleet.System `json:"system"`
 		Trays  []fleet.Tray `json:"trays"`
 	}
-	if err := json.Unmarshal([]byte(x.do("GET", "/api/gpus", "", 200)), &all); err != nil || len(all.GPUs) != 8 || len(all.Trays) != 1 || all.System.Node != "mock-node" {
+	if err := json.Unmarshal([]byte(x.do("GET", "/api/gpus", "", 200)), &all); err != nil || len(all.GPUs) != 8 || len(all.Trays) != 1 || all.System.Node != "fake-gpu-node" {
 		t.Fatalf("%v %+v", err, all)
 	}
 }
@@ -249,7 +335,7 @@ func TestMetricsAndHealth(t *testing.T) {
 	for _, line := range []string{
 		`gpu_temperature{gpu_id="0",card_model="AMD Instinct MI300X",pci_bdf="0000:05:00.0"} 49`,
 		`gpu_total_vram{gpu_id="0",card_model="AMD Instinct MI300X",pci_bdf="0000:05:00.0"} 206158430208`,
-		`gpu_clock{gpu_id="0",card_model="AMD Instinct MI300X",clock_type="mem"} 1300`,
+		`gpu_clock{gpu_id="0",card_model="AMD Instinct MI300X",clock_type="mem"} 900`,
 		`gpu_xgmi_link_up{gpu_id="1",card_model="AMD Instinct MI300X"} 0`,
 		`gpu_xgmi_link_up{gpu_id="0",card_model="AMD Instinct MI300X"} 0`,
 		`gpu_retired_pages{gpu_id="2",card_model="AMD Instinct MI300X"} 3`,
@@ -273,11 +359,28 @@ func TestMetricsAndHealth(t *testing.T) {
 	}
 }
 
+// MI210 cards are bridged in fours; a cut cable says nothing of the other four.
+func TestLinkMetricStaysInTheHive(t *testing.T) {
+	x := setup(t, "SPX", false)
+	x.do("POST", "/api/profiles/switch?profile=mi210", "", 200)
+	x.gpu("POST", "/api/actions/xgmi-down?gpu=1")
+	text := x.do("GET", "/metrics", "", 200)
+	for gpu := range 8 {
+		up := 0
+		if gpu > 3 {
+			up = 1
+		}
+		if line := fmt.Sprintf(`gpu_xgmi_link_up{gpu_id="%d",card_model="AMD Instinct MI210"} %d`, gpu, up); !strings.Contains(text, line+"\n") {
+			t.Errorf("metrics lack %s", line)
+		}
+	}
+}
+
 func TestMetricsEscapeCustomIdentity(t *testing.T) {
 	x := setup(t, "SPX", false)
-	x.do("PATCH", "/api/gpus/0", `{"name":"custom \"gpu\"\\lab\ncard"}`, 200)
+	x.do("PATCH", "/api/gpus/0", `{"name":"custom \"gpu\"\\lab"}`, 200)
 	text := x.do("GET", "/metrics", "", 200)
-	want := `gpu_temperature{gpu_id="0",card_model="custom \"gpu\"\\lab\ncard",pci_bdf="0000:05:00.0"} 49` + "\n"
+	want := `gpu_temperature{gpu_id="0",card_model="custom \"gpu\"\\lab",pci_bdf="0000:05:00.0"} 49` + "\n"
 	if !strings.Contains(text, want) || strings.Count(text, "\n") != 8*12 {
 		t.Fatalf("custom identity broke metric exposition:\n%s", text)
 	}
@@ -336,6 +439,52 @@ func TestWorkloadLeasesPreserveOtherCommands(t *testing.T) {
 	}
 }
 
+func TestWorkloadLeaseKeepsFaults(t *testing.T) {
+	x := setup(t, "SPX", false)
+	x.do("POST", "/api/actions/retire-page?gpu=0&count=2", "", 200)
+	x.do("POST", "/api/workloads/start?gpu=0&lease=job", "", 200)
+	x.do("POST", "/api/actions/ecc-error?gpu=0&count=7", "", 200)
+	g := x.gpu("POST", "/api/workloads/idle?gpu=0&lease=job")
+	if g.Status != fleet.ECCError || g.ECCErrors != 7 || g.RetiredPages != 2 || g.TargetUtil != 0 {
+		t.Fatalf("the lease took the faults with it: %+v", g)
+	}
+}
+
+// A client that was killed never releases its lease.
+func TestLostLeasesEndWithTheirLoad(t *testing.T) {
+	for _, reset := range []string{
+		"/api/actions/recover?gpu=3", "/api/actions/idle?gpu=3", "/api/actions/crash?gpu=3",
+		"/api/profiles/switch?profile=mi210", "/api/profiles/switch-tray?gpu=0&profile=mi210", "/api/partitions/set?mode=SPX",
+	} {
+		x := setup(t, "SPX", false)
+		x.do("POST", "/api/workloads/start?gpu=3&lease=dead&util=90", "", 200)
+		x.do("POST", reset, "", 200)
+		if strings.Contains(reset, "crash") {
+			x.do("POST", "/api/actions/crash?gpu=3", "", 200)
+		}
+		x.do("POST", "/api/workloads/start?gpu=3&lease=new&util=20", "", 200)
+		if g := x.gpu("POST", "/api/workloads/idle?gpu=3&lease=dead"); g.TargetUtil != 20 {
+			t.Fatalf("after %s the dead lease still counts: %+v", reset, g)
+		}
+	}
+	x := setup(t, "SPX", false)
+	x.do("POST", "/api/profiles/switch?profile=mi250x", "", 200)
+	x.do("POST", "/api/workloads/start?gpu=12&lease=job", "", 200)
+	x.do("POST", "/api/profiles/switch?profile=mi210", "", 200)
+	x.do("POST", "/api/workloads/idle?gpu=12&lease=job", "", 200)
+}
+
+func TestPatchedCrashEndsWorkloads(t *testing.T) {
+	x := setup(t, "SPX", false)
+	x.do("POST", "/api/workloads/start?gpu=0&lease=dead&util=90", "", 200)
+	x.do("PATCH", "/api/gpus/0", `{"status":"crashed"}`, 200)
+	x.do("PATCH", "/api/gpus/0", `{"status":"healthy"}`, 200)
+	x.do("POST", "/api/workloads/start?gpu=0&lease=new&util=20", "", 200)
+	if g, _ := x.fleet.Get(0); g.TargetUtil != 20 {
+		t.Fatalf("the workload survived the crash: %+v", g)
+	}
+}
+
 func TestProfileSwitchUpdatesCDI(t *testing.T) {
 	x := setup(t, "SPX", true)
 	path := filepath.Join(t.TempDir(), "amd.json")
@@ -371,5 +520,44 @@ func TestTickRetriesFailedFaultSync(t *testing.T) {
 	path := filepath.Join(x.srv.tree.Root(), "sys/module/amdgpu/drivers/pci:amdgpu/0000:05:00.0")
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("failed crash was not reconciled: %v", err)
+	}
+}
+
+func TestSlowClientsDoNotBlockOthers(t *testing.T) {
+	for name, slow := range map[string]func(net.Conn){
+		"unfinished body": func(c net.Conn) {
+			fmt.Fprint(c, "PATCH /api/gpus/0 HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{")
+		},
+		"unread replies": func(c net.Conn) {
+			c.SetWriteDeadline(time.Now().Add(time.Second))
+			for {
+				if _, err := fmt.Fprint(c, "GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n"); err != nil {
+					return
+				}
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(setup(t, "SPX", false).srv)
+			defer server.Close()
+			conn, err := net.Dial("tcp", server.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			slow(conn)
+			time.Sleep(100 * time.Millisecond)
+			client := &http.Client{Timeout: 2 * time.Second}
+			for _, path := range []string{"/healthz", "/api/system"} {
+				reply, err := client.Get(server.URL + path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				reply.Body.Close()
+				if reply.StatusCode != http.StatusOK {
+					t.Fatalf("%s: HTTP %d", path, reply.StatusCode)
+				}
+			}
+		})
 	}
 }

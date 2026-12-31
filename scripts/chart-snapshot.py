@@ -1,74 +1,91 @@
 #!/usr/bin/env python3
-"""Render the chart under many value sets and print a normalized snapshot.
+"""Print every object a chart renders, under many value sets, as sorted JSON.
 
-    scripts/chart-snapshot.py CHART > snapshot.json
+    scripts/chart-snapshot.py charts/fake-gpu > before.json
 
-Resources are keyed by kind, namespace and name with template source
-comments dropped, so two snapshots are equal exactly when the charts render
-the same objects, whatever template files they come from.
+Two charts that print the same text install the same objects, however their
+templates are organised. Value sets a chart must reject are included with the
+message it rejects them with. Needs Helm and PyYAML.
 """
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import yaml
 
-PROFILES = ['mi210', 'mi250x', 'mi300a', 'mi300x', 'mi325x', 'mi350x', 'mi355x']
+PROFILES = Path(__file__).resolve().parent.parent / 'profiles'
+PLUGIN = ['dra.enabled=false', 'devicePlugin.enabled=true']
 CASES = {
-    'default': [],
-    'device-plugin': ['--set', 'dra.enabled=false', '--set', 'devicePlugin.enabled=true'],
-    'no-monitoring': ['--set', 'monitoring.enabled=false'],
-    'no-exporter': ['--set', 'monitoring.enabled=false', '--set', 'metricsExporter.enabled=false'],
-    'no-dashboards': ['--set', 'dashboard.enabled=false', '--set', 'monitoring.grafana.enabled=false'],
-    'service-monitors': ['--set', 'prometheus.serviceMonitor.enabled=true', '--set', 'metricsExporter.serviceMonitor.enabled=true'],
-    'driver-mock': ['--set', 'driverMock.enabled=true'],
-    'kernel-log-nri': ['--set', 'kernelLog.enabled=true', '--set', 'nri.enabled=true'],
-    'dpx': ['--set', 'gpu.partition=DPX'],
-    'custom-root': ['--set-string', 'nodeSelector.mock=true', '--set-string', 'dra.kubeletPlugin.nodeSelector.mock=true',
-                    '--set', 'mockRootDir=/custom/mock', '--set', 'dra.mockSysPath=/custom/mock/sys'],
-    'image-overrides': ['--set', 'image.repository=local/x', '--set', 'image.tag=t', '--set', 'image.pullPolicy=Never',
-                        '--set', 'metricsExporter.image=local/e:t', '--set', 'metricsExporter.readinessTimeoutSeconds=10'],
-    'old-values': ['--set', 'metricsExporter.readinessTimeoutSeconds=null', '--set', 'gpu.partition=null'],
-    'renamed-release': ['--set', 'fullnameOverride=other'],
-    **{'profile-' + p: ['--set', 'gpu.profile=' + p] for p in PROFILES},
+    'defaults': [],
+    'device plugin': PLUGIN,
+    'no allocator': ['dra.enabled=false'],
+    'DPX': ['gpu.partition=DPX'],
+    'NRI': ['nri.enabled=true'],
+    'kernel log': ['kernelLog.enabled=true'],
+    'driver mock': ['driverMock.enabled=true'],
+    'driver mock, device plugin': [*PLUGIN, 'driverMock.enabled=true'],
+    'no dashboard': ['dashboard.enabled=false'],
+    'no Grafana': ['monitoring.grafana.enabled=false'],
+    'no dashboards': ['dashboard.enabled=false', 'monitoring.grafana.enabled=false'],
+    'no monitoring': ['monitoring.enabled=false'],
+    'no telemetry': ['monitoring.enabled=false', 'metricsExporter.enabled=false'],
+    'service monitors': ['monitoring.enabled=false', 'metricsExporter.serviceMonitor.enabled=true',
+                         'prometheus.serviceMonitor.enabled=true'],
+    'custom root': ['mockRootDir=/srv/gpu', 'dra.mockSysPath=/srv/gpu/sys'],
+    'custom images': ['image.repository=example.test/agent', 'image.tag=t1', 'image.pullPolicy=Always',
+                      'dra.image.repository=example.test/dra', 'dra.image.tag=t2',
+                      'metricsExporter.image=example.test/exporter:t3',
+                      'monitoring.prometheus.image=example.test/prometheus:t4',
+                      'monitoring.grafana.image=example.test/grafana:t5'],
+    'custom ports': ['api.port=9999', 'dashboard.nodePort=31080', 'monitoring.grafana.nodePort=31300'],
+    'node selector': ['nodeSelector.pool=gpu', 'dra.kubeletPlugin.nodeSelector.pool=gpu'],
+    **{'profile ' + p.stem: ['gpu.profile=' + p.stem] for p in sorted(PROFILES.glob('*.yaml'))},
 }
-INVALID = {
-    'dra-and-plugin': ['--set', 'devicePlugin.enabled=true'],
-    'monitoring-without-exporter': ['--set', 'metricsExporter.enabled=false'],
-    'real-sys': ['--set', 'dra.mockSysPath=/sys'],
-    'selector-mismatch': ['--set-string', 'nodeSelector.mock=true'],
-    'bad-partition': ['--set', 'gpu.partition=CPX'],
-    'dpx-wrong-profile': ['--set', 'gpu.partition=DPX', '--set', 'gpu.profile=mi210'],
+REJECTED = {
+    'two allocators': ['devicePlugin.enabled=true'],
+    'DPX on another profile': ['gpu.partition=DPX', 'gpu.profile=mi210'],
+    'sysfs root mismatch': ['mockRootDir=/srv/gpu'],
+    'node selector mismatch': ['nodeSelector.pool=gpu'],
+    'monitoring without exporter': ['metricsExporter.enabled=false'],
 }
 
 
-def render(chart, args):
-    return subprocess.run(['helm', 'template', 'fake-gpu', chart, '-n', 'amd-mock', *args],
-                          capture_output=True, text=True, check=False)
+def render(chart, values, release='fake-gpu'):
+    command = ['helm', 'template', release, chart, '--namespace', 'fake-gpu', '--kube-version', '1.37.0']
+    for value in values:
+        command += ['--set', value]
+    return subprocess.run(command, capture_output=True, text=True, check=False)
+
+
+def objects(result, case):
+    if result.returncode:
+        sys.exit(f'{case}: {result.stderr.strip()}')
+    found = {}
+    for item in filter(None, yaml.safe_load_all(result.stdout)):
+        meta = item['metadata']
+        key = '/'.join([item['kind'], meta.get('namespace', ''), meta['name']])
+        if key in found:
+            sys.exit(f'{case}: {key} rendered twice')
+        found[key] = item
+    return found
 
 
 def main():
+    if len(sys.argv) != 2:
+        sys.exit('usage: chart-snapshot.py CHART')
     chart = sys.argv[1]
-    snapshot = {}
-    for case, args in CASES.items():
-        result = render(chart, args)
-        if result.returncode:
-            raise SystemExit(f'{case}: {result.stderr}')
-        objects = {}
-        for doc in yaml.safe_load_all(result.stdout):
-            if not doc:
-                continue
-            key = '/'.join([doc['kind'], doc['metadata'].get('namespace', ''), doc['metadata']['name']])
-            assert key not in objects, f'{case}: duplicate {key}'
-            objects[key] = doc
-        snapshot[case] = objects
-    for case, args in INVALID.items():
-        result = render(chart, args)
+    snapshot = {case: objects(render(chart, values), case) for case, values in CASES.items()}
+    snapshot['renamed release'] = objects(render(chart, [], 'other'), 'renamed release')
+    for case, values in REJECTED.items():
+        result = render(chart, values)
         if not result.returncode:
-            raise SystemExit(f'{case}: invalid values rendered')
-        message = [line for line in result.stderr.splitlines() if 'error' in line.lower()]
-        snapshot['invalid-' + case] = message[-1].split(': ')[-1] if message else result.stderr
+            sys.exit(f'{case}: the chart accepted {values}')
+        # Keep the chart's own message; Helm puts template positions before it.
+        message = next(line for line in result.stderr.splitlines() if line.startswith('Error: '))
+        snapshot[case] = {'error': message.rsplit('): ', 1)[-1]}
     json.dump(snapshot, sys.stdout, indent=1, sort_keys=True)
+    print()
 
 
 if __name__ == '__main__':

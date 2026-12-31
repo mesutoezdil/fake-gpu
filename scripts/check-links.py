@@ -1,79 +1,86 @@
 #!/usr/bin/env python3
-"""Check relative links and anchors in every tracked Markdown file.
+"""Report broken relative links and heading anchors in tracked Markdown files.
 
-    scripts/check-links.py
+Anchors follow GitHub's rules:
 
-Links are checked the way GitHub renders them: relative to the file, with
-anchors matched against GitHub's heading slugs. External URLs are skipped.
+>>> anchor('4. (Optional) Use `amd-smi` & friends', {})
+'4-optional-use-amd-smi--friends'
+>>> seen = {}; anchor('Verify', seen), anchor('Verify', seen)
+('verify', 'verify-1')
+>>> anchor('See the [guide](dra.md)', {})
+'see-the-guide'
 """
 import re
 import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 
-ROOT = Path(__file__).resolve().parents[1]
-LINK = re.compile(r'(?<!\\)!?\[[^\]]*\]\(([^\s)]+)(?:\s+"[^"]*")?\)')
-HEADING = re.compile(r'^(#{1,6})\s+(.*?)\s*#*\s*$')
-FENCE = re.compile(r'^\s*(```|~~~)')
-SKIP = ('charts/fake-gpu/charts/',)
-
-
-def slug(heading):
-    text = re.sub(r'`([^`]*)`', r'\1', heading)
-    text = re.sub(r'\[([^\]]*)\]\([^)]*\)', r'\1', text)
-    text = re.sub(r'[^\w\- ]', '', text.lower())
-    return text.replace(' ', '-')
+ROOT = Path(__file__).resolve().parent.parent
+FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
+HEADING = re.compile(r'^ {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$')
+LINK = re.compile(r'\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)'      # [text](target "title")
+                  r'|^\s*\[[^\]]+\]:\s*(\S+)'                       # [label]: target
+                  r'|<(?:a|img)\b[^>]*?\b(?:href|src)="([^"]+)"')   # HTML
+NAMED = re.compile(r'<[a-z]+\b[^>]*?\b(?:id|name)="([^"]+)"')
 
 
-def body_lines(path):
-    """Lines outside fenced code blocks."""
-    fenced = False
+def anchor(heading, seen):
+    text = re.sub(r'!?\[([^\]]*)\]\([^)]*\)', r'\1', heading)
+    text = re.sub(r'<[^>]+>', '', text).strip().lower()
+    slug = re.sub(r'[^\w\- ]', '', text).replace(' ', '-')
+    count = seen[slug] = seen.get(slug, -1) + 1
+    return f'{slug}-{count}' if count else slug
+
+
+def prose(path):
+    """Yield (line number, line) for the lines outside fenced code blocks."""
+    closing = None
     for number, line in enumerate(path.read_text().splitlines(), 1):
-        if FENCE.match(line):
-            fenced = not fenced
-            continue
-        if not fenced:
+        fence = FENCE.match(line)
+        if closing:
+            if fence and fence[1].startswith(closing) and not line.strip(' `~'):
+                closing = None
+        elif fence:
+            closing = fence[1]
+        else:
             yield number, line
 
 
-def anchors(path, cache={}):  # noqa: B006  (memo shared across calls)
-    if path not in cache:
-        counts, found = {}, set()
-        for _, line in body_lines(path):
-            match = HEADING.match(line)
-            if match:
-                base = slug(match[2])
-                # GitHub numbers repeated headings: name, name-1, name-2.
-                found.add(f'{base}-{counts[base]}' if base in counts else base)
-                counts[base] = counts.get(base, 0) + 1
-        cache[path] = found
-    return cache[path]
+def anchors(path):
+    seen, found = {}, set()
+    for _, line in prose(path):
+        if heading := HEADING.match(line):
+            found.add(anchor(heading[1], seen))
+        found.update(NAMED.findall(line))
+    return found
+
+
+def problems(path):
+    for number, line in prose(path):
+        # A link inside an inline code span is not a link.
+        for match in LINK.finditer(re.sub(r'(`+)(?!`).*?(?<!`)\1(?!`)', '', line)):
+            link = next(filter(None, match.groups()))
+            if re.match(r'[a-z][a-z0-9+.-]*:|//', link, re.I):
+                continue
+            name, _, fragment = unquote(link).partition('#')
+            target = path
+            if name:
+                target = ROOT / name[1:] if name.startswith('/') else path.parent / name
+            where = f'{path.relative_to(ROOT)}:{number}: {link}'
+            if not target.exists():
+                yield f'{where}: no such file'
+            elif fragment and target.suffix == '.md' and fragment not in anchors(target):
+                yield f'{where}: no such heading'
 
 
 def main():
-    files = subprocess.run(['git', 'ls-files', '-co', '--exclude-standard', '*.md'], cwd=ROOT,
-                           capture_output=True, text=True, check=True).stdout.split()
-    errors = []
-    for name in files:
-        if name.startswith(SKIP) or name.startswith('tmp/'):
-            continue
-        path = ROOT / name
-        for number, line in body_lines(path):
-            for target in LINK.findall(re.sub(r'`[^`]*`', '', line)):
-                parsed = urlsplit(target)
-                if parsed.scheme or parsed.netloc or target.startswith('mailto:'):
-                    continue
-                destination = (path.parent / unquote(parsed.path)).resolve() if parsed.path else path
-                where = f'{name}:{number}: {target}'
-                if not destination.exists():
-                    errors.append(where + ' (missing)')
-                elif parsed.fragment and destination.suffix == '.md' and parsed.fragment not in anchors(destination):
-                    errors.append(where + ' (no such heading)')
-    for error in errors:
-        print(error)
-    print(f'{len(files)} Markdown files, {len(errors)} broken links', file=sys.stderr)
-    return 1 if errors else 0
+    tracked = subprocess.run(['git', 'ls-files', '-z', '*.md'], cwd=ROOT, check=True,
+                             capture_output=True, text=True).stdout.split('\0')
+    pages = [ROOT / name for name in tracked if name]
+    broken = [problem for page in pages for problem in problems(page)]
+    print('\n'.join(broken) or f'{len(pages)} Markdown files, no broken links')
+    return bool(broken)
 
 
 if __name__ == '__main__':

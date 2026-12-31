@@ -1,144 +1,94 @@
-# GPU Profiles
+# GPU profiles
 
-Each profile is a YAML file describing an AMD GPU model. The node agent
-reads it and renders all simulated surfaces from it.
+A profile is a YAML file that describes the cards of a node. The image and the
+chart use the seven files in [profiles](../../profiles). `gpu.profile` selects one
+by its file name; every node of an installation gets the same.
 
-## Available profiles
+## The cards
 
-| Profile | GPU | Architecture | Memory | GPUs | xGMI | Status |
-|---------|-----|-------------|--------|------|------|--------|
-| `mi210` | AMD Instinct MI210 | CDNA 2 (gfx90a) | 64 GB HBM2e | 8 | 3 links | Available |
-| `mi250x` | AMD Instinct MI250X | CDNA 2 (gfx90a) | 64 GB HBM2e per GCD | 16 (2 GCDs × 8 OAMs) | 8 links | Available |
-| `mi300a` | AMD Instinct MI300A | CDNA 3 (gfx942) | 128 GB HBM3 | 4 | 7 links | Available |
-| `mi300x` | AMD Instinct MI300X | CDNA 3 (gfx942) | 192 GB HBM3 | 8 | 7 links | Available |
-| `mi325x` | AMD Instinct MI325X | CDNA 3 (gfx942) | 256 GB HBM3E | 8 | 8 links | Available |
-| `mi350x` | AMD Instinct MI350X | CDNA 4 (gfx950) | 288 GB HBM3E | 8 | 7 links | Available |
-| `mi355x` | AMD Instinct MI355X | CDNA 4 (gfx950) | 288 GB HBM3E | 8 | 7 links | Available |
+| Profile | GPUs | VRAM each | Compute units | GFX target | Power cap | PCIe | xGMI |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `mi210` | 8 | 64 GiB HBM2e | 104 | gfx90a | 300 W | Gen4 | 2 hives of 4 |
+| `mi250x` | 16 | 64 GiB HBM2e | 110 | gfx90a | 250 W | Gen4 | 1 hive |
+| `mi300a` | 4 | 128 GiB HBM3 | 228 | gfx942 | 550 W | Gen5 | 1 hive |
+| `mi300x` | 8 | 192 GiB HBM3 | 304 | gfx942 | 750 W | Gen5 | 1 hive |
+| `mi325x` | 8 | 256 GiB HBM3E | 304 | gfx942 | 1000 W | Gen5 | 1 hive |
+| `mi350x` | 8 | 288 GiB HBM3E | 256 | gfx950 | 1000 W | Gen5 | 1 hive |
+| `mi355x` | 8 | 288 GiB HBM3E | 256 | gfx950 | 1400 W | Gen5 | 1 hive |
 
-## Profile YAML schema
+An MI250X module has two dies, and the driver shows each as a GPU. Eight modules
+are therefore 16 GPUs, each with half of the module's memory, compute units and
+500 W. The real driver reports the module's power on the first die only.
+
+All profiles report driver 6.19.4, ROCm 10.2.0 and AMD SMI 27.2.0.
+
+## Where the numbers come from
+
+- Memory, compute units, peak clocks, bus width and power limits: AMD's product
+  pages for the
+  [MI210](https://www.amd.com/en/products/accelerators/instinct/mi200/mi210.html),
+  [MI250X](https://www.amd.com/en/products/accelerators/instinct/mi200/mi250x.html),
+  [MI300A](https://www.amd.com/en/products/accelerators/instinct/mi300/mi300a.html),
+  [MI300X](https://www.amd.com/en/products/accelerators/instinct/mi300/mi300x.html),
+  [MI325X](https://www.amd.com/en/products/accelerators/instinct/mi300/mi325x.html),
+  [MI350X](https://www.amd.com/en/products/accelerators/instinct/mi350/mi350x.html)
+  and
+  [MI355X](https://www.amd.com/en/products/accelerators/instinct/mi350/mi355x.html).
+  The memory clocks in the files are a quarter of the effective rates given there
+  for HBM3 and HBM3E.
+- GFX targets, compute dies, LDS size: AMD's
+  [table of architecture specifications](https://rocm.docs.amd.com/en/latest/reference/gpu-arch-specs.html).
+- PCI device IDs: the [PCI ID list](https://pci-ids.ucw.cz/read/PC/1002).
+- SDMA engines and queues: the amdgpu driver, in
+  [kfd_device.c](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdkfd/kfd_device.c)
+  and
+  [amdgpu_discovery.c](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.c).
+
+Estimates are marked in the files with a comment: idle power and temperatures,
+temperature limits, lowest clocks, used memory at rest, the size of the host's
+memory, and the number of xGMI SDMA engines of the MI300A, MI350X and MI355X.
+
+PCI addresses, NUMA nodes, serial numbers and unique IDs are invented. They are
+the same in every installation.
+
+`amd-smi` and the SMI library report PCIe Gen5 for every card, also for the MI210
+and MI250X; sysfs has the right generation.
+
+## Partition modes
+
+Only `mi300x` can start partitioned, in [DPX](../guides/partition-allocation.md).
+Sysfs lists the modes each model has on real hardware: SPX, TPX and CPX for the
+MI300A, SPX, DPX, QPX and CPX for the later ones, none for MI210 and MI250X.
+
+## Write your own
+
+`capture-profile` describes the AMD GPU of a machine, as the
+[README](../../README.md#your-own-card) explains. To write a profile by hand, copy
+the file that is closest. Little of it is needed. This describes a node with two
+cards:
 
 ```yaml
-version: "1.0"
-
-system:
-  amdgpu_version: "6.19.4"        # Kernel amdgpu driver version
-  rocm_version: "7.14.0"          # ROCm platform version
-  amdsmi_version: "27.0.0"        # AMD SMI library version
-
 device_defaults:
-  name: "AMD Instinct MI300X"     # GPU name shown in amd-smi
-  vendor_id: 0x1002               # Always 0x1002 for AMD
-  device_id: 0x74a1               # PCI device ID
-  gfx_target_version: 90402       # gfx942 encoded as MMMNNRR
-  architecture: "cdna3"           # cdna2, cdna3, rdna3
-
-  compute:                        # Compute unit configuration
-    cu_count: 304
-    simd_per_cu: 4
-    simd_count: 1216
-    wave_front_size: 64
-    num_xcc: 8                    # XCD count (MI300X = 8)
-
-  memory:                         # VRAM configuration
-    vram_type: "hbm3"
-    vram_size_bytes: 206158430208 # ~192 GB
-    vram_bus_width: 8192
-
-  power:                          # Power envelope
-    default_power_cap_w: 750
-    max_power_cap_w: 750
-
-  thermal:                        # Temperature thresholds
-    edge_temperature_c: 49
-    hotspot_temperature_c: 52
-    shutdown_temperature_c: 110
-
-  clocks:                         # Clock speeds
-    max_gfx_clk_mhz: 2100
-    max_mem_clk_mhz: 1300
-
-  pcie:                           # PCIe link
-    gen: 5
-    width: 16
-
-  ecc:                            # ECC memory
-    enabled: true
-
-xgmi:                             # Inter-GPU interconnect
-  hive_id: "0x..."
-  links_per_gpu: 7
-  bandwidth_per_link_gbps: 50
-
-pcie_topology:                    # PCIe root complex layout
+  name: Example Card
+  device_id: 0x74a1
+  gfx_target_version: 90402
+  compute: {cu_count: 64, simd_per_cu: 4, wave_front_size: 64}
+  memory: {vram_size_bytes: 34359738368}
+  power: {max_power_cap_w: 300}
+  clocks: {max_gfx_clk_mhz: 2000, min_gfx_clk_mhz: 500, max_mem_clk_mhz: 1200, min_mem_clk_mhz: 400}
+pcie_topology:
   root_complexes:
-    - id: "pci0000:00"
+    - id: pci0000:00
       numa_node: 0
-      devices: [...]
-
-devices:                          # Per-GPU overrides
-  - index: 0
-    uuid: "GPU-..."
-    pci_bdf: "0000:05:00.0"
-    drm_render_minor: 128
+      devices: ["0000:05:00.0", "0000:06:00.0"]
 ```
 
-## PCI device IDs
+The cards are numbered in the order of the addresses. Device IDs, UUIDs, render
+minors, stream processors and the like are derived unless the file sets them.
+[profile.go](../../pkg/profile/profile.go) lists every key. An unknown key or a
+contradiction, such as more used memory than there is, stops the agent with a
+message.
 
-| GPU | Vendor:Device | lspci description |
-|-----|--------------|-------------------|
-| MI300X | `1002:74a1` | Aqua Vanjaram [Instinct MI300X] |
-| MI300A | `1002:74a0` | Aqua Vanjaram [Instinct MI300A] |
-| MI325X | `1002:74a5` | Aqua Vanjaram [Instinct MI325X] |
-| MI250X | `1002:740c` | Aldebaran [Instinct MI250X] |
-| MI210 | `1002:740f` | Aldebaran/MI200 [Instinct MI210] |
-
-## Writing a custom profile
-
-Copy an existing profile and modify:
-
-```bash
-cp profiles/mi300x.yaml profiles/my-custom.yaml
-# Edit device_defaults, devices, xgmi, pcie_topology
-```
-
-Key fields to change for a new GPU model:
-- `device_defaults.name`: GPU name
-- `device_defaults.device_id`: PCI device ID
-- `device_defaults.gfx_target_version`: GFX ISA
-- `device_defaults.compute.*`: CU count, SIMD, XCC
-- `device_defaults.memory.vram_size_bytes`: VRAM
-- `xgmi.*`: interconnect topology
-- `devices`: per-GPU BDFs and render minors
-
-## Capturing a profile
-
-`go run ./cmd/capture-profile -o my-gpu.yaml` builds a profile from the
-`amdgpu` sysfs tree of the machine it runs on: compute topology and IDs from
-KFD, memory, link, power caps, temperatures and clock range from the PCI
-device and its hwmon directory. `--gpu <BDF>` picks the reference card,
-`--name` and `--arch` fill what sysfs does not know, `--keep-ids` keeps the
-real unique IDs. Every value that could not be read is reported as a note. A
-captured profile works with `node-agent --config`; it is not one of the seven
-bundled profiles the test matrix covers.
-
-## Runtime and telemetry limits
-
-Use `--set gpu.profile=<slug>` at installation for allocation tests. Healthy
-telemetry varies dynamically rather than remaining at YAML defaults. The real
-exporter reads runtime name, canonical device UUID, PCI BDF, memory and sensor
-values through the [SMI bridge](../guides/telemetry.md). Its initial ASIC metadata,
-PCIe limits and clock ranges still use MI300X constants; all-profile telemetry
-fidelity is not claimed. Allocation discovery tests separately cover all seven
-profiles. Live profile switching requires consumer rediscovery; per-tray
-switching lacks immediate renderer synchronization. Virtual partition state
-does not create schedulable hardware slices.
-
-## MI300X startup partitions
-
-`gpu.profile=mi300x` with `gpu.partition=DPX` models DPX/NPS2 at startup.
-Each parent becomes two schedulable devices with 96 GiB and 152 compute units,
-shared parent BDF/KFD identity, and unique card/render nodes. The original
-physical profile remains unchanged. Other model/mode combinations are rejected.
-See [same-GPU partition allocation](../guides/partition-allocation.md). Fixed DPX
-blocks runtime profile, tray and virtual partition changes; it does not
-implement real GPU execution, arbitrary slice sizes or hardware isolation.
+The chart takes any file in `profiles/` of the checkout it is installed from. Put
+yours there as `example.yaml` and set `gpu.profile=example`. In the Docker image,
+mount it and start `node-agent --config`.

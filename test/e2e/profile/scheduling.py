@@ -1,108 +1,139 @@
 #!/usr/bin/env python3
-"""Physical device-plugin scheduling/fault contracts on a dedicated one-node cluster."""
+"""AMD's device plugin hands out the GPUs of one PROFILE, and faults reach the node.
+
+Needs a single-node cluster with the device plugin, no exporter and no other
+GPU pods. Without the exporter the plugin looks at the GPUs only when it
+starts, so this restarts it after a crash; health.py covers the other case.
+"""
+import json
 import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'lib'))
+HERE = Path(__file__).resolve()
+sys.path[:0] = [str(HERE.parents[1]), str(HERE.parents[2] / 'lib')]
+import gpupod
+
 import e2e
 
-NS = os.environ.get('MOCK_NS', 'amd-mock')
-TEST_NS = os.environ.get('PROFILE_TEST_NS', 'amd-profile-test')
+# What AMD sells, not what profiles/ says: model, devices per node, GiB each.
+# Two devices are one MI250X, which has two dies.
+MODELS = {
+    'mi210': ('AMD Instinct MI210', 8, 64),
+    'mi250x': ('AMD Instinct MI250X', 16, 64),
+    'mi300a': ('AMD Instinct MI300A', 4, 128),
+    'mi300x': ('AMD Instinct MI300X', 8, 192),
+    'mi325x': ('AMD Instinct MI325X', 8, 256),
+    'mi350x': ('AMD Instinct MI350X', 8, 288),
+    'mi355x': ('AMD Instinct MI355X', 8, 288),
+}
 PROFILE = os.environ.get('PROFILE', 'mi300x')
-COUNTS = {'mi210': 8, 'mi250x': 16, 'mi300a': 4, 'mi300x': 8,
-          'mi325x': 8, 'mi350x': 8, 'mi355x': 8}
-PLUGIN = 'ds/fake-gpu-device-plugin'
-SYS = '/var/lib/fake-gpu/sys'
-k = e2e.Kubectl(namespace=TEST_NS)
-api = e2e.MockAPI(k, namespace=NS)
+NS = os.environ.get('PROFILE_TEST_NS', 'amd-profile-test')
+FULL = 'Insufficient amd.com/gpu'
+k = e2e.Kubectl(namespace=NS)
 
 
-def restart_plugin():
-    k.rollout_restart(PLUGIN, namespace='kube-system', timeout='120s')
+def model():
+    name, count, gib = MODELS[PROFILE]
+    gpus = gpupod.agent('/api/gpus')['gpus']
+    assert [(g['name'], g['memory_total_mb']) for g in gpus] == [(name, gib * 1024)] * count, gpus
+    for key in ('uuid', 'pci_bdf', 'index'):
+        assert len({g[key] for g in gpus}) == count, f'{key} repeats: {gpus}'
+    gpupod.allocatable(k, count)
+    e2e.ok(f'the node offers {count} {name} with {gib} GiB each')
+    return gpus
 
 
-def pod(name, count):
-    k.apply({'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'name': name}, 'spec': {
-        'restartPolicy': 'Never', 'terminationGracePeriodSeconds': 1,
-        'containers': [{'name': 'test', 'image': 'docker.io/busybox:1.36',
-                        'command': ['sh', '-c', "trap 'exit 0' TERM INT; sleep 3600 & wait"],
-                        'resources': {'limits': {'amd.com/gpu': count}}}]}})
+def start(name, count):
+    """Run a pod with count GPUs and return their card numbers."""
+    k.apply(gpupod.pod(name, gpus=count))
+    k.ready(name)
+    return gpupod.cards(k, name, count)
 
 
-def recover(gpu=0):
-    api(f'/api/actions/recover?gpu={gpu}', post=True)
+def scheduling(count):
+    one = start('one', 1)
+    e2e.ok('a pod that asks for one GPU sees one card, its render node and /dev/kfd')
+    rest = start('rest', count - 1)
+    assert one | rest == set(range(count)), (one, rest)
+    k.apply(gpupod.pod('late', gpus=1))
+    gpupod.refused(k, 'late', FULL)
+    e2e.ok(f'a second pod gets the other {count - 1}, a third one waits')
+    k.delete('pod', 'one')
+    k.ready('late')
+    assert gpupod.cards(k, 'late', 1) == one, 'the waiting pod got a GPU that is in use'
+    e2e.ok('it starts on the GPU the first pod gives up')
+    for name in ('rest', 'late'):
+        k.delete('pod', name)
+
+
+def crash(gpu, count):
+    root = '/var/lib/fake-gpu'
+    traces = [f'{root}/sys/module/amdgpu/drivers/pci:amdgpu/{gpu["pci_bdf"]}', f'{root}/sys/class/drm/card0']
+    # The CUSE backend leaves a node in place that covers one of the host's own.
+    if '--device-backend=cuse' not in k.out('get', 'daemonset', 'fake-gpu', '-n', 'fake-gpu', '-o', 'yaml'):
+        traces += ['/dev/dri/card0', '/dev/dri/renderD128']
+
+    def present():
+        return [path for path in traces if e2e.file_exists(gpupod.agent.kubectl, 'ds/fake-gpu', path, 'fake-gpu', 'node-agent')]
+
+    assert present() == traces, present()
+    gpupod.agent('/api/actions/crash?gpu=0', post=True)
+    try:
+        assert present() == [], f'still there after the crash: {present()}'
+        k.rollout_restart('daemonset/fake-gpu-device-plugin', namespace='kube-system')
+        gpupod.allocatable(k, count - 1)
+        assert start('survivors', count - 1) == set(range(1, count))
+        k.delete('pod', 'survivors')
+        e2e.ok('a crashed GPU leaves the driver and /dev, and a restarted plugin offers the others')
+    finally:
+        gpupod.agent('/api/actions/recover?gpu=0', post=True)
+    assert present() == traces, present()
+    k.rollout_restart('daemonset/fake-gpu-device-plugin', namespace='kube-system')
+    gpupod.allocatable(k, count)
+    assert start('everyone', count) == set(range(count))
+    k.delete('pod', 'everyone')
+    e2e.ok('after recovery all of them can be used again')
+
+
+def faults():
+    # The scenario raises each fault, reads it back from the API and from
+    # sysfs, and recovers.
+    gpupod.agent.sh('fakegpuctl', 'run', '/usr/share/fake-gpu/scenarios/faults.yaml')
+    e2e.ok('overheating, ECC, page retirement, xGMI and throttling reach sysfs and clear again')
+
+
+def smi():
+    """Each fault shows in amd-smi, on its own GPU and on no other."""
+    def pages():
+        rows = json.loads(gpupod.agent.sh('amd-smi', 'bad-pages', '--retired', '--json'))
+        return {row['gpu']: len(row['retired']) for row in rows if isinstance(row['retired'], list)}
+
+    def throttled():
+        rows = json.loads(gpupod.agent.sh('amd-smi', 'metric', '--power', '--json'))['gpu_data']
+        return [row['gpu'] for row in rows if row['power']['throttle_status'] == 'THROTTLED']
+
+    assert (pages(), throttled()) == ({}, []), (pages(), throttled())
+    try:
+        gpupod.agent('/api/actions/retire-page?gpu=1&count=3', post=True)
+        gpupod.agent('/api/actions/throttle?gpu=2', post=True)
+        assert (pages(), throttled()) == ({1: 3}, [2]), (pages(), throttled())
+    finally:
+        for gpu in (1, 2):
+            gpupod.agent(f'/api/actions/recover?gpu={gpu}', post=True)
+    assert (pages(), throttled()) == ({}, []), (pages(), throttled())
+    e2e.ok('amd-smi shows retired pages and throttling on the GPU that has them, until recovery')
 
 
 def main():
-    assert PROFILE in COUNTS, f'unknown PROFILE {PROFILE}; one of {sorted(COUNTS)}'
-    nodes = k.items('nodes', namespace=None)
-    assert len(nodes) == 1, 'Use a dedicated single-node cluster'
-    node = nodes[0]['metadata']['name']
-    assert nodes[0]['status']['nodeInfo']['kubeletVersion'].startswith('v1.37.'), 'Requires Kubernetes 1.37'
-    assert not [x for x in k.items('daemonsets', namespace=NS)
-                if x['metadata'].get('labels', {}).get('app.kubernetes.io/component') == 'kubeletplugin'], 'Disable DRA'
-    count = COUNTS[PROFILE]
-
-    def capacity():
-        return int(k.get('node', node, namespace=None)['status']['allocatable'].get('amd.com/gpu', 0))
-
-    with e2e.scratch_namespace(k, TEST_NS, keep=e2e.env_flag('KEEP')):
-        try:
-            catalog = {p['slug']: p for p in api('/api/profiles')}
-            fleet = api('/api/gpus')['gpus']
-            assert len(fleet) == count == catalog[PROFILE]['gpu_count'], (len(fleet), count)
-            assert all(g['name'] == catalog[PROFILE]['name'] and g['profile_slug'] == PROFILE and
-                       g['memory_total_mb'] == catalog[PROFILE]['memory_gb'] * 1024 for g in fleet), fleet
-            assert len({g['uuid'] for g in fleet}) == count
-            e2e.wait_for(lambda: capacity() == count, 'profile resource count')
-            e2e.ok(PROFILE + ': API identity/memory and allocatable count match the profile')
-            pod('one', 1)
-            k.ready('one')
-            k.exec('one', 'sh', '-c', e2e.device_probe(1))
-            e2e.ok('one-GPU consumer receives exactly one render character device')
-            k.delete('pod', 'one')
-            pod('full', count)
-            k.ready('full')
-            pod('overflow', 1)
-            e2e.wait_for(lambda: k.scheduling_rejected('overflow'), 'exhaustion scheduling rejection')
-            e2e.stays(lambda: k.get('pod', 'overflow')['status']['phase'] == 'Pending', 'overflow stays Pending')
-            e2e.ok('full-pool consumer excludes an additional GPU request')
-            k.delete('pod', 'full')
-            k.ready('overflow')
-            k.delete('pod', 'overflow')
-            e2e.ok('pending consumer starts after capacity is released')
-            bdf = fleet[0]['pci_bdf']
-            api('/api/actions/crash?gpu=0', post=True)
-            assert api('/api/gpus')['gpus'][0]['status'] == 'crashed'
-            fatal = api.sh('cat', SYS + '/class/kfd/kfd/topology/nodes/1/ras/fatal_error').strip()
-            assert fatal == '1', 'fatal_error is ' + repr(fatal)
-            api.sh('sh', '-c', 'test ! -e ' + SYS + '/module/amdgpu/drivers/pci:amdgpu/' + bdf)
-            restart_plugin()
-            e2e.wait_for(lambda: capacity() == count - 1, 'crashed GPU removed from scheduling')
-            e2e.ok('crash reaches sysfs and device-plugin capacity after rediscovery')
-            recover()
-            restart_plugin()
-            e2e.wait_for(lambda: capacity() == count, 'recovered GPU rediscovered')
-            e2e.ok('recovery restores physical GPU capacity')
-            # Every fault, checked in the API and in the rendered sysfs files, by the
-            # scenario the image ships. A failed expectation makes the command fail.
-            print(api.sh('fakegpuctl', 'run', '/usr/share/fake-gpu/scenarios/faults.yaml'), flush=True)
-            e2e.ok('overheat, ECC, page retirement, xGMI and throttling reach sysfs and recover')
-            api('/api/actions/retire-page?gpu=0&count=2', post=True)
-            assert 'RETIRED: 2' in api.sh('amd-smi', 'bad-pages', '--gpu', '0')
-            assert api('/api/actions/throttle?gpu=0', post=True)['throttled']
-            e2e.wait_for(lambda: 'THROTTLE_STATUS: THROTTLED' in api.sh('amd-smi', 'metric', '--gpu', '0'),
-                         'throttle visible in amd-smi', timeout=30)
-            recover()
-            e2e.ok('page retirement and throttling reach amd-smi')
-            e2e.summary()
-        finally:
-            # Best effort: a failed recovery must not hide the original error.
-            try:
-                recover()
-            except e2e.TRANSIENT as error:
-                print('WARNING: could not recover GPU 0: ' + str(error), flush=True)
+    assert PROFILE in MODELS, f'PROFILE must be one of {sorted(MODELS)}'
+    with e2e.scratch_namespace(k, NS, keep=e2e.env_flag('KEEP'), wait=True):
+        gpus = model()
+        scheduling(len(gpus))
+        crash(gpus[0], len(gpus))
+        faults()
+        smi()
+    e2e.summary()
 
 
 if __name__ == '__main__':

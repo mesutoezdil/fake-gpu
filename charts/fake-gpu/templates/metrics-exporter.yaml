@@ -1,0 +1,147 @@
+{{- if .Values.metricsExporter.enabled }}
+{{- $name := printf "%s-metrics-exporter" (include "fake-gpu.fullname" .) }}
+{{- $clusterRole := printf "%s-%s" $name .Release.Namespace }}
+{{- $config := .Files.Get "files/metrics-exporter.json" }}
+{{- $root := .Values.mockRootDir }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+---
+# Pods for workload labels. Nodes because the health service watches its own
+# node and labels it with every unhealthy GPU.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $clusterRole }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch, update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $clusterRole }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $clusterRole }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+data:
+  config.json: |
+    {{- $config | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "fake-gpu.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- include "fake-gpu.placement" . | nindent 6 }}
+      initContainers:
+        {{- include "fake-gpu.waitForAgent" . | nindent 8 }}
+      containers:
+        - name: metrics-exporter
+          image: {{ .Values.metricsExporter.image }}
+          imagePullPolicy: {{ .Values.metricsExporter.imagePullPolicy }}
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef: {fieldPath: spec.nodeName}
+            - name: FAKE_GPU_STATE_DIR
+              value: {{ $root }}
+          ports:
+            - name: metrics
+              containerPort: 5000
+          readinessProbe:
+            httpGet: {path: /metrics, port: metrics}
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: {{ .Values.metricsExporter.readinessTimeoutSeconds | default 5 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/metrics
+            - name: sys
+              mountPath: /sys
+              readOnly: true
+            - name: smi
+              mountPath: {{ $root }}/smi
+              readOnly: true
+            - name: health
+              mountPath: /var/lib/amd-metrics-exporter
+            - name: pod-resources
+              mountPath: /var/lib/kubelet/pod-resources
+              readOnly: true
+      volumes:
+        # This pod's volumes are mounted before the agent has run, so kubelet
+        # creates what is missing. The agent fills the same directories.
+        - name: config
+          configMap:
+            name: {{ $name }}
+        - name: sys
+          hostPath: {path: {{ $root }}/sys, type: DirectoryOrCreate}
+        - name: smi
+          hostPath: {path: {{ $root }}/smi, type: DirectoryOrCreate}
+        # The device plugin reads GPU health from a socket in here.
+        - name: health
+          hostPath: {path: {{ $root }}/health, type: DirectoryOrCreate}
+        - name: pod-resources
+          hostPath: {path: /var/lib/kubelet/pod-resources, type: Directory}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $name }}
+  ports:
+    - name: metrics
+      port: 5000
+      targetPort: metrics
+{{- if .Values.metricsExporter.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  endpoints:
+    - port: metrics
+      # Keep the exporter's pod and namespace labels: they name the GPU's
+      # consumer, not the exporter.
+      honorLabels: true
+      interval: {{ .Values.metricsExporter.serviceMonitor.interval }}
+{{- end }}
+{{- end }}

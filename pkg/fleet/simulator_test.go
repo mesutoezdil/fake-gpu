@@ -58,6 +58,61 @@ func TestTelemetryFollowsLoad(t *testing.T) {
 	}
 }
 
+func TestTelemetrySpansTheProfileRange(t *testing.T) {
+	c := profiles(t)
+	for _, slug := range c.Slugs {
+		p := c.Profiles[slug]
+		f := New(p, slug)
+		s := seeded(f)
+		must(t)(f.Busy(0, 100, 50))
+		lo, hi, idlest := 1<<30, 0, 1<<30
+		for range 300 {
+			s.Step()
+			busy, _ := f.Get(0)
+			idle, _ := f.Get(1)
+			lo, hi, idlest = min(lo, idle.GFXClockMHz), max(hi, busy.GFXClockMHz), min(idlest, idle.PowerW)
+		}
+		if clocks := p.Card.Clocks; lo < int(clocks.GFXMin) || hi != int(clocks.GFXMax) {
+			t.Errorf("%s: clock runs from %d to %d MHz, want %d to %d", slug, lo, hi, clocks.GFXMin, clocks.GFXMax)
+		}
+		if socket := int(p.Card.Power.Socket); idlest < socket-6 {
+			t.Errorf("%s: idle draw fell to %d W from %d W", slug, idlest, socket)
+		}
+	}
+}
+
+// The files describe whole cards, so those keep ticking behind a view of
+// partitions or of another model.
+func TestCardsTickBehindVirtualEntries(t *testing.T) {
+	f, _ := mi300x(t)
+	s := seeded(f)
+	for name, view := range map[string]func(){
+		"partitions":           func() { f.SetMode("CPX") },
+		"tray":                 func() { f.SwitchTray(0, "mi210") },
+		"tray of partitions":   func() { f.SetMode("CPX"); f.SwitchTray(0, "mi210") },
+		"tray switched twice":  func() { f.SwitchTray(0, "mi210"); f.SwitchTray(0, "mi250x") },
+		"partitions and whole": func() { f.SetMode("CPX"); f.SetMode("SPX") },
+		"profile switch":       func() { f.SetMode("CPX"); f.Switch("mi300x") },
+	} {
+		f.Switch("mi300x")
+		must(t)(f.Crash(4))
+		view()
+		seen := map[int]int{}
+		s.OnTick = func(g *GPU) {
+			if !g.Virtual() {
+				seen[g.Index]++
+				if g.Status != Healthy || g.Profile != "mi300x" {
+					t.Errorf("%s: card %d is %s on %s", name, g.Index, g.Status, g.Profile)
+				}
+			}
+		}
+		s.Step()
+		if len(seen) != 8 || seen[4] != 1 {
+			t.Errorf("%s: ticks per card %v", name, seen)
+		}
+	}
+}
+
 func TestBusyHoldsRequestedLoad(t *testing.T) {
 	f, _ := mi300x(t)
 	s := seeded(f)
@@ -158,7 +213,57 @@ func TestHIPMemoryTracksCurrentBaseline(t *testing.T) {
 	f.Switch("mi210")
 	s.hold(&f.gpus[0], held)
 	s.hold(&f.gpus[0], nil)
-	if g := f.gpus[0]; g.MemUsedMB != g.memoryBase || g.MemUsedMB > g.MemTotalMB {
+	if g := f.gpus[0]; g.MemUsedMB != g.MemOutsideHIP() || g.MemUsedMB > g.MemTotalMB {
 		t.Fatalf("free restored old profile memory: %+v", g)
+	}
+}
+
+func TestHIPClientsCannotStallATick(t *testing.T) {
+	for name, block := range map[string]func(dir string) error{
+		"held lock": func(dir string) error {
+			lock, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_RDWR|os.O_CREATE, 0o666)
+			if err != nil {
+				return err
+			}
+			t.Cleanup(func() { lock.Close() })
+			return syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+		},
+		"fifo as lock":   func(dir string) error { return syscall.Mkfifo(filepath.Join(dir, ".lock"), 0o666) },
+		"fifo as client": func(dir string) error { return syscall.Mkfifo(filepath.Join(dir, "host-1"), 0o666) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := mi300x(t)
+			root := t.TempDir()
+			dir := filepath.Join(root, "hip")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			s := seeded(f)
+			s.TrackHIP(root)
+			client, err := os.Create(filepath.Join(dir, "host-2"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			if err := syscall.Flock(int(client.Fd()), syscall.LOCK_EX); err != nil {
+				t.Fatal(err)
+			}
+			client.WriteString("0 1073741824\n")
+			s.Step()
+			before, _ := f.Get(0)
+			if err := block(dir); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() { s.Step(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("the tick waits on a client")
+			}
+			if after, _ := f.Get(0); after.MemUsedMB != before.MemUsedMB || after.MemUsedMB < 1024 {
+				t.Fatalf("VRAM in use went from %d to %d MB", before.MemUsedMB, after.MemUsedMB)
+			}
+		})
 	}
 }

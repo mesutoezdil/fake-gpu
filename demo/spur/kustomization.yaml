@@ -1,0 +1,19 @@
+# AMD's own example manifests for Spur v0.17.0, with one controller in place of
+# three. Its node agent, spurd.yaml, is for hosts outside Kubernetes.
+resources:
+  - https://raw.githubusercontent.com/ROCm/spur/v0.17.0/examples/k8s/namespace.yaml
+  - https://raw.githubusercontent.com/ROCm/spur/v0.17.0/examples/k8s/rbac.yaml
+  - https://raw.githubusercontent.com/ROCm/spur/v0.17.0/examples/k8s/spurjob-crd.yaml
+  - https://raw.githubusercontent.com/ROCm/spur/v0.17.0/examples/k8s/spurctld.yaml
+  - https://raw.githubusercontent.com/ROCm/spur/v0.17.0/examples/k8s/operator.yaml
+replicas:
+  - {name: spurctld, count: 1}
+secretGenerator:
+  - name: spur-config
+    namespace: spur
+    files: [spur.conf]
+# The amd64 manifest inside the index rocm/spur:0.17.0. AMD publishes no other,
+# and an arm64 node refuses the index but runs this under emulation.
+images:
+  - name: rocm/spur
+    digest: sha256:3d1776e60f919922d469cc7a20a862ce4c1be29b25060bff45edbf8b4a9328ac

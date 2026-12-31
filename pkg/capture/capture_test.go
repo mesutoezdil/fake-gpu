@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -30,7 +31,7 @@ func TestCaptureRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(notes) != 0 {
+			if len(notes) != 1 || !strings.Contains(notes[0], "VRAM type") {
 				t.Fatalf("a rendered tree left values unreadable: %v", notes)
 			}
 			w, g := want.Card, got.Card
@@ -50,6 +51,7 @@ func TestCaptureRoundTrip(t *testing.T) {
 				"mem clock":  {w.Clocks.MemMax, g.Clocks.MemMax},
 				"driver":     {want.Software.Driver, got.Software.Driver},
 				"topology":   {want.Topology, got.Topology},
+				"xgmi speed": {want.XGMI.LinkGBps, got.XGMI.LinkGBps},
 			} {
 				if !reflect.DeepEqual(pair[0], pair[1]) {
 					t.Errorf("%s: got %+v, want %+v", name, pair[1], pair[0])
@@ -71,7 +73,7 @@ func TestCaptureRoundTrip(t *testing.T) {
 			}
 			hive, _ := profile.ParseID(want.XGMI.Hive)
 			gotHive, _ := profile.ParseID(got.XGMI.Hive)
-			if hive != gotHive || (hive != 0 && got.XGMI.LinksPerGPU != uint32(len(want.Devices)-1)) {
+			if hive != gotHive || (hive != 0 && got.XGMI.LinksPerGPU != uint32(len(want.Peers(want.Devices[0])))) {
 				t.Fatalf("xGMI %+v, want hive %s", got.XGMI, want.XGMI.Hive)
 			}
 			// And the capture has to drive the mock again.
@@ -160,7 +162,7 @@ func TestCaptureDesktop(t *testing.T) {
 	if strings.Contains(p.Devices[0].UniqueID, "f03cdc17723f279a") {
 		t.Fatal("the real unique ID leaked without --keep-ids")
 	}
-	if d.Name != "Radeon RX 9070 XT" || d.Device != 0x7550 || d.SubsystemVendor != 0x1849 || d.Compute.CUs != 64 || d.Memory.VRAM != 17095983104 || d.Memory.Type != "samsung" {
+	if d.Name != "Radeon RX 9070 XT" || d.Device != 0x7550 || d.SubsystemVendor != 0x1849 || d.Compute.CUs != 64 || d.Compute.StreamProcessors != 4096 || d.Memory.VRAM != 17095983104 || d.Memory.Type != "" {
 		t.Fatalf("card %+v", d)
 	}
 	if d.PCIe.Gen != 5 || d.PCIe.Width != 16 || d.Thermal.Slowdown != 110 || d.Thermal.Shutdown != 115 || p.Software.Driver != "7.0.0-43-generic" {
@@ -183,5 +185,96 @@ func TestCaptureDesktop(t *testing.T) {
 	}
 	if _, _, err := Capture(t.TempDir(), Options{}); err == nil {
 		t.Fatal("empty sysfs accepted")
+	}
+}
+
+// tree writes files below a new root.
+func tree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for name, content := range files {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+const (
+	kfdNode = "sys/class/kfd/kfd/topology/nodes/"
+	pciCard = "sys/bus/pci/devices/0000:05:00.0/"
+	mi300x  = "simd_count 1216\nsimd_per_cu 4\nwave_front_size 64\nvendor_id 4098\ndevice_id 29857\ndomain 0\n"
+)
+
+func TestCaptureRefusesPartitionedCards(t *testing.T) {
+	// The kernel ORs the partition number into location_id.
+	byNumber := map[string]string{
+		kfdNode + "1/properties": mi300x + "location_id 1280\n",
+		kfdNode + "2/properties": mi300x + "location_id 1281\n",
+	}
+	byMode := map[string]string{
+		kfdNode + "1/properties":              mi300x + "location_id 1280\n",
+		pciCard + "current_compute_partition": "CPX\n",
+	}
+	for name, files := range map[string]map[string]string{"two nodes": byNumber, "mode": byMode} {
+		if p, _, err := Capture(tree(t, files), Options{}); err == nil || !strings.Contains(err.Error(), "SPX") {
+			t.Errorf("%s: captured %+v, error %v", name, p, err)
+		}
+	}
+	byMode[pciCard+"current_compute_partition"] = "SPX\n"
+	if _, _, err := Capture(tree(t, byMode), Options{}); err != nil {
+		t.Errorf("SPX refused: %v", err)
+	}
+}
+
+// People publish captures, so nothing that identifies the machine goes in
+// unasked.
+func TestCaptureHidesIDs(t *testing.T) {
+	secrets := []string{"6782394018273645123", "6791200871340053044", "43416489234220117"}
+	root := tree(t, map[string]string{
+		kfdNode + "1/properties":   mi300x + "location_id 1280\nunique_id " + secrets[0] + "\nhive_id " + secrets[1] + "\n",
+		pciCard + "xgmi_device_id": secrets[2] + "\n",
+	})
+	for _, keep := range []bool{false, true} {
+		p, _, err := Capture(root, Options{KeepIDs: keep})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, field := range []string{p.Devices[0].UniqueID, p.XGMI.Hive, p.Devices[0].XGMIID} {
+			got, err := profile.ParseID(field)
+			if kept := fmt.Sprint(got) == secrets[i]; err != nil || got == 0 || kept != keep {
+				t.Errorf("KeepIDs %v: field %d is %q, the card has %s", keep, i, field, secrets[i])
+			}
+		}
+	}
+}
+
+func TestCaptureWithoutEdgeSensor(t *testing.T) {
+	files := map[string]string{kfdNode + "1/properties": mi300x + "location_id 1280\n"}
+	for name, v := range map[string]string{
+		"temp2_input": "45000", "temp2_crit": "100000", "temp2_emergency": "105000", "temp3_input": "41000",
+	} {
+		files[pciCard+"hwmon/hwmon2/"+name] = v + "\n"
+	}
+	p, notes, err := Capture(tree(t, files), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (profile.Thermal{Edge: 45, Hotspot: 45, Mem: 41, Slowdown: 100, Shutdown: 105}); p.Card.Thermal != want {
+		t.Errorf("thermal %+v, want %+v", p.Card.Thermal, want)
+	}
+	joined := strings.Join(notes, "\n")
+	if strings.Contains(joined, "temperature unknown") || !strings.Contains(joined, "no edge sensor") {
+		t.Errorf("temperature notes:\n%s", joined)
+	}
+	for _, want := range []string{"VRAM in use", "GTT size", "default power cap", "lowest power cap", "power unknown", "memory clock",
+		"PCIe speed", "highest PCIe speed", "highest PCIe width"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("no note about %s in:\n%s", want, joined)
+		}
 	}
 }

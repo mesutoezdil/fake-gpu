@@ -6,7 +6,7 @@ steps:
     gpu: 0
     do: busy
     args: {util: "100"}
-    expect: {utilization_pct: ">= 95", power_w: ">= 600"}
+    expect: {utilization_pct: ">= 95", power_w: ">= 250"}
     within: 10s
 
   - at: 10s

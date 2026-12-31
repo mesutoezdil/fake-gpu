@@ -1,0 +1,22 @@
+# Two jobs that each want the whole node. run.sh submits them in this order.
+apiVersion: spur.amd.com/v1alpha1
+kind: SpurJob
+metadata:
+  name: first
+  labels: {order: "1"}
+spec:
+  name: first
+  image: public.ecr.aws/docker/library/busybox:1.37.0
+  command: [sh, -c, 'echo "job $SPUR_JOB_ID has $(ls /dev/dri | grep -c renderD) GPUs"; sleep 20']
+  gpus: {count: 8}
+---
+apiVersion: spur.amd.com/v1alpha1
+kind: SpurJob
+metadata:
+  name: second
+  labels: {order: "2"}
+spec:
+  name: second
+  image: public.ecr.aws/docker/library/busybox:1.37.0
+  command: [sh, -c, 'echo "job $SPUR_JOB_ID has $(ls /dev/dri | grep -c renderD) GPUs"; sleep 5']
+  gpus: {count: 8}

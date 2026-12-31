@@ -10,7 +10,7 @@ import e2e
 MOCK = os.environ.get('MOCK_URL', 'http://localhost:8080')
 prometheus = e2e.Prometheus(os.environ.get('PROMETHEUS_URL', 'http://localhost:9090'))
 grafana = e2e.Grafana(os.environ.get('GRAFANA_URL', 'http://localhost:3000'),
-                      os.environ.get('GRAFANA_ADMIN_PASSWORD', 'amdmock'))
+                      os.environ.get('GRAFANA_ADMIN_PASSWORD', 'fake-gpu'))
 
 
 def mock(path, post=False):
@@ -88,7 +88,7 @@ def main():
     finally:
         mock('/api/actions/recover?gpu=0', post=True)
 
-    dashboard = check(lambda: grafana.get('/api/dashboards/uid/amd-real-exporter'), 'Grafana dashboard provisioned')['dashboard']
+    dashboard = check(lambda: grafana.get('/api/dashboards/uid/fake-gpu-exporter'), 'Grafana dashboard provisioned')['dashboard']
     datasource = grafana.get('/api/datasources/name/Prometheus')['uid']
     targets = [(panel['title'], target['expr']) for panel in dashboard['panels'] for target in panel.get('targets', [])]
     assert targets, 'dashboard has no panel queries'

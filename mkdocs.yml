@@ -1,87 +1,83 @@
-site_name: Fake GPU
-site_description: Run AMD GPU orchestration and monitoring demos without physical GPUs.
+# Built by scripts/docs/build.py, which fills docs_dir from docs/, demo/ and
+# the README. A page missing from the menu below fails the build.
+site_name: fake-gpu
+site_description: AMD Instinct GPUs for machines that have none, for testing schedulers, monitoring and fault handling.
 site_url: https://mesutoezdil.github.io/fake-gpu/
 repo_url: https://github.com/mesutoezdil/fake-gpu
-repo_name: mesutoezdil/fake-gpu
-docs_dir: tmp/docs-source
-site_dir: tmp/docs-site
-use_directory_urls: true
+docs_dir: tmp/docs/pages
+site_dir: tmp/docs/site
+
 theme:
   name: material
+  features:
+    - content.code.copy
+    - navigation.tabs
+    - navigation.top
+    - search.highlight
   palette:
-    - scheme: default
-      primary: deep orange
-      accent: orange
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: black
+      accent: red
       toggle:
         icon: material/weather-night
-        name: Switch to dark mode
-    - scheme: slate
-      primary: deep orange
-      accent: orange
+        name: Dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: black
+      accent: red
       toggle:
         icon: material/weather-sunny
-        name: Switch to light mode
-  features:
-    - navigation.tabs
-    - navigation.sections
-    - navigation.top
-    - content.code.copy
-    - search.suggest
-    - search.highlight
-plugins:
-  - search
+        name: Light mode
+
 markdown_extensions:
   - admonition
   - attr_list
-  - tables
-  - toc:
-      permalink: true
+  - md_in_html
+  - pymdownx.highlight
   - pymdownx.superfences:
       custom_fences:
         - name: mermaid
           class: mermaid
           format: !!python/name:pymdownx.superfences.fence_code_format
+  - toc:
+      permalink: true
+      # Same heading anchors as GitHub, so one link works in both places.
+      slugify: !!python/object/apply:pymdownx.slugs.slugify {kwds: {case: lower}}
+
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+  links:
+    anchors: warn
+    not_found: warn
+    unrecognized_links: warn
+
 nav:
   - Home:
       - Overview: index.md
       - Quick start: docs/getting-started.md
-      - Choose a demo: docs/demos.md
       - Troubleshooting: docs/troubleshooting.md
   - Guides:
-      - Overview: docs/guides/index.md
-      - Allocation:
-          - AMD DRA driver: docs/guides/dra.md
-          - AMD device plugin: docs/guides/device-plugin.md
-          - Same-GPU partition allocation: docs/guides/partition-allocation.md
-      - Platforms:
-          - Optional CUSE and libdrm: docs/guides/driver-mock.md
-          - OpenShift Local (restricted-v2): docs/guides/openshift-local.md
+      - Install on Kubernetes: docs/guides/install.md
+      - Device plugin: docs/guides/device-plugin.md
+      - DRA: docs/guides/dra.md
+      - Partitions of one card: docs/guides/partition-allocation.md
+      - Faults: docs/guides/faults.md
       - Telemetry: docs/guides/telemetry.md
+      - HIP programs: docs/guides/hip.md
+      - CUSE and libdrm: docs/guides/driver-mock.md
+      - OpenShift Local: docs/guides/openshift-local.md
   - Demos:
-      - Presenter guide: demo/README.md
-      - Workloads:
-          - Tiny LLM: demo/llm/README.md
-          - DRA allocation: demo/dra/README.md
-          - Multiple GPUs: demo/multi-gpu/README.md
-          - Same-GPU partitions: demo/partition-allocation/README.md
-          - Spur batch scheduling: demo/spur/README.md
-      - Tasks:
-          - Allocation and release: demo/allocation/README.md
-          - Failure injection: demo/faults/README.md
-          - Prometheus and Grafana: demo/telemetry/README.md
-          - Virtual partition controls: demo/partitioning/README.md
-          - Switching GPU profiles: demo/profiles/README.md
+      - Every demo: demo/README.md
+      - Faults: demo/faults/README.md
+      - Spur batch jobs: demo/spur/README.md
   - Reference:
       - Architecture: docs/reference/architecture.md
-      - How it works: docs/reference/how-it-works.md
+      - API and metrics: docs/reference/api.md
       - GPU profiles: docs/reference/profiles.md
-      - Simulation depth by area: docs/reference/simulation-depth.md
+      - Simulation depth: docs/reference/simulation-depth.md
   - Contributing:
       - Testing: docs/contributing/testing.md
-      - Documentation site: docs/contributing/docs-site.md
-validation:
-  nav:
-    omitted_files: ignore
-  links:
-    not_found: warn
-    anchors: warn
+      - Building: docs/contributing/building.md

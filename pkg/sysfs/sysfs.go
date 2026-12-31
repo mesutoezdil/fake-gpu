@@ -116,6 +116,11 @@ func (t *Tree) path(rel string) string { return filepath.Join(t.root, rel) }
 // write puts a layout on disk, symlinks relative so the tree resolves
 // wherever it is mounted.
 func (t *Tree) write(l *layout) error {
+	for _, rel := range l.dirs {
+		if err := os.MkdirAll(t.path(rel), 0o755); err != nil {
+			return err
+		}
+	}
 	for _, rel := range sorted(l.files) {
 		if err := writeFile(t.path(rel), l.files[rel]); err != nil {
 			return err
@@ -179,7 +184,7 @@ func (t *Tree) devices() error {
 	return nil
 }
 
-// placeholder leaves an existing character device alone: one survives an
+// placeholder keeps what is there, character devices included: one survives an
 // unclean agent shutdown, and opening it without a driver fails with ENXIO.
 func placeholder(path string) error {
 	info, err := os.Lstat(path)
@@ -187,29 +192,29 @@ func placeholder(path string) error {
 	case os.IsNotExist(err):
 	case err != nil:
 		return err
-	case info.Mode()&os.ModeCharDevice != 0:
+	case info.Mode()&os.ModeCharDevice != 0, info.Mode().IsRegular():
 		return nil
-	case !info.Mode().IsRegular():
+	default:
 		return fmt.Errorf("unexpected device placeholder type at %s: %s", path, info.Mode())
 	}
 	return writeFile(path, "")
 }
 
+// writeFile goes through a temporary file and a rename, so a reader never
+// sees an empty file or half a value.
 func writeFile(path, content string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(content), 0o644)
-}
-
-// replace writes through a temporary file and a rename, so a reader never
-// sees half a value.
-func replace(path, content string) error {
 	tmp := path + ".tmp"
-	if err := writeFile(tmp, content); err != nil {
+	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // clear empties dir and keeps its inode.

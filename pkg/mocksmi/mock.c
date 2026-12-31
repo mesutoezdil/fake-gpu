@@ -1,427 +1,604 @@
-// AMD SMI ABI 27 backend for the unmodified AMD GPU Agent and exporter.
+// libamd_smi for GPUs that exist only as files. The node agent keeps one
+// snapshot per GPU in the state directory (format: pkg/smistate) and replaces
+// it by rename, so every call here reads its GPU again and keeps no copy. The
+// only state in the library is how many callers have initialized it.
+//
+// A field the snapshot has no value for is all ones, AMD's "not available";
+// zero would reach the exporter as a measurement.
 #include "amdsmi.h"
-#include <stdint.h>
-#include <inttypes.h>
+
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-static int gpu_count;
-typedef struct {
-  int temp, power, cap, util, used, total, gfx, mem;
-  uint64_t ecc;
+#include <time.h>
+
+enum { MAX_GPUS = 64, UW_PER_W = 1000000, PAGE = 4096, FIRST_BAD_PAGE = 0x1000000 };
+#define SOCKET ((amdsmi_socket_handle)0xA000)
+#define FIRST_GPU 0x1000u
+
+static atomic_int users;
+
+bool mock_initialized(void) { return atomic_load(&users) > 0; }
+
+// ---- snapshots ----
+
+struct gpu {
+  unsigned index;
+  unsigned temp, power, cap, util, used, total, ecc, gfx, mem; // C, W, W, %, MiB, MiB, count, MHz, MHz
+  char name[128], uuid[64], status[32];
+  amdsmi_bdf_t bdf;
+  unsigned throttled, pages;
   unsigned device, cus, target, render, gfx_max, mem_max;
-  char name[128], uuid[128], bdf[64];
-  // Optional fifth row; absent in snapshots from older agents.
-  char status[32];
-  int throttled, retired;
-} state_t;
-static _Thread_local state_t state;
-static const char *root(void) {
-  const char *p = getenv("MOCK_AMDSMI_STATE_DIR");
-  return p ? p : "/var/lib/fake-gpu/smi";
-}
-static int load(int i) {
-  char path[512];
-  snprintf(path, sizeof(path), "%s/gpu%d", root(), i);
-  FILE *f = fopen(path, "r");
-  if (!f)
-    return 0;
-  int n =
-      fscanf(f, "%d %d %d %d %d %d %" SCNu64 " %d %d\n%127[^\n]\n%127[^\n]\n%63[^\n]",
-             &state.temp, &state.power, &state.cap, &state.util, &state.used,
-             &state.total, &state.ecc, &state.gfx, &state.mem, state.name,
-             state.uuid, state.bdf);
-  if (n != 12 || fscanf(f, "\n%31s %d %d", state.status, &state.throttled,
-                        &state.retired) != 3) {
-    strcpy(state.status, "healthy");
-    state.throttled = state.retired = 0;
-  }
-  state.device = 0x74a1;
-  state.cus = 304;
-  state.target = 90402;
-  state.render = 128 + i;
-  state.gfx_max = 2100;
-  state.mem_max = 1300;
-  unsigned device, cus, target, render, gfx_max, mem_max;
-  if (fscanf(f, "\n%u %u %u %u %u %u", &device, &cus, &target, &render, &gfx_max, &mem_max) == 6) {
-    state.device = device;
-    state.cus = cus;
-    state.target = target;
-    state.render = render;
-    state.gfx_max = gfx_max;
-    state.mem_max = mem_max;
-  }
-  fclose(f);
-  return n == 12;
+  unsigned slice, gfx_min, mem_min, sub_vendor, sub_device;
+  char compute[16], memory[16], vram_type[16], driver[128], serial[17], hive[32];
+  unsigned long long visible, gtt; // bytes
+};
+
+static FILE *open_state(const char *name) {
+  const char *dir = getenv("FAKE_GPU_STATE_DIR");
+  char path[4096];
+  snprintf(path, sizeof path, "%s/smi/%s", dir && *dir ? dir : "/var/lib/fake-gpu", name);
+  return fopen(path, "re");
 }
 
-static int initialized;
-static int index_of(amdsmi_processor_handle h) {
-  uintptr_t i = (uintptr_t)h;
-  return initialized && i >= 0x1000 && i < (uintptr_t)(0x1000 + gpu_count)
-             ? (int)(i - 0x1000)
-             : -1;
-}
-#define VALID(h, p)                                                            \
-  if (index_of(h) < 0 || !(p))                                                 \
-    return AMDSMI_STATUS_INVAL;                                                \
-  if (!load(index_of(h)))                                                      \
-  return AMDSMI_STATUS_NOT_FOUND
-amdsmi_status_t amdsmi_init(uint64_t flags) {
-  (void)flags;
-  char path[512];
-  snprintf(path, sizeof(path), "%s/count", root());
-  FILE *f = fopen(path, "r");
-  if (!f)
-    return AMDSMI_STATUS_NOT_FOUND;
-  int n = fscanf(f, "%d", &gpu_count);
+// gpu_count is -1 while the agent has not written its state yet.
+static int gpu_count(void) {
+  FILE *f = open_state("count");
+  int n = -1;
+  if (!f) return -1;
+  if (fscanf(f, "%d", &n) != 1 || n < 0 || n > MAX_GPUS) n = -1;
   fclose(f);
-  if (n != 1 || gpu_count < 1 || gpu_count > 64)
-    return AMDSMI_STATUS_INVAL;
-  initialized = 1;
-  fprintf(stderr, "fake-gpu: AMD SMI ABI 27 backend initialized\n");
-  return 0;
+  return n;
 }
+
+static void parse_line(struct gpu *g, int row, const char *line, int *good) {
+  unsigned domain, bus, dev, fn;
+  switch (row) {
+  case 0:
+    *good += sscanf(line, "%u %u %u %u %u %u %u %u %u", &g->temp, &g->power, &g->cap, &g->util, &g->used, &g->total,
+                    &g->ecc, &g->gfx, &g->mem) == 9;
+    break;
+  case 1: snprintf(g->name, sizeof g->name, "%s", line); break;
+  case 2: snprintf(g->uuid, sizeof g->uuid, "%s", line); break;
+  case 3:
+    if (sscanf(line, "%x:%x:%x.%x", &domain, &bus, &dev, &fn) != 4) break;
+    g->bdf = (amdsmi_bdf_t){.bdf = {fn & 7, dev & 31, bus & 255, domain}};
+    ++*good;
+    break;
+  case 4: sscanf(line, "%31s %u %u", g->status, &g->throttled, &g->pages); break;
+  case 5:
+    sscanf(line, "%u %u %u %u %u %u", &g->device, &g->cus, &g->target, &g->render, &g->gfx_max, &g->mem_max);
+    break;
+  default: // "key value" lines; a key this library does not know is skipped
+    (void)(sscanf(line, "slice %u", &g->slice) == 1 || sscanf(line, "compute %15s", g->compute) == 1 ||
+           sscanf(line, "memory %15s", g->memory) == 1 || sscanf(line, "gfx_min %u", &g->gfx_min) == 1 ||
+           sscanf(line, "mem_min %u", &g->mem_min) == 1 || sscanf(line, "visible_vram %llu", &g->visible) == 1 ||
+           sscanf(line, "gtt %llu", &g->gtt) == 1 || sscanf(line, "vram_type %15s", g->vram_type) == 1 ||
+           sscanf(line, "subsystem %x %x", &g->sub_vendor, &g->sub_device) == 2 ||
+           sscanf(line, "unique_id %16s", g->serial) == 1 || sscanf(line, "driver %127s", g->driver) == 1 ||
+           sscanf(line, "hive %31s", g->hive) == 1);
+  }
+}
+
+static amdsmi_status_t read_gpu(unsigned index, struct gpu *g) {
+  char name[16], text[4096], *rest = text, *line;
+  snprintf(name, sizeof name, "gpu%u", index);
+  FILE *f = open_state(name);
+  if (!f) return AMDSMI_STATUS_NOT_FOUND;
+  text[fread(text, 1, sizeof text - 1, f)] = 0;
+  fclose(f);
+
+  *g = (struct gpu){.index = index, .render = 128 + index};
+  int good = 0;
+  for (int row = 0; (line = strsep(&rest, "\n")); row++) parse_line(g, row, line, &good);
+  return good == 2 ? AMDSMI_STATUS_SUCCESS : AMDSMI_STATUS_UNEXPECTED_DATA;
+}
+
+// query is the start of every per-GPU call: it checks the library state, the
+// handle and the caller's output pointer, then reads the snapshot.
+static amdsmi_status_t query(amdsmi_processor_handle handle, const void *out, struct gpu *g) {
+  if (!mock_initialized()) return AMDSMI_STATUS_NOT_INIT;
+  uintptr_t index = (uintptr_t)handle - FIRST_GPU;
+  if (!out || index >= MAX_GPUS || (int)index >= gpu_count()) return AMDSMI_STATUS_INVAL;
+  return read_gpu(index, g);
+}
+
+#define QUERY(handle, out)                                                                                            \
+  struct gpu g;                                                                                                       \
+  amdsmi_status_t status = query(handle, out, &g);                                                                    \
+  if (status != AMDSMI_STATUS_SUCCESS) return status
+
+// ---- derived values ----
+
+static const struct {
+  const char *name;
+  amdsmi_accelerator_partition_type_t type;
+  unsigned slices;
+} modes[] = {{"SPX", AMDSMI_ACCELERATOR_PARTITION_SPX, 1},
+             {"DPX", AMDSMI_ACCELERATOR_PARTITION_DPX, 2},
+             {"TPX", AMDSMI_ACCELERATOR_PARTITION_TPX, 3},
+             {"QPX", AMDSMI_ACCELERATOR_PARTITION_QPX, 4},
+             {"CPX", AMDSMI_ACCELERATOR_PARTITION_CPX, 8}};
+
+// mode_of returns an index into modes, or -1 when the snapshot names none.
+static int mode_of(const struct gpu *g) {
+  for (int i = 0; i < (int)(sizeof modes / sizeof *modes); i++)
+    if (!strcmp(g->compute, modes[i].name)) return i;
+  return -1;
+}
+
+// card_of numbers physical cards: the slices of one share serial and OAM.
+static unsigned card_of(const struct gpu *g) {
+  int mode = mode_of(g);
+  return g->index / (mode < 0 ? 1 : modes[mode].slices);
+}
+
+// Junction and memory run 6 C above and 4 C below edge, as in the hwmon files
+// of pkg/sysfs. A crashed GPU reads 0 everywhere.
+static unsigned junction(const struct gpu *g) { return g->temp ? g->temp + 6 : 0; }
+static unsigned hbm(const struct gpu *g) { return g->temp > 4 ? g->temp - 4 : 0; }
+
+static bool links_down(const struct gpu *g) {
+  return !strcmp(g->status, "xgmi_link_down") || !strcmp(g->status, "crashed");
+}
+
+// fill_links gives every other card of the hive one slot, up while both ends are. Slices
+// of a card share its links, so a peer card counts once, and is down if any of
+// its slices is. Slots without a card stay "not available", AMD's disabled.
+static void fill_links(const struct gpu *self, uint16_t link[AMDSMI_MAX_NUM_XGMI_LINKS]) {
+  uint64_t card[AMDSMI_MAX_NUM_XGMI_LINKS];
+  int cards = 0, count = gpu_count();
+  for (int i = 0; i < count; i++) {
+    struct gpu peer;
+    if (read_gpu(i, &peer) != AMDSMI_STATUS_SUCCESS || peer.bdf.as_uint == self->bdf.as_uint ||
+        strcmp(peer.hive, self->hive))
+      continue;
+    int slot = 0;
+    while (slot < cards && card[slot] != peer.bdf.as_uint) slot++;
+    if (slot == AMDSMI_MAX_NUM_XGMI_LINKS) continue;
+    if (slot == cards) {
+      card[cards++] = peer.bdf.as_uint;
+      link[slot] = !links_down(self);
+    }
+    if (links_down(&peer)) link[slot] = 0;
+  }
+}
+
+// ---- library ----
+
+amdsmi_status_t amdsmi_init(uint64_t flags) {
+  if (!(flags & AMDSMI_INIT_AMD_GPUS)) return AMDSMI_STATUS_INVAL;
+  if (gpu_count() < 0) return AMDSMI_STATUS_NOT_FOUND;
+  if (atomic_fetch_add(&users, 1) == 0) fputs("fake-gpu: AMD SMI ABI 27 backend initialized\n", stderr);
+  return AMDSMI_STATUS_SUCCESS;
+}
+
 amdsmi_status_t amdsmi_shut_down(void) {
-  initialized = 0;
-  return 0;
-}
-amdsmi_status_t amdsmi_get_socket_handles(uint32_t *n,
-                                          amdsmi_socket_handle *h) {
-  if (!n)
-    return AMDSMI_STATUS_INVAL;
-  if (h) {
-    if (*n < 1)
-      return AMDSMI_STATUS_OUT_OF_RESOURCES;
-    h[0] = (void *)0xA000;
+  int n = atomic_load(&users);
+  while (n > 0 && !atomic_compare_exchange_weak(&users, &n, n - 1)) {
   }
-  *n = 1;
-  return 0;
+  return AMDSMI_STATUS_SUCCESS;
 }
-amdsmi_status_t amdsmi_get_processor_handles(amdsmi_socket_handle s,
-                                             uint32_t *n,
-                                             amdsmi_processor_handle *h) {
-  if (s != (void *)0xA000 || !n)
-    return AMDSMI_STATUS_INVAL;
-  if (h) {
-    if (*n < (unsigned)gpu_count)
-      return AMDSMI_STATUS_OUT_OF_RESOURCES;
-    for (int i = 0; i < gpu_count; i++)
-      h[i] = (void *)(uintptr_t)(0x1000 + i);
-  }
-  *n = gpu_count;
-  return 0;
+
+// Not in the pinned header, but AMD's Python binding looks it up on import.
+// Nothing here ever hands out such a list.
+void amdsmi_free_name_value_pairs(void *pairs) { (void)pairs; }
+
+// ---- enumeration ----
+
+// list answers the two-step protocol of the handle calls: a NULL array asks
+// for the number of entries, otherwise *room says how many fit.
+static amdsmi_status_t list(uint32_t *room, void **out, uint32_t have, uintptr_t first) {
+  uint32_t fit = *room;
+  *room = have;
+  if (!out) return AMDSMI_STATUS_SUCCESS;
+  for (uint32_t i = 0; i < have && i < fit; i++) out[i] = (void *)(first + i);
+  if (have <= fit) return AMDSMI_STATUS_SUCCESS;
+  *room = fit;
+  return AMDSMI_STATUS_OUT_OF_RESOURCES;
 }
-amdsmi_status_t amdsmi_get_processor_type(amdsmi_processor_handle h,
-                                          processor_type_t *t) {
-  VALID(h, t);
-  *t = AMDSMI_PROCESSOR_TYPE_AMD_GPU;
-  return 0;
+
+amdsmi_status_t amdsmi_get_socket_handles(uint32_t *socket_count, amdsmi_socket_handle *socket_handles) {
+  if (!mock_initialized()) return AMDSMI_STATUS_NOT_INIT;
+  if (!socket_count) return AMDSMI_STATUS_INVAL;
+  return list(socket_count, socket_handles, 1, (uintptr_t)SOCKET);
 }
-amdsmi_status_t amdsmi_get_socket_info(amdsmi_socket_handle h, size_t n,
-                                       char *name) {
-  if (h != (void *)0xA000 || !name || !n)
-    return AMDSMI_STATUS_INVAL;
-  snprintf(name, n, "AMD mock socket");
-  return 0;
+
+amdsmi_status_t amdsmi_get_socket_info(amdsmi_socket_handle socket, size_t len, char *name) {
+  if (!mock_initialized()) return AMDSMI_STATUS_NOT_INIT;
+  if (socket != SOCKET || !name || !len) return AMDSMI_STATUS_INVAL;
+  snprintf(name, len, "AMD mock socket");
+  return AMDSMI_STATUS_SUCCESS;
 }
-amdsmi_status_t amdsmi_get_gpu_device_bdf(amdsmi_processor_handle h,
-                                          amdsmi_bdf_t *p) {
-  VALID(h, p);
-  memset(p, 0, sizeof(*p));
-  unsigned domain, bus, device, function;
-  if (sscanf(state.bdf, "%x:%x:%x.%x", &domain, &bus, &device, &function) != 4)
-    return AMDSMI_STATUS_INVAL;
-  p->domain_number = domain;
-  p->bus_number = bus;
-  p->device_number = device;
-  p->function_number = function;
-  return 0;
+
+amdsmi_status_t amdsmi_get_processor_handles(amdsmi_socket_handle socket, uint32_t *processor_count,
+                                             amdsmi_processor_handle *processor_handles) {
+  if (!mock_initialized()) return AMDSMI_STATUS_NOT_INIT;
+  int count = gpu_count();
+  if (socket != SOCKET || !processor_count) return AMDSMI_STATUS_INVAL;
+  if (count < 0) return AMDSMI_STATUS_NOT_FOUND;
+  return list(processor_count, processor_handles, count, FIRST_GPU);
 }
-// Identity lookup used by discovery clients such as HAMi. Resolve from the
-// same snapshots as enumeration; unknown or missing devices never succeed.
-amdsmi_status_t amdsmi_get_processor_handle_from_bdf(
-    amdsmi_bdf_t bdf, amdsmi_processor_handle *processor_handle) {
-  if (!processor_handle)
-    return AMDSMI_STATUS_INVAL;
-  *processor_handle = NULL;
-  if (!initialized)
-    return AMDSMI_STATUS_NOT_INIT;
-  for (int i = 0; i < gpu_count; i++) {
-    amdsmi_bdf_t candidate = {0};
-    amdsmi_processor_handle handle = (void *)(uintptr_t)(0x1000 + i);
-    if (amdsmi_get_gpu_device_bdf(handle, &candidate) == AMDSMI_STATUS_SUCCESS &&
-        candidate.as_uint == bdf.as_uint) {
-      *processor_handle = handle;
+
+amdsmi_status_t amdsmi_get_processor_type(amdsmi_processor_handle handle, processor_type_t *type) {
+  QUERY(handle, type);
+  *type = AMDSMI_PROCESSOR_TYPE_AMD_GPU;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_get_processor_handle_from_bdf(amdsmi_bdf_t bdf, amdsmi_processor_handle *handle) {
+  if (!mock_initialized()) return AMDSMI_STATUS_NOT_INIT;
+  if (!handle) return AMDSMI_STATUS_INVAL;
+  for (int i = 0, count = gpu_count(); i < count; i++) {
+    struct gpu g;
+    if (read_gpu(i, &g) == AMDSMI_STATUS_SUCCESS && g.bdf.as_uint == bdf.as_uint) {
+      *handle = (amdsmi_processor_handle)(uintptr_t)(FIRST_GPU + i);
       return AMDSMI_STATUS_SUCCESS;
     }
   }
   return AMDSMI_STATUS_NOT_FOUND;
 }
-amdsmi_status_t amdsmi_get_gpu_bdf_id(amdsmi_processor_handle h, uint64_t *p) {
-  VALID(h, p);
-  unsigned domain, bus, device, function;
-  if (sscanf(state.bdf, "%x:%x:%x.%x", &domain, &bus, &device, &function) != 4)
-    return AMDSMI_STATUS_INVAL;
-  *p = ((uint64_t)domain << 32) | ((uint64_t)bus << 8) |
-       ((uint64_t)device << 3) | function;
+
+// ---- identity ----
+
+amdsmi_status_t amdsmi_get_gpu_device_uuid(amdsmi_processor_handle handle, unsigned int *len, char *uuid) {
+  QUERY(handle, len && uuid ? uuid : NULL);
+  unsigned need = strlen(g.uuid) + 1, room = *len;
+  *len = need;
+  if (room < need) return AMDSMI_STATUS_OUT_OF_RESOURCES;
+  memcpy(uuid, g.uuid, need);
   return AMDSMI_STATUS_SUCCESS;
 }
-amdsmi_status_t amdsmi_get_gpu_device_uuid(amdsmi_processor_handle h,
-                                           unsigned int *n, char *p) {
-  VALID(h, n);
-  unsigned len = strlen(state.uuid) + 1;
-  if (!p) {
-    *n = len;
-    return 0;
+
+amdsmi_status_t amdsmi_get_gpu_device_bdf(amdsmi_processor_handle handle, amdsmi_bdf_t *bdf) {
+  QUERY(handle, bdf);
+  *bdf = g.bdf;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+// Unlike amdsmi_bdf_t, the ID has the domain in bits 63:32 and the partition
+// in bits 31:28.
+amdsmi_status_t amdsmi_get_gpu_bdf_id(amdsmi_processor_handle handle, uint64_t *id) {
+  QUERY(handle, id);
+  *id = (uint64_t)g.bdf.bdf.domain_number << 32 | (uint64_t)(g.slice & 15) << 28 | (g.bdf.as_uint & 0xFFFF);
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+// KFD node 0 is the CPU, so GPU nodes and IDs start at 1.
+amdsmi_status_t amdsmi_get_gpu_kfd_info(amdsmi_processor_handle handle, amdsmi_kfd_info_t *info) {
+  QUERY(handle, info);
+  *info = (amdsmi_kfd_info_t){.kfd_id = g.index + 1, .node_id = g.index + 1, .current_partition_id = g.slice};
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_get_gpu_enumeration_info(amdsmi_processor_handle handle, amdsmi_enumeration_info_t *info) {
+  QUERY(handle, info);
+  *info = (amdsmi_enumeration_info_t){
+      .drm_render = g.render, .drm_card = g.index, .hsa_id = g.index + 1, .hip_id = g.index, .oam_id = card_of(&g)};
+  if (*g.serial) snprintf(info->hip_uuid, sizeof info->hip_uuid, "GPU-%s", g.serial);
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+// gfx_name turns KFD's decimal 90402 into 0x942: AMD SMI reports the digits of
+// the gfx name, whose minor and stepping are hex, as a number.
+static uint64_t gfx_name(unsigned target) {
+  char name[32];
+  snprintf(name, sizeof name, "%u%x%x", target / 10000, target / 100 % 100, target % 100);
+  return strtoull(name, NULL, 16);
+}
+
+amdsmi_status_t amdsmi_get_gpu_asic_info(amdsmi_processor_handle handle, amdsmi_asic_info_t *info) {
+  QUERY(handle, info);
+  *info = (amdsmi_asic_info_t){.vendor_id = 0x1002,
+                               .vendor_name = "AMD",
+                               .subvendor_id = g.sub_vendor,
+                               .device_id = g.device,
+                               .oam_id = card_of(&g),
+                               .num_of_compute_units = g.cus,
+                               .target_graphics_version = gfx_name(g.target),
+                               .subsystem_id = g.sub_device};
+  snprintf(info->market_name, sizeof info->market_name, "%s", g.name);
+  snprintf(info->asic_serial, sizeof info->asic_serial, "%s", g.serial);
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_get_gpu_board_info(amdsmi_processor_handle handle, amdsmi_board_info_t *info) {
+  QUERY(handle, info);
+  *info = (amdsmi_board_info_t){.manufacturer_name = "AMD"};
+  snprintf(info->model_number, sizeof info->model_number, "%s", g.name);
+  snprintf(info->product_name, sizeof info->product_name, "%s", g.name);
+  snprintf(info->product_serial, sizeof info->product_serial, "MOCK-%04u", card_of(&g));
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_get_gpu_driver_info(amdsmi_processor_handle handle, amdsmi_driver_info_t *info) {
+  QUERY(handle, info);
+  *info = (amdsmi_driver_info_t){.driver_name = "amdgpu"};
+  snprintf(info->driver_version, sizeof info->driver_version, "%s", g.driver);
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+// ---- partitions ----
+
+// The driver keeps the partition modes on the card's own device, which is
+// slice 0. The other slices answer NOT_SUPPORTED, and GPU Agent relies on it:
+// each slice that names a mode starts another card there.
+static amdsmi_status_t copy_mode(const struct gpu *g, char *out, uint32_t len, const char *mode) {
+  if (g->slice || !*mode) return AMDSMI_STATUS_NOT_SUPPORTED;
+  return (uint32_t)snprintf(out, len, "%s", mode) < len ? AMDSMI_STATUS_SUCCESS : AMDSMI_STATUS_INSUFFICIENT_SIZE;
+}
+
+amdsmi_status_t amdsmi_get_gpu_compute_partition(amdsmi_processor_handle handle, char *mode, uint32_t len) {
+  QUERY(handle, len ? mode : NULL);
+  return copy_mode(&g, mode, len, g.compute);
+}
+
+amdsmi_status_t amdsmi_get_gpu_memory_partition(amdsmi_processor_handle handle, char *mode, uint32_t len) {
+  QUERY(handle, len ? mode : NULL);
+  return copy_mode(&g, mode, len, g.memory);
+}
+
+// partition_id is an array whose first entry is the slice's own ID. It is set
+// even when the profile is not supported; GPU Agent reads it in both cases.
+amdsmi_status_t amdsmi_get_gpu_accelerator_partition_profile(amdsmi_processor_handle handle,
+                                                             amdsmi_accelerator_partition_profile_t *profile,
+                                                             uint32_t *partition_id) {
+  QUERY(handle, partition_id ? profile : NULL);
+  *partition_id = g.slice;
+  *profile = (amdsmi_accelerator_partition_profile_t){.num_partitions = UINT32_MAX, .profile_index = UINT32_MAX};
+  int mode = mode_of(&g);
+  if (g.slice || mode < 0) return AMDSMI_STATUS_NOT_SUPPORTED;
+  profile->profile_type = modes[mode].type;
+  profile->num_partitions = modes[mode].slices;
+  unsigned nps = 0;
+  if (sscanf(g.memory, "NPS%u", &nps) == 1) profile->memory_caps.nps_cap_mask = nps & 15;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+// ---- memory ----
+
+amdsmi_status_t amdsmi_get_gpu_vram_info(amdsmi_processor_handle handle, amdsmi_vram_info_t *info) {
+  static const struct {
+    const char *name;
+    amdsmi_vram_type_t type;
+  } types[] = {{"hbm", AMDSMI_VRAM_TYPE_HBM},       {"hbm2", AMDSMI_VRAM_TYPE_HBM2},
+               {"hbm2e", AMDSMI_VRAM_TYPE_HBM2E},   {"hbm3", AMDSMI_VRAM_TYPE_HBM3},
+               {"hbm3e", AMDSMI_VRAM_TYPE_HBM3E},   {"gddr6", AMDSMI_VRAM_TYPE_GDDR6}};
+  QUERY(handle, info);
+  *info = (amdsmi_vram_info_t){.vram_vendor = "AMD mock", .vram_size = g.total};
+  for (size_t i = 0; i < sizeof types / sizeof *types; i++)
+    if (!strcmp(g.vram_type, types[i].name)) info->vram_type = types[i].type;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_get_gpu_vram_usage(amdsmi_processor_handle handle, amdsmi_vram_usage_t *info) {
+  QUERY(handle, info);
+  *info = (amdsmi_vram_usage_t){.vram_total = g.total, .vram_used = g.used};
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+static uint64_t heap_size(const struct gpu *g, amdsmi_memory_type_t type) {
+  switch (type) {
+  case AMDSMI_MEM_TYPE_VRAM: return (uint64_t)g->total << 20;
+  case AMDSMI_MEM_TYPE_VIS_VRAM: return g->visible;
+  case AMDSMI_MEM_TYPE_GTT: return g->gtt;
   }
-  if (*n < len) {
-    *n = len;
-    return AMDSMI_STATUS_OUT_OF_RESOURCES;
-  }
-  snprintf(p, *n, "%s", state.uuid);
-  *n = len;
-  return 0;
-}
-amdsmi_status_t amdsmi_get_gpu_asic_info(amdsmi_processor_handle h,
-                                         amdsmi_asic_info_t *p) {
-  VALID(h, p);
-  memset(p, 0, sizeof(*p));
-  snprintf(p->market_name, sizeof(p->market_name), "%s", state.name);
-  snprintf(p->vendor_name, sizeof(p->vendor_name), "AMD");
-  p->vendor_id = 0x1002;
-  p->device_id = state.device;
-  p->oam_id = index_of(h);
-  p->num_of_compute_units = state.cus;
-  p->target_graphics_version = state.target;
-  return 0;
-}
-amdsmi_status_t amdsmi_get_gpu_metrics_info(amdsmi_processor_handle h,
-                                            amdsmi_gpu_metrics_t *p) {
-  VALID(h, p);
-  memset(p, 0, sizeof(*p));
-  p->common_header.structure_size = sizeof(*p);
-  p->common_header.format_revision = 1;
-  p->common_header.content_revision = 4;
-  p->temperature_edge = state.temp;
-  p->temperature_hotspot = state.temp ? state.temp + 6 : 0;
-  p->temperature_mem = state.temp > 4 ? state.temp - 4 : 0;
-  p->average_gfx_activity = state.util;
-  p->average_socket_power = state.power;
-  p->current_socket_power = state.power;
-  p->current_gfxclk = state.gfx;
-  for (unsigned i = 0; i < AMDSMI_MAX_NUM_GFX_CLKS; i++)
-    p->current_gfxclks[i] = state.gfx;
-  p->current_uclk = state.mem;
-  p->pcie_link_width = 16;
-  p->pcie_link_speed = 320;
-  p->throttle_status = state.throttled;
-  p->indep_throttle_status = state.throttled;
-  state_t own = state;
-  int link = 0;
-  for (int i = 0; i < gpu_count && link < AMDSMI_MAX_NUM_XGMI_LINKS; i++) {
-    if (i == index_of(h))
-      continue;
-    p->xgmi_link_status[link++] = strcmp(own.status, "xgmi_link_down") &&
-        strcmp(own.status, "crashed") && load(i) &&
-        strcmp(state.status, "xgmi_link_down") && strcmp(state.status, "crashed");
-  }
-  state = own;
-  return 0;
-}
-// Retired pages mirror ras/gpu_vram_bad_pages: one 4 KiB page per record.
-amdsmi_status_t amdsmi_get_gpu_bad_page_info(amdsmi_processor_handle h,
-                                             uint32_t *n,
-                                             amdsmi_retired_page_record_t *p) {
-  VALID(h, n);
-  uint32_t have = (uint32_t)state.retired;
-  if (p) {
-    if (*n < have)
-      have = *n;
-    for (uint32_t i = 0; i < have; i++) {
-      p[i].page_address = (uint64_t)(0x1000 + i) << 12;
-      p[i].page_size = 4096;
-      p[i].status = AMDSMI_MEM_PAGE_STATUS_RESERVED;
-    }
-  }
-  *n = have;
-  return 0;
-}
-amdsmi_status_t amdsmi_gpu_xgmi_error_status(amdsmi_processor_handle h,
-                                             amdsmi_xgmi_status_t *p) {
-  VALID(h, p);
-  *p = strcmp(state.status, "xgmi_link_down") ? AMDSMI_XGMI_STATUS_NO_ERRORS
-                                              : AMDSMI_XGMI_STATUS_ERROR;
-  return 0;
-}
-// Only processor-hot and socket-thermal throttling are modelled. Every other
-// field keeps the all-ones value the ABI defines as "unsupported".
-amdsmi_status_t amdsmi_get_violation_status(amdsmi_processor_handle h,
-                                            amdsmi_violation_status_t *p) {
-  VALID(h, p);
-  memset(p, 0xFF, sizeof(*p));
-  p->active_prochot_thrm = p->active_socket_thrm = state.throttled;
-  p->per_prochot_thrm = p->per_socket_thrm = state.throttled ? 100 : 0;
-  p->active_ppt_pwr = p->active_vr_thrm = p->active_hbm_thrm = 0;
-  p->per_ppt_pwr = p->per_vr_thrm = p->per_hbm_thrm = 0;
-  return 0;
-}
-amdsmi_status_t amdsmi_get_power_info(amdsmi_processor_handle h,
-                                      amdsmi_power_info_t *p) {
-  VALID(h, p);
-  memset(p, 0, sizeof(*p));
-  p->socket_power = state.power;
-  p->current_socket_power = state.power;
-  p->average_socket_power = state.power;
-  p->power_limit = state.cap;
-  return 0;
-}
-amdsmi_status_t amdsmi_get_gpu_memory_total(amdsmi_processor_handle h,
-                                            amdsmi_memory_type_t t,
-                                            uint64_t *p) {
-  VALID(h, p);
-  if (t != AMDSMI_MEM_TYPE_VRAM)
-    return AMDSMI_STATUS_NOT_SUPPORTED;
-  *p = (uint64_t)state.total << 20;
-  return 0;
-}
-amdsmi_status_t amdsmi_get_gpu_memory_usage(amdsmi_processor_handle h,
-                                            amdsmi_memory_type_t t,
-                                            uint64_t *p) {
-  VALID(h, p);
-  if (t != AMDSMI_MEM_TYPE_VRAM)
-    return AMDSMI_STATUS_NOT_SUPPORTED;
-  *p = (uint64_t)state.used << 20;
-  return 0;
-}
-amdsmi_status_t amdsmi_get_gpu_vram_usage(amdsmi_processor_handle h,
-                                          amdsmi_vram_usage_t *p) {
-  VALID(h, p);
-  memset(p, 0, sizeof(*p));
-  p->vram_total = state.total;
-  p->vram_used = state.used;
-  return 0;
-}
-amdsmi_status_t amdsmi_get_clock_info(amdsmi_processor_handle h,
-                                      amdsmi_clk_type_t t,
-                                      amdsmi_clk_info_t *p) {
-  VALID(h, p);
-  if (t != AMDSMI_CLK_TYPE_GFX && t != AMDSMI_CLK_TYPE_MEM)
-    return AMDSMI_STATUS_NOT_SUPPORTED;
-  memset(p, 0, sizeof(*p));
-  p->clk = t == AMDSMI_CLK_TYPE_MEM ? state.mem : state.gfx;
-  p->min_clk = p->clk;
-  p->max_clk = t == AMDSMI_CLK_TYPE_MEM ? state.mem_max : state.gfx_max;
-  return 0;
-}
-amdsmi_status_t amdsmi_get_gpu_kfd_info(amdsmi_processor_handle h,
-                                        amdsmi_kfd_info_t *p) {
-  VALID(h, p);
-  memset(p, 0, sizeof(*p));
-  p->kfd_id = index_of(h) + 1;
-  p->node_id = index_of(h) + 1;
-  return 0;
-}
-amdsmi_status_t amdsmi_get_gpu_driver_info(amdsmi_processor_handle h,
-                                           amdsmi_driver_info_t *p) {
-  VALID(h, p);
-  memset(p, 0, sizeof(*p));
-  snprintf(p->driver_name, sizeof(p->driver_name), "amdgpu");
-  snprintf(p->driver_version, sizeof(p->driver_version), "mock");
-  return 0;
-}
-amdsmi_status_t amdsmi_get_temp_metric(amdsmi_processor_handle h,
-                                       amdsmi_temperature_type_t t,
-                                       amdsmi_temperature_metric_t m,
-                                       int64_t *p) {
-  VALID(h, p);
-  if (m != AMDSMI_TEMP_CURRENT)
-    return AMDSMI_STATUS_NOT_SUPPORTED;
-  int temp = state.temp;
-  switch (t) {
-  case AMDSMI_TEMPERATURE_TYPE_EDGE: break;
-  case AMDSMI_TEMPERATURE_TYPE_HOTSPOT: temp = temp ? temp + 6 : 0; break;
-  case AMDSMI_TEMPERATURE_TYPE_VRAM: temp = temp > 4 ? temp - 4 : 0; break;
-  default: return AMDSMI_STATUS_NOT_SUPPORTED;
-  }
-  *p = (int64_t)temp * 1000;
-  return 0;
-}
-amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle h,
-                                               amdsmi_error_count_t *p) {
-  VALID(h, p);
-  memset(p, 0, sizeof(*p));
-  p->uncorrectable_count = state.ecc;
-  return 0;
-}
-amdsmi_status_t amdsmi_get_gpu_activity(amdsmi_processor_handle h,
-                                        amdsmi_engine_usage_t *p) {
-  VALID(h, p);
-  memset(p, 0, sizeof(*p));
-  p->gfx_activity = state.util;
   return 0;
 }
 
-amdsmi_status_t amdsmi_get_gpu_board_info(amdsmi_processor_handle h,
-                                          amdsmi_board_info_t *p) {
-  VALID(h, p);
-  memset(p, 0, sizeof(*p));
-  snprintf(p->model_number, sizeof(p->model_number), "%s", state.name);
-  snprintf(p->product_name, sizeof(p->product_name), "%s", state.name);
-  snprintf(p->product_serial, sizeof(p->product_serial), "MOCK-%04d",
-           index_of(h));
-  snprintf(p->manufacturer_name, sizeof(p->manufacturer_name), "AMD");
-  return 0;
+amdsmi_status_t amdsmi_get_gpu_memory_total(amdsmi_processor_handle handle, amdsmi_memory_type_t type,
+                                            uint64_t *total) {
+  QUERY(handle, total);
+  if (!heap_size(&g, type)) return AMDSMI_STATUS_NOT_SUPPORTED;
+  *total = heap_size(&g, type);
+  return AMDSMI_STATUS_SUCCESS;
 }
-amdsmi_status_t amdsmi_get_gpu_vram_info(amdsmi_processor_handle h,
-                                         amdsmi_vram_info_t *p) {
-  VALID(h, p);
-  memset(p, 0, sizeof(*p));
-  p->vram_type = AMDSMI_VRAM_TYPE_HBM;
-  p->vram_size = state.total;
-  snprintf(p->vram_vendor, sizeof(p->vram_vendor), "AMD mock");
-  return 0;
+
+// As in sysfs, all VRAM in use is visible and nothing uses GTT.
+amdsmi_status_t amdsmi_get_gpu_memory_usage(amdsmi_processor_handle handle, amdsmi_memory_type_t type,
+                                            uint64_t *used) {
+  QUERY(handle, used);
+  if (!heap_size(&g, type)) return AMDSMI_STATUS_NOT_SUPPORTED;
+  *used = type == AMDSMI_MEM_TYPE_GTT ? 0 : (uint64_t)g.used << 20;
+  return AMDSMI_STATUS_SUCCESS;
 }
-amdsmi_status_t amdsmi_get_power_cap_info(amdsmi_processor_handle h,
-                                          uint32_t sensor,
-                                          amdsmi_power_cap_info_t *p) {
-  VALID(h, p);
-  (void)sensor;
-  memset(p, 0, sizeof(*p));
-  p->power_cap = (uint64_t)state.cap * 1000000;
-  p->default_power_cap = p->power_cap;
-  p->max_power_cap = p->power_cap;
-  return 0;
+
+// The page numbers match ras/gpu_vram_bad_pages.
+amdsmi_status_t amdsmi_get_gpu_bad_page_info(amdsmi_processor_handle handle, uint32_t *num_pages,
+                                             amdsmi_retired_page_record_t *info) {
+  QUERY(handle, num_pages);
+  if (info && *num_pages < g.pages) g.pages = *num_pages;
+  *num_pages = g.pages;
+  for (uint32_t i = 0; info && i < g.pages; i++)
+    info[i] = (amdsmi_retired_page_record_t){FIRST_BAD_PAGE + (uint64_t)i * PAGE, PAGE, AMDSMI_MEM_PAGE_STATUS_RESERVED};
+  return AMDSMI_STATUS_SUCCESS;
 }
-amdsmi_status_t amdsmi_get_gpu_ecc_count(amdsmi_processor_handle h,
-                                         amdsmi_gpu_block_t block,
-                                         amdsmi_error_count_t *p) {
-  VALID(h, p);
-  if (block != AMDSMI_GPU_BLOCK_UMC)
+
+// ---- errors ----
+
+// The counters belong to the card, so any slice reports what was injected into
+// all of them. GPU Agent asks only slice 0.
+static uint64_t card_errors(const struct gpu *g) {
+  uint64_t errors = 0;
+  for (int i = 0, count = gpu_count(); i < count; i++) {
+    struct gpu slice;
+    if (read_gpu(i, &slice) == AMDSMI_STATUS_SUCCESS && slice.bdf.as_uint == g->bdf.as_uint) errors += slice.ecc;
+  }
+  return errors;
+}
+
+amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle handle, amdsmi_error_count_t *count) {
+  QUERY(handle, count);
+  *count = (amdsmi_error_count_t){.uncorrectable_count = card_errors(&g)};
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+// Injected errors are memory errors, so they all belong to the UMC block.
+amdsmi_status_t amdsmi_get_gpu_ecc_count(amdsmi_processor_handle handle, amdsmi_gpu_block_t block,
+                                         amdsmi_error_count_t *count) {
+  QUERY(handle, count);
+  if (block != AMDSMI_GPU_BLOCK_UMC) return AMDSMI_STATUS_NOT_SUPPORTED;
+  *count = (amdsmi_error_count_t){.uncorrectable_count = card_errors(&g)};
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_gpu_xgmi_error_status(amdsmi_processor_handle handle, amdsmi_xgmi_status_t *xgmi) {
+  QUERY(handle, xgmi);
+  *xgmi = strcmp(g.status, "xgmi_link_down") ? AMDSMI_XGMI_STATUS_NO_ERRORS : AMDSMI_XGMI_STATUS_ERROR;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+// A throttled GPU reports the simulator's thermal cause, held for the whole
+// interval. There are no accumulated counters behind it.
+amdsmi_status_t amdsmi_get_violation_status(amdsmi_processor_handle handle, amdsmi_violation_status_t *info) {
+  QUERY(handle, info);
+  struct timespec now;
+  clock_gettime(CLOCK_REALTIME, &now);
+  uint64_t ns = (uint64_t)now.tv_sec * 1000000000u + now.tv_nsec;
+  memset(info, 0xFF, sizeof *info);
+  info->reference_timestamp = ns / 1000;
+  info->violation_timestamp = ns;
+  info->active_prochot_thrm = info->active_socket_thrm = g.throttled;
+  info->per_prochot_thrm = info->per_socket_thrm = g.throttled ? 100 : 0;
+  info->active_ppt_pwr = info->active_vr_thrm = info->active_hbm_thrm = 0;
+  info->per_ppt_pwr = info->per_vr_thrm = info->per_hbm_thrm = 0;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+// A crashed GPU has one fatal error record, any other none. AMD's exporter
+// calls a GPU unhealthy by its latest record, and the device plugin follows.
+amdsmi_status_t amdsmi_get_gpu_cper_entries(amdsmi_processor_handle handle, uint32_t severity_mask, char *data,
+                                            uint64_t *size, amdsmi_cper_hdr_t **headers, uint64_t *count,
+                                            uint64_t *cursor) {
+  QUERY(handle, data);
+  if (!size || !headers || !count || !cursor) return AMDSMI_STATUS_INVAL;
+  bool fatal = !strcmp(g.status, "crashed") && severity_mask & 1u << AMDSMI_CPER_SEV_FATAL && !*cursor;
+  if (fatal && (!*count || *size < sizeof **headers)) return AMDSMI_STATUS_OUT_OF_RESOURCES;
+  *count = fatal;
+  *size = fatal ? sizeof **headers : 0;
+  if (!fatal) return AMDSMI_STATUS_SUCCESS;
+
+  time_t now = time(NULL);
+  struct tm t;
+  gmtime_r(&now, &t);
+  amdsmi_cper_hdr_t record = {
+      .signature = {'C', 'P', 'E', 'R'},
+      .signature_end = UINT32_MAX,
+      .error_severity = AMDSMI_CPER_SEV_FATAL,
+      .cper_valid_bits.valid_bits.timestamp = 1,
+      .record_length = sizeof record,
+      .timestamp = {t.tm_sec, t.tm_min, t.tm_hour, 0, t.tm_mday, t.tm_mon + 1, t.tm_year % 100, 19 + t.tm_year / 100},
+      .creator_id = "amdgpu",
+      .record_id = "1",
+  };
+  memcpy(&record.notify_type, &(uint64_t){AMDSMI_CPER_NOTIFY_TYPE_MCE}, sizeof(uint64_t));
+  memcpy(data, &record, sizeof record);
+  headers[0] = (amdsmi_cper_hdr_t *)data;
+  *cursor = 1;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+// ---- sensors ----
+
+amdsmi_status_t amdsmi_get_temp_metric(amdsmi_processor_handle handle, amdsmi_temperature_type_t sensor,
+                                       amdsmi_temperature_metric_t metric, int64_t *celsius) {
+  QUERY(handle, celsius);
+  if (metric != AMDSMI_TEMP_CURRENT) return AMDSMI_STATUS_NOT_SUPPORTED;
+  switch (sensor) {
+  case AMDSMI_TEMPERATURE_TYPE_EDGE: *celsius = g.temp; break;
+  case AMDSMI_TEMPERATURE_TYPE_HOTSPOT: *celsius = junction(&g); break;
+  case AMDSMI_TEMPERATURE_TYPE_VRAM: *celsius = hbm(&g); break;
+  default: return AMDSMI_STATUS_NOT_SUPPORTED;
+  }
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+// Power is in W, but the limit is in uW.
+amdsmi_status_t amdsmi_get_power_info(amdsmi_processor_handle handle, amdsmi_power_info_t *info) {
+  QUERY(handle, info);
+  memset(info, 0xFF, sizeof *info);
+  info->socket_power = info->current_socket_power = info->average_socket_power = g.power;
+  info->power_limit = g.cap * UW_PER_W;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_get_supported_power_cap(amdsmi_processor_handle handle, uint32_t *sensor_count,
+                                               uint32_t *sensor_inds, amdsmi_power_cap_type_t *sensor_types) {
+  QUERY(handle, sensor_inds && sensor_types ? sensor_count : NULL);
+  *sensor_count = 1;
+  *sensor_inds = 0;
+  *sensor_types = AMDSMI_POWER_CAP_TYPE_PPT0;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_get_power_cap_info(amdsmi_processor_handle handle, uint32_t sensor,
+                                          amdsmi_power_cap_info_t *info) {
+  QUERY(handle, info);
+  if (sensor != 0) return AMDSMI_STATUS_NOT_SUPPORTED;
+  uint64_t cap = (uint64_t)g.cap * UW_PER_W;
+  *info = (amdsmi_power_cap_info_t){.power_cap = cap, .default_power_cap = cap, .max_power_cap = cap};
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_get_clock_info(amdsmi_processor_handle handle, amdsmi_clk_type_t type,
+                                      amdsmi_clk_info_t *info) {
+  QUERY(handle, info);
+  if (type == AMDSMI_CLK_TYPE_GFX)
+    *info = (amdsmi_clk_info_t){.clk = g.gfx, .min_clk = g.gfx_min, .max_clk = g.gfx_max};
+  else if (type == AMDSMI_CLK_TYPE_MEM)
+    *info = (amdsmi_clk_info_t){.clk = g.mem, .min_clk = g.mem_min, .max_clk = g.mem_max};
+  else
     return AMDSMI_STATUS_NOT_SUPPORTED;
-  memset(p, 0, sizeof(*p));
-  p->uncorrectable_count = state.ecc;
-  return 0;
+  return AMDSMI_STATUS_SUCCESS;
 }
-amdsmi_status_t amdsmi_get_gpu_enumeration_info(amdsmi_processor_handle h,
-                                                amdsmi_enumeration_info_t *p) {
-  VALID(h, p);
-  memset(p, 0, sizeof(*p));
-  p->drm_render = state.render;
-  p->drm_card = index_of(h);
-  p->hsa_id = index_of(h);
-  p->hip_id = index_of(h);
-  snprintf(p->hip_uuid, sizeof(p->hip_uuid), "%s", state.uuid);
-  return 0;
+
+// The memory controller is always idle here, like mem_busy_percent in sysfs.
+// The multimedia engines are not simulated; their N/A is 16 bits wide.
+amdsmi_status_t amdsmi_get_gpu_activity(amdsmi_processor_handle handle, amdsmi_engine_usage_t *info) {
+  QUERY(handle, info);
+  *info = (amdsmi_engine_usage_t){.gfx_activity = g.util, .mm_activity = UINT16_MAX};
+  return AMDSMI_STATUS_SUCCESS;
 }
-amdsmi_status_t amdsmi_get_pcie_info(amdsmi_processor_handle h,
-                                     amdsmi_pcie_info_t *p) {
-  VALID(h, p);
-  memset(p, 0, sizeof(*p));
-  p->pcie_static.max_pcie_width = 16;
-  p->pcie_static.max_pcie_speed = 32;
-  p->pcie_static.pcie_interface_version = 5;
-  p->pcie_metric.pcie_width = 16;
-  p->pcie_metric.pcie_speed = 32000;
-  return 0;
+
+// Every model is a Gen5 x16 device here. Counters are not simulated.
+amdsmi_status_t amdsmi_get_pcie_info(amdsmi_processor_handle handle, amdsmi_pcie_info_t *info) {
+  QUERY(handle, info);
+  memset(info, 0, sizeof *info);
+  info->pcie_static.max_pcie_width = 16;
+  info->pcie_static.max_pcie_speed = 32000;
+  info->pcie_static.pcie_interface_version = 5;
+  info->pcie_static.max_pcie_interface_version = 5;
+  info->pcie_static.slot_type = AMDSMI_CARD_FORM_FACTOR_PCIE;
+  memset(&info->pcie_metric, 0xFF, sizeof info->pcie_metric);
+  info->pcie_metric.pcie_width = 16;
+  info->pcie_metric.pcie_speed = 32000;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_get_gpu_metrics_info(amdsmi_processor_handle handle, amdsmi_gpu_metrics_t *m) {
+  QUERY(handle, m);
+  memset(m, 0xFF, sizeof *m);
+  m->apu_metrics = NULL;
+  m->common_header = (amd_metrics_table_header_t){.structure_size = sizeof *m, .format_revision = 1, .content_revision = 7};
+  m->temperature_edge = g.temp;
+  m->temperature_hotspot = junction(&g);
+  m->temperature_mem = hbm(&g);
+  m->average_gfx_activity = g.util;
+  m->average_umc_activity = 0;
+  m->average_socket_power = m->current_socket_power = g.power;
+  m->current_gfxclk = g.gfx;
+  for (int i = 0; i < AMDSMI_MAX_NUM_GFX_CLKS; i++) m->current_gfxclks[i] = g.gfx;
+  m->current_uclk = g.mem;
+  m->throttle_status = m->indep_throttle_status = g.throttled;
+  m->pcie_link_width = 16;
+  m->pcie_link_speed = 320; // 0.1 GT/s
+  fill_links(&g, m->xgmi_link_status);
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+// GPU Agent takes the activity of a partitioned GPU from here. A snapshot is
+// one slice already, so both tables are the same.
+amdsmi_status_t amdsmi_get_gpu_partition_metrics_info(amdsmi_processor_handle handle, amdsmi_gpu_metrics_t *m) {
+  return amdsmi_get_gpu_metrics_info(handle, m);
 }

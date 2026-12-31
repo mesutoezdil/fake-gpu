@@ -1,31 +1,31 @@
-# GPU telemetry stack; unrelated host/cluster collectors are optional.
-alertmanager:
-  enabled: false
-nodeExporter:
-  enabled: false
-kubeStateMetrics:
-  enabled: false
-defaultRules:
-  create: false
+# kube-prometheus-stack 92.0.0 cut down to Prometheus and Grafana, for GPU
+# metrics only. Used by scripts/setup-monitoring.sh.
+alertmanager: {enabled: false}
+kubeStateMetrics: {enabled: false}
+nodeExporter: {enabled: false}
+defaultRules: {create: false}
+
+# The chart's defaults pull these from quay.io.
 prometheusOperator:
   image:
     registry: ghcr.io
-    repository: prometheus-operator/prometheus-operator
   prometheusConfigReloader:
     image:
       registry: ghcr.io
-      repository: prometheus-operator/prometheus-config-reloader
+
 prometheus:
   prometheusSpec:
-    serviceMonitorSelectorNilUsesHelmValues: false
     image:
       registry: docker.io
       repository: prom/prometheus
-      tag: v3.15.0-distroless
+    # Accept ServiceMonitors from other Helm releases.
+    serviceMonitorSelectorNilUsesHelmValues: false
+
 grafana:
   sidecar:
     image:
       registry: docker.io
       repository: kiwigrid/k8s-sidecar
+    # Load dashboard ConfigMaps from any namespace.
     dashboards:
       searchNamespace: ALL

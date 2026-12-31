@@ -1,49 +1,96 @@
 #!/usr/bin/env bash
-# Published images/chart only; no compiler or image build required.
+# Create the kind cluster the demos run on and install fake-gpu into it.
+#
+#   demo/setup.sh [--allocator dra|device-plugin] [--config FILE] [--skip-cluster]
+#   demo/setup.sh --teardown
+#
+#   --allocator     override the allocator chosen in the config
+#   --config        values file, default demo/config.yaml
+#   --skip-cluster  the cluster and its images are already there: only (re)install
+#   --teardown      delete the cluster
+#
+#   CLUSTER_NAME    default fake-gpu; the kubectl context is kind-CLUSTER_NAME
+#   FAKE_GPU_CHART  default charts/fake-gpu, whose images are built from this
+#                   checkout. An oci:// chart uses the published images instead.
+#   KIND_NODE_REGISTRY_AUTH=1  hand the node your docker login for those images
+#
+# Needs docker, kind v0.33, kubectl, helm and, to build, Go.
 set -euo pipefail
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$ROOT/scripts/release.env"
-CONFIG="$ROOT/demo/config.yaml"
-CLUSTER="${CLUSTER_NAME:-amd-mock}"
-SKIP=false
-TEARDOWN=false
-while [ "$#" -gt 0 ]; do
- case "$1" in
-  --config) CONFIG="$2"; shift 2 ;;
-  --skip-cluster) SKIP=true; shift ;;
-  --teardown) TEARDOWN=true; shift ;;
-  *) echo "usage: $0 [--config values.yaml] [--skip-cluster] [--teardown]" >&2; exit 1 ;;
- esac
+
+die() { echo "setup.sh: $*" >&2; exit 1; }
+usage() { sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"; }
+
+cluster=${CLUSTER_NAME:-fake-gpu}
+chart=${FAKE_GPU_CHART:-$ROOT/charts/fake-gpu}
+config=$ROOT/demo/config.yaml
+new_cluster=true
+allocator=()
+while [ $# -gt 0 ]; do
+    case $1 in
+        --allocator)
+            case ${2:-} in
+                dra) allocator=(--set dra.enabled=true --set devicePlugin.enabled=false) ;;
+                device-plugin) allocator=(--set dra.enabled=false --set devicePlugin.enabled=true) ;;
+                *) die "--allocator takes dra or device-plugin" ;;
+            esac
+            shift
+            ;;
+        --config) config=${2:?--config needs a file}; shift ;;
+        --skip-cluster) new_cluster=false ;;
+        --teardown) exec kind delete cluster --name "$cluster" ;;
+        -h | --help) usage; exit ;;
+        *) usage >&2; die "unknown argument $1" ;;
+    esac
+    shift
 done
-if [ -n "${CONTAINER_RUNTIME:-}" ]; then
- export KIND_EXPERIMENTAL_PROVIDER="$CONTAINER_RUNTIME"
-elif [ -z "${KIND_EXPERIMENTAL_PROVIDER:-}" ] && command -v podman >/dev/null && podman info >/dev/null 2>&1; then
- export KIND_EXPERIMENTAL_PROVIDER=podman
+[ -r "$config" ] || die "cannot read $config"
+
+images=()
+node=$NODE_IMAGE
+if [[ $chart != oci://* ]]; then
+    node=docker.io/kindest/node:v1.37.0
+    images=(--set "image.repository=${MOCK_IMAGE%:*}" --set "image.tag=${MOCK_IMAGE##*:}"
+        --set "dra.image.repository=${DRA_IMAGE%:*}" --set "dra.image.tag=${DRA_IMAGE##*:}"
+        --set "metricsExporter.image=$EXPORTER_IMAGE")
 fi
-if $TEARDOWN; then
- python3 "$ROOT/demo/run.py" cleanup --config "$CONFIG" --context "kind-$CLUSTER"
- kind delete cluster --name "$CLUSTER"
- exit
+
+# What the kind configuration chart makes of the same values.
+from_config() {
+    helm template kind "$ROOT/deploy/kind-node/config-chart" --show-only "templates/$1" -f "$config" | grep -v '^#\|^---'
+}
+
+if $new_cluster; then
+    if grep -Fxq "$cluster" <<< "$(kind get clusters 2>/dev/null)"; then
+        die "kind cluster $cluster exists; use --skip-cluster to install into it or --teardown to delete it"
+    fi
+    if [ ${#images[@]} -gt 0 ]; then
+        # The DRA driver always, so that --skip-cluster can change the allocator.
+        parts=(mock dra)
+        built=("$MOCK_IMAGE" "$DRA_IMAGE")
+        # AMD's exporter is a large download that not every config uses.
+        rendered=$(helm template fake-gpu "$chart" --namespace fake-gpu --kube-version 1.37.0 -f "$config" "${images[@]}")
+        if grep -Fq "$EXPORTER_IMAGE" <<< "$rendered"; then
+            parts+=(exporter)
+            built+=("$EXPORTER_IMAGE")
+        fi
+        CONTAINER_RUNTIME=docker "$ROOT/scripts/build-images.sh" "${parts[@]}"
+    fi
+    kind create cluster --name "$cluster" --image "$node" --config <(from_config kind.yaml)
+    if [ ${#images[@]} -gt 0 ]; then
+        kind load docker-image --name "$cluster" "${built[@]}"
+    elif [ "${KIND_NODE_REGISTRY_AUTH:-0}" = 1 ]; then
+        "$ROOT/scripts/ci/node-registry-auth.sh" "$cluster"
+    fi
 fi
-if ! $SKIP; then
- mkdir -p "$ROOT/tmp/demo"
- helm template kind "$ROOT/deploy/kind-node/config-chart" -f "$CONFIG" --show-only templates/kind.yaml > "$ROOT/tmp/demo/kind-config.yaml"
- # Refuse to destroy an existing cluster. Use --skip-cluster to upgrade it.
- if grep -Fxq "$CLUSTER" <<< "$(kind get clusters 2>/dev/null)"; then
-  echo "Cluster $CLUSTER exists; use --skip-cluster or --teardown." >&2; exit 1
- fi
- kind create cluster --name "$CLUSTER" --image "$IMAGE_REGISTRY/amd-mock-kind-node:$RELEASE_VERSION" \
-  --config "$ROOT/tmp/demo/kind-config.yaml"
- # Private registry: pass this machine's docker login on to the node.
- if [ "${KIND_NODE_REGISTRY_AUTH:-}" = 1 ]; then "$ROOT/scripts/ci/node-registry-auth.sh" "$CLUSTER"; fi
-fi
-# Use an explicit context: no accidental install into another current cluster.
-# FAKE_GPU_CHART=charts/fake-gpu installs this checkout's chart.
-helm upgrade --install fake-gpu "${FAKE_GPU_CHART:-oci://$IMAGE_REGISTRY/fake-gpu}" \
- --version "$CHART_VERSION" -n amd-mock --create-namespace \
- --kube-context "kind-$CLUSTER" --reset-values -f "$CONFIG" --wait --timeout 8m
-printf '\nDemo environment ready. Run: python3 demo/run.py list\n'
-printf 'Host ports and dashboard switches come from %s\n' "$CONFIG"
-printf 'Use KUBECONFIG/current context for kind-%s when running demos.\n' "$CLUSTER"
-helm template kind "$ROOT/deploy/kind-node/config-chart" -f "$CONFIG" --show-only templates/runtime.json | \
- python3 -c 'import sys,json; s=sys.stdin.read(); d=json.loads(s[s.index("{"):]); print("Mock dashboard: " + d["mockURL"] if d["mockDashboardEnabled"] else "Mock host dashboard disabled"); print("Grafana: " + d["grafanaURL"] + " (admin / configured password)" if d["grafanaEnabled"] else "Grafana disabled")'
+
+helm upgrade --install fake-gpu "$chart" --version "$CHART_VERSION" --kube-context "kind-$cluster" \
+    --namespace fake-gpu --create-namespace -f "$config" ${images[@]+"${images[@]}"} \
+    ${allocator[@]+"${allocator[@]}"} --wait --timeout 10m
+
+from_config runtime.json | python3 -c '
+import json, sys
+on = json.load(sys.stdin)
+if on["mockDashboardEnabled"]: print("console  " + on["mockURL"])
+if on["grafanaEnabled"]: print("Grafana  {grafanaURL}  admin / {grafanaPassword}".format(**on))'

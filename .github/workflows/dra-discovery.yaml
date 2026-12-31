@@ -1,35 +1,46 @@
-# Runs AMD's DRA driver discovery code against every GPU profile.
-# Fast (no cluster), so it runs on every PR that touches code. The full
-# kind test is test/e2e/dra/run.sh.
+# AMD's own discovery code against the sysfs tree rendered for every profile.
 name: dra-discovery
-
 on:
   pull_request:
-    paths-ignore: ['docs/**', '**/*.md', 'mkdocs.yml', 'scripts/docs/**', 'LICENSE', 'LICENSES/**', 'NOTICE', '.github/workflows/docs-site.yaml']
+    paths-ignore: &no-effect-on-clusters
+      - '**.md'
+      - 'docs/**'
+      - 'mkdocs.yml'
+      - 'scripts/docs/**'
+      - 'scripts/check-links.py'
+      - 'scripts/chart-snapshot.py'
+      - 'demo/openshift-local/**'
+      - 'demo/spur/**'
+      - 'examples/captured/**'
+      - 'examples/hip-cpu/**'
+      - 'LICENSE*'
+      - 'LICENSES/**'
+      - 'NOTICE'
+  push:
+    branches: [main]
+    paths-ignore: *no-effect-on-clusters
   workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
 
+# A new push replaces the running check of a pull request; runs on main finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   discovery:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version: "1.26"
-          cache: false
-      - uses: azure/setup-helm@v4
-      - name: Chart configuration contracts
-        run: test/chart/dra.sh
-      - name: Renderer contract tests
-        run: go test ./pkg/profile ./pkg/sysfs
-      - name: AMD DRA driver discovery, all profiles
-        run: test/container/dra_discovery/run.sh
-      - name: AMD DRA driver discovery, MI300X DPX/NPS2
-        run: PARTITION_MODE=DPX test/container/dra_discovery/run.sh mi300x
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: test/container/dra_discovery/run.sh
+      - run: test/container/dra_discovery/run.sh mi300x
+        env:
+          PARTITION_MODE: DPX

@@ -1,35 +1,38 @@
-# Builds every image and the chart for AMD64 and ARM64 from the pins in
-# scripts/release.env and publishes them to GHCR. Manual only.
+# Publishes the versions in scripts/release.env. Started by hand, from main.
 name: release-images
-
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
-  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}
 
 jobs:
   publish:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version: "1.26"
-          cache: false
-      - uses: azure/setup-helm@v4
-      - uses: docker/setup-qemu-action@v3
-      - name: Log in to GHCR
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false # nothing a pull request could have written
+      - run: scripts/ci/install-tools.sh helm
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - name: Log in to the registry
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
         env:
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          echo "$TOKEN" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
-          echo "$TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
-      - name: Mock, DRA driver, kind node image and chart
-        run: scripts/build-images.sh --push
-      - name: Mock and metrics exporter runtime
-        run: scripts/build-telemetry-images.sh --push
-      - name: Optional CUSE driver image
-        run: scripts/build-driver-mock-images.sh --push
+          TOKEN: ${{ github.token }}
+      - run: scripts/build-images.sh --push
+        env:
+          CONTAINER_RUNTIME: podman
