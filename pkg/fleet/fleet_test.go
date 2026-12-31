@@ -187,6 +187,21 @@ func TestRetirementLimitAndTemperatureValidation(t *testing.T) {
 	}
 }
 
+func TestECCCountStaysInRange(t *testing.T) {
+	f, _ := mi300x(t)
+	must(t)(f.ECC(0, maxValue))
+	must(t)(f.Throttle(0))
+	if g := must(t)(f.ECC(0, maxValue)); g.ECCErrors != maxValue {
+		t.Fatalf("%d errors", g.ECCErrors)
+	}
+	must(t)(f.Patch(0, json.RawMessage(`{"temperature_c":60}`)))
+	for _, count := range []int{0, -1, maxValue + 1} {
+		if _, err := f.ECC(1, count); err == nil {
+			t.Fatalf("accepted %d errors", count)
+		}
+	}
+}
+
 func TestPatchRejectsInvalidStateAtomically(t *testing.T) {
 	f, _ := mi300x(t)
 	before, _ := f.Get(0)

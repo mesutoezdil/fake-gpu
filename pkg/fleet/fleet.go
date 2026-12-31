@@ -300,7 +300,10 @@ func (f *Fleet) Overheat(i, tempC int) (GPU, error) {
 
 // ECC adds uncorrectable errors.
 func (f *Fleet) ECC(i, count int) (GPU, error) {
-	return f.toggleLive(i, ECCError, func(g *GPU) { g.ECCErrors += count })
+	if count < 1 || count > maxValue {
+		return GPU{}, fmt.Errorf("ECC error count must be between 1 and %d", maxValue)
+	}
+	return f.toggleLive(i, ECCError, func(g *GPU) { g.ECCErrors = min(g.ECCErrors+count, maxValue) })
 }
 
 // Throttle halves the power budget; the simulator keeps it down.
