@@ -56,14 +56,21 @@ int main(void) {
   assert(hipMemcpy(small, in, sizeof(in), hipMemcpyHostToDevice) == hipSuccess);
   assert(hipMemset((char *)small + 2048, 0x5a, 16) == hipSuccess && ((char *)small)[2050] == 0x5a);
   assert(hipMemcpy(out, small, sizeof(out), hipMemcpyDeviceToHost) == hipSuccess && !strcmp(in, out));
-  assert(hipMemcpy(out, small, 4, (hipMemcpyKind)77) == hipErrorInvalidValue);
+  assert(hipMemcpy(out, small, 4, (hipMemcpyKind)77) == hipErrorInvalidMemcpyDirection);
+  assert(hipMemcpy(out, small, 0, (hipMemcpyKind)77) == hipSuccess);
+  assert(hipMemcpy(out, small, 4, hipMemcpyDeviceToDeviceNoCU) == hipSuccess);
   usage_file_holds("5 4096\n2 107374182400\n");
 
   assert(hipFree(big) == hipSuccess && hipFree(big) == hipErrorInvalidValue && hipFree(NULL) == hipSuccess);
   assert(hipSetDevice(1) == hipSuccess && hipMemGetInfo(&free_bytes, NULL) == hipSuccess && free_bytes == 192 * GIB);
   assert(hipFree(small) == hipSuccess);
   usage_file_holds("");
+  assert(hipInit(0) == hipSuccess && hipInit(7) == hipErrorInvalidValue);
   assert(!strcmp(hipGetErrorName(hipErrorOutOfMemory), "hipErrorOutOfMemory"));
+  assert(!strcmp(hipGetErrorString(hipErrorOutOfMemory), "out of memory"));
+  assert(!strcmp(hipGetErrorString(hipErrorNoDevice), "no ROCm-capable device is detected"));
+  assert(!strcmp(hipGetErrorName((hipError_t)12345), "hipErrorUnknown"));
+  assert(!strcmp(hipGetErrorString((hipError_t)12345), "unknown error"));
   puts("fakehip: devices, visibility, limits, accounting, copies and errors PASS");
   return 0;
 }

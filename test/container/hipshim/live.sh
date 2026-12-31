@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# End to end: a HIP client in its own container allocates device memory, the
-# agent reports it as used VRAM, and killing the client releases it.
+# End to end against a running agent: AMD's device_query sample builds unchanged
+# and describes the mock cards, then a HIP client in its own container allocates
+# device memory, the agent reports it as used VRAM, and killing the client
+# releases it.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 source test/lib/common.sh
@@ -20,8 +22,30 @@ agent_up() { is_int "$(used)"; }
 eventually 30 agent_up || fail "agent never reported card 3 VRAM" "$("${DOCKER[@]}" logs "$P-agent" 2>&1 | tail -20)"
 base=$(used)
 
-# The client builds against the header and library the agent staged in the volume.
-"${DOCKER[@]}" run -d --name "$P-client" -v "$P:/var/lib/fake-gpu" -e HIP_VISIBLE_DEVICES=3 docker.io/library/gcc:14 sh -c '
+# The rocm-6.4.1 sample prints one block per card. Every MI300X links to the other seven.
+SAMPLES=https://raw.githubusercontent.com/amd/rocm-examples/3bbd2987a3b46cfd2c8348c2317042f3ad604e38
+# shellcheck disable=SC2016 # expanded by the shell in the container
+out=$("${DOCKER[@]}" run --rm -v "$P:/var/lib/fake-gpu:ro" -e "SAMPLES=$SAMPLES" docker.io/library/gcc:14 sh -ec '
+  cd "$(mktemp -d)"
+  driver=/var/lib/fake-gpu/driver/usr
+  curl -sSfO --retry 3 "$SAMPLES/HIP-Basic/device_query/main.cpp"
+  curl -sSfO --retry 3 "$SAMPLES/Common/example_utils.hpp"
+  mkdir hip
+  echo "#include <fakehip.h>" > hip/hip_runtime.h
+  g++ -std=c++17 -D__HIP_PLATFORM_AMD__ -I. -I"$driver/include" main.cpp -L"$driver/lib64" -lfakehip -o device_query
+  LD_LIBRARY_PATH=$driver/lib64 ./device_query' 2>&1) || fail "device_query failed" "$out"
+# lines PATTERN: how many lines of the sample's output match.
+lines() { grep -cE "$1" <<< "$out" || true; }
+if [ "$(lines '^Name: +AMD Instinct MI300X$')" = 8 ] && [ "$(lines '^gcnArchName: +gfx942$')" = 8 ] &&
+  [ "$(lines '^totalGlobalMem: +192.00 GiB$')" = 8 ] && [ "$(lines '^peer\(s\): +(Device [0-7] (, )?){7}$')" = 8 ]; then
+  pass "AMD's device_query sample runs unchanged and lists eight linked cards"
+else
+  fail "device_query does not describe eight linked MI300X" "$out"
+fi
+
+# The client gets card 3 the way the CDI spec hands it out, and builds against
+# the header and library the agent staged in the volume.
+"${DOCKER[@]}" run -d --name "$P-client" -v "$P:/var/lib/fake-gpu" -e ROCR_VISIBLE_DEVICES=3 docker.io/library/gcc:14 sh -c '
   cat > /tmp/hold.c <<SRC
 #include <fakehip.h>
 #include <unistd.h>
