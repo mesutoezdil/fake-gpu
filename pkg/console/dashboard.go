@@ -120,7 +120,8 @@ const page = `<!DOCTYPE html>
 
 <script>
 var API = window.location.origin;
-var profiles = [];
+var profiles = null;       // loaded with the first refresh that succeeds
+var pollFailed = false;    // the message on screen is about polling, not an action
 var trail = {};          // card index -> recent temperatures
 var HISTORY_POINTS = 60;   // one sample every 2 s
 
@@ -200,6 +201,7 @@ function tray(t, gpus) {
 
 async function refresh() {
   try {
+    if (!profiles) profiles = await request('/api/profiles') || [];
     var data = await request('/api/gpus');
     var trays = data.trays;
     var gpus = data.gpus;
@@ -231,13 +233,16 @@ async function refresh() {
       }).join('');
     }
     document.body.dataset.ready = '1';
-  } catch (e) { showError(e); }
+    if (pollFailed) document.getElementById('error').hidden = true;
+    pollFailed = false;
+  } catch (e) { showError(e); pollFailed = true; }
 }
 
 function showError(e) {
   var box = document.getElementById('error');
   box.textContent = e.message || String(e);
   box.hidden = false;
+  pollFailed = false;
 }
 async function request(path, options) {
   var response = await fetch(API + path, options);
@@ -258,11 +263,8 @@ function switchTray(index, slug) {
   if (slug) { trail = {}; return post('/api/profiles/switch-tray?gpu=' + index + '&profile=' + encodeURIComponent(slug)); }
 }
 
-(async function () {
-  try { profiles = await request('/api/profiles') || []; } catch (e) { profiles = []; showError(e); }
-  refresh();
-  setInterval(refresh, 2000);
-})();
+refresh();
+setInterval(refresh, 2000);
 </script>
 </body>
 </html>`
