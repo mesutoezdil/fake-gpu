@@ -106,6 +106,24 @@ __attribute__((constructor)) static void watch_forks(void) {
   pthread_atfork(before_fork, after_fork, forked);
 }
 
+// open_lock opens the lock file every client shares. O_CREAT is only for the
+// client that makes it: in a sticky directory Linux refuses O_CREAT on another
+// user's file when fs.protected_regular is set.
+static int open_lock(const char *path) {
+  for (;;) {
+    int fd = open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    if (fd >= 0 || errno != ENOENT)
+      return fd;
+    fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    if (fd >= 0) {
+      fchmod(fd, 0666);
+      return fd;
+    }
+    if (errno != EEXIST)
+      return -1;
+  }
+}
+
 static void shared_lock(int operation) {
   if (shared_fd >= 0)
     while (flock(shared_fd, operation) && errno == EINTR) {}
@@ -321,9 +339,7 @@ static hipError_t load(void) {
   snprintf(path, sizeof(path), "%s/hip", state_dir());
   mkdir(path, 0777);
   snprintf(path, sizeof(path), "%s/hip/.lock", state_dir());
-  shared_fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-  if (shared_fd >= 0)
-    fchmod(shared_fd, 0666);
+  shared_fd = open_lock(path);
   shared_lock(LOCK_EX);
   snprintf(usage_path, sizeof(usage_path), "%s/hip/%s-%d-XXXXXX", state_dir(), host, (int)getpid());
   usage_fd = mkostemp(usage_path, O_CLOEXEC);
