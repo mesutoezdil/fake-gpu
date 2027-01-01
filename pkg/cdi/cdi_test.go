@@ -42,4 +42,8 @@ func TestSpec(t *testing.T) {
 	if err := spec.Write("/dev/null/x"); err == nil {
 		t.Fatal("unwritable path accepted")
 	}
+	hostSpec := Generate(p, "")
+	if hostSpec.Devices[1].Edits.Nodes[0].HostPath != "/dev/kfd" || hostSpec.Devices[1].Edits.Nodes[1].HostPath != "/dev/dri/renderD128" {
+		t.Fatalf("empty root produced relative hostPath: %+v", hostSpec.Devices[1].Edits.Nodes)
+	}
 }

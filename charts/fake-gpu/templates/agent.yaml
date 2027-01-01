@@ -35,6 +35,7 @@ spec:
         fake-gpu.amd.com/config: {{ $hash | quote }}
     spec:
       {{- include "fake-gpu.placement" . | nindent 6 }}
+      automountServiceAccountToken: false
       containers:
         - name: node-agent
           image: {{ $image }}

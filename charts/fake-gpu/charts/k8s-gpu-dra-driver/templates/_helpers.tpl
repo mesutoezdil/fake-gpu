@@ -23,6 +23,10 @@ If release name contains chart name it will be used as a full name.
 {{- end -}}
 {{- end -}}
 
+{{- define "k8s-gpu-dra-driver.webhookServiceName" -}}
+{{- include "k8s-gpu-dra-driver.fullname" . | trunc 55 | trimSuffix "-" -}}-webhook
+{{- end -}}
+
 {{/*
 Allow the release namespace to be overridden for multi-namespace deployments in combined charts
 */}}

@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -240,7 +241,10 @@ func TestLoadDirLogsBrokenFiles(t *testing.T) {
 func TestPartition(t *testing.T) {
 	c := catalog(t)
 	spx := c.Profiles["mi300x"]
-	before := *spx
+	before, err := Load("../../profiles/mi300x.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	same, err := Partition(spx, "spx")
 	if err != nil || len(same.Devices) != len(spx.Devices) || same.Card.Partition.Compute != "SPX" {
@@ -267,7 +271,7 @@ func TestPartition(t *testing.T) {
 		}
 		uuids[d.UUID] = true
 	}
-	if spx.Card != before.Card || len(spx.Devices) != 8 {
+	if !reflect.DeepEqual(spx, before) {
 		t.Fatal("the input profile changed")
 	}
 
@@ -281,6 +285,9 @@ func TestPartition(t *testing.T) {
 	}
 	if _, err := Partition(dpx, "DPX"); err == nil {
 		t.Error("an already partitioned profile was split again")
+	}
+	if _, err := Partition(dpx, "SPX"); err == nil {
+		t.Error("an already partitioned profile was relabeled as SPX")
 	}
 }
 
@@ -305,7 +312,7 @@ func TestLookups(t *testing.T) {
 }
 
 func TestParseID(t *testing.T) {
-	for in, want := range map[string]uint64{"": 0, "0": 0, "42": 42, "0x2a": 42, "18446744073709551615": 1<<64 - 1} {
+	for in, want := range map[string]uint64{"": 0, "0": 0, "010": 10, "08": 8, "42": 42, "0x2a": 42, "0X2A": 42, "18446744073709551615": 1<<64 - 1} {
 		if got, err := ParseID(in); err != nil || got != want {
 			t.Errorf("ParseID(%q) = %d, %v", in, got, err)
 		}

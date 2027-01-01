@@ -18,6 +18,8 @@ image:
 
 # Placement of the agent, the device plugin and the exporter. The DRA driver
 # has its own copy under dra.kubeletPlugin.
+# The privileged agent replaces /dev/kfd, /dev/dri/card* and renderD* on every
+# node it runs on, so keep it off nodes with a real GPU.
 nodeSelector: {}
 tolerations:
   - operator: Exists
@@ -25,7 +27,8 @@ tolerations:
 api:
   port: 8080
 
-# The console on a node port. The API behind it always runs.
+# The console on a node port. The API behind it always runs. Neither asks for a
+# login, so anyone who reaches a node can use the node port.
 dashboard:
   enabled: true
   nodePort: 30080
@@ -34,7 +37,9 @@ dashboard:
 kernelLog:
   enabled: false
 
-# Mount the mock into every pod through containerd's NRI.
+# Mount the mock through containerd's NRI into pods annotated
+# fake-gpu.amd.com/devices: "true" and into containers that already hold a GPU
+# device node.
 nri:
   enabled: false
 

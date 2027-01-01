@@ -141,6 +141,15 @@ func (p *plugin) device(rel string, major, minor int64) *api.LinuxDevice {
 
 func containerHasGPU(ctr *api.Container) bool {
 	return slices.ContainsFunc(ctr.GetLinux().GetDevices(), func(d *api.LinuxDevice) bool {
-		return d.GetPath() == "/dev/kfd" || strings.HasPrefix(d.GetPath(), "/dev/dri/renderD")
+		return d.GetPath() == "/dev/kfd" || isRenderNode(d.GetPath())
 	})
+}
+
+func isRenderNode(path string) bool {
+	n, ok := strings.CutPrefix(path, "/dev/dri/renderD")
+	if !ok || n == "" {
+		return false
+	}
+	_, err := strconv.ParseUint(n, 10, 32)
+	return err == nil && n[0] != '+'
 }

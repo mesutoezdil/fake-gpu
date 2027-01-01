@@ -215,7 +215,7 @@ def scratch_namespace(kubectl, name, keep=False, wait=False):
         if not keep:
             flags = ['--wait=true', '--timeout=120s'] if wait else ['--wait=false']
             # A failed cleanup must not hide the error that ended the check.
-            kubectl('delete', 'namespace', name, *flags, check=wait and succeeded)
+            kubectl('delete', 'namespace', name, *flags, check=succeeded)
 
 
 def device_probe(count, cards=False):

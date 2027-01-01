@@ -123,6 +123,14 @@ func nodeNumber(dir string) int {
 	return n
 }
 
+func normalizeBDF(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if strings.Count(s, ":") == 1 {
+		s = "0000:" + s
+	}
+	return s
+}
+
 // Capture builds a profile from the sysfs tree under root ("/" on a real
 // machine). A profile describes one model, so cards of another model than
 // the reference GPU are left out; notes say so, and name every value that
@@ -133,13 +141,14 @@ func Capture(root string, o Options) (*profile.Profile, []string, error) {
 	if len(all) == 0 {
 		return nil, nil, fmt.Errorf("no AMD GPU in %s/class/kfd/kfd/topology; is the amdgpu driver loaded?", sys)
 	}
+	wantBDF := normalizeBDF(o.BDF)
 	ref := all[0]
 	for _, g := range all {
-		if o.BDF == g.bdf || (o.BDF == "" && g.vram() > ref.vram()) {
+		if wantBDF == g.bdf || (wantBDF == "" && g.vram() > ref.vram()) {
 			ref = g
 		}
 	}
-	if o.BDF != "" && ref.bdf != o.BDF {
+	if wantBDF != "" && ref.bdf != wantBDF {
 		return nil, nil, fmt.Errorf("no AMD GPU at %s", o.BDF)
 	}
 
@@ -173,7 +182,7 @@ func Capture(root string, o Options) (*profile.Profile, []string, error) {
 			p.XGMI.Hive = "0xfa4e100000000001"
 		}
 	}
-	p.Devices, p.Topology = devices(gpus, p.Card.Device, o.KeepIDs)
+	p.Devices, p.Topology = devices(root, gpus, p.Card.Device, o.KeepIDs)
 	return p, c.notes, nil
 }
 
@@ -313,17 +322,41 @@ func (c *capturer) card(d *profile.Card, o Options) {
 	d.PCIe.MaxGen = c.linkGen("highest PCIe speed", "max_link_speed")
 	d.PCIe.MaxWidth = c.read("highest PCIe width", 1, "max_link_width")
 
-	if _, err := os.Stat(filepath.Join(g.dirs[0], "ras")); err == nil {
-		d.ECC.Enabled = true
-	}
+	d.ECC.Enabled = rasEnabled(g)
 	d.Firmware.PMFW, _ = g.attr("fw_version/smc_fw_version")
-	d.Partition = profile.Modes{Compute: "SPX", Memory: "NPS1"}
+	nps := "NPS1"
+	if s, ok := g.attr("current_memory_partition"); ok && s != "" {
+		nps = s
+	}
+	d.Partition = profile.Modes{Compute: "SPX", Memory: nps}
+}
+
+func rasEnabled(g *gpu) bool {
+	if s, ok := g.attr("ras/features"); ok {
+		for _, f := range strings.Fields(s) {
+			if strings.HasPrefix(f, "0x") || strings.HasPrefix(f, "0X") {
+				if mask, err := strconv.ParseUint(f, 0, 64); err == nil {
+					return mask != 0
+				}
+			}
+		}
+	}
+	for _, dir := range g.dirs {
+		if _, err := os.Stat(filepath.Join(dir, "ras")); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 var rootComplex = regexp.MustCompile(`pci[0-9a-f]{4}:[0-9a-f]{2}`)
 
 // devices lists the captured cards and groups them by PCIe root complex.
-func devices(gpus []*gpu, model uint32, keepIDs bool) ([]profile.Device, profile.Topology) {
+func devices(root string, gpus []*gpu, model uint32, keepIDs bool) ([]profile.Device, profile.Topology) {
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		resolvedRoot = filepath.Clean(root)
+	}
 	var devs []profile.Device
 	roots := map[string]*profile.RootComplex{}
 	for i, g := range gpus {
@@ -342,7 +375,13 @@ func devices(gpus []*gpu, model uint32, keepIDs bool) ([]profile.Device, profile
 
 		id, numa := "pci0000:00", 0
 		if resolved, err := filepath.EvalSymlinks(g.dirs[0]); err == nil {
-			if m := rootComplex.FindString(resolved); m != "" {
+			search := resolved
+			if rel, err := filepath.Rel(resolvedRoot, resolved); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				search = rel
+			} else if _, after, ok := strings.Cut(resolved, "/sys/devices/"); ok {
+				search = after
+			}
+			if m := rootComplex.FindString(search); m != "" {
 				id = m
 			}
 		}
@@ -423,10 +462,12 @@ func levels(g *gpu, name string) (lo, hi, current uint32, ok bool) {
 	if len(mhz) == 0 {
 		return 0, 0, 0, false
 	}
+	lo, hi = slices.Min(mhz), slices.Max(mhz)
+	current = lo
 	if star >= 0 {
 		current = mhz[star]
 	}
-	return slices.Min(mhz), slices.Max(mhz), current, true
+	return lo, hi, current, true
 }
 
 // PCIeGen is the generation of a link speed such as "32.0 GT/s PCIe", 0 when

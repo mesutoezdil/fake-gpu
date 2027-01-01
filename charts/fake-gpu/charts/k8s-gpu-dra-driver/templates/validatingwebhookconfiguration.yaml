@@ -1,4 +1,7 @@
 {{- if .Values.webhook.enabled }}
+{{- if not (.Capabilities.APIVersions.Has "resource.k8s.io/v1beta1") }}
+{{- fail "AMD v1.0.0 webhook requires resource.k8s.io/v1beta1; disable webhook.enabled on clusters without it" }}
+{{- end }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingWebhookConfiguration
 metadata:
@@ -19,7 +22,7 @@ webhooks:
   clientConfig:
     service:
       namespace: {{ include "k8s-gpu-dra-driver.namespace" . }}
-      name: {{ include "k8s-gpu-dra-driver.fullname" . }}-webhook
+      name: {{ include "k8s-gpu-dra-driver.webhookServiceName" . }}
       port: {{ .Values.webhook.servicePort }}
       path: /validate-resource-claim-parameters
   admissionReviewVersions: ["v1"]

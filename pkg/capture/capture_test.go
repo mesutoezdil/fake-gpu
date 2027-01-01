@@ -52,6 +52,9 @@ func TestCaptureRoundTrip(t *testing.T) {
 				"driver":     {want.Software.Driver, got.Software.Driver},
 				"topology":   {want.Topology, got.Topology},
 				"xgmi speed": {want.XGMI.LinkGBps, got.XGMI.LinkGBps},
+				"ecc":        {w.ECC.Enabled, g.ECC.Enabled},
+				"pmfw":       {w.Firmware.PMFW, g.Firmware.PMFW},
+				"nps":        {w.Partition.Memory, g.Partition.Memory},
 			} {
 				if !reflect.DeepEqual(pair[0], pair[1]) {
 					t.Errorf("%s: got %+v, want %+v", name, pair[1], pair[0])
@@ -95,8 +98,17 @@ func TestCapturedExamplesDriveTheMock(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := sysfs.New(p, t.TempDir()).Render(); err != nil {
+		root := t.TempDir()
+		if err := sysfs.New(p, root).Render(); err != nil {
 			t.Fatalf("%s: %v", file, err)
+		}
+		recaptured, _, err := Capture(root, Options{KeepIDs: true})
+		if err != nil {
+			t.Fatalf("%s recapture: %v", file, err)
+		}
+		if recaptured.Card.ECC.Enabled != p.Card.ECC.Enabled || recaptured.Card.Firmware.PMFW != p.Card.Firmware.PMFW {
+			t.Fatalf("%s recapture mismatch: got ecc=%v pmfw=%q, want ecc=%v pmfw=%q",
+				file, recaptured.Card.ECC.Enabled, recaptured.Card.Firmware.PMFW, p.Card.ECC.Enabled, p.Card.Firmware.PMFW)
 		}
 		f := fleet.New(p, "captured")
 		if _, err := f.Busy(0, 90, 50); err != nil {
@@ -179,6 +191,9 @@ func TestCaptureDesktop(t *testing.T) {
 	}
 	if got, _, err := Capture(root, Options{BDF: "0000:0f:00.0"}); err != nil || got.Card.Device != 0x13c0 || got.Card.Name != "AMD GPU 1002:13c0" {
 		t.Fatalf("--gpu: %v %+v", err, got)
+	}
+	if got, _, err := Capture(root, Options{BDF: "0F:00.0"}); err != nil || got.Card.Device != 0x13c0 {
+		t.Fatalf("short uppercase --gpu: %v %+v", err, got)
 	}
 	if _, _, err := Capture(root, Options{BDF: "0000:99:00.0"}); err == nil {
 		t.Fatal("unknown GPU accepted")
@@ -307,5 +322,34 @@ func TestTooLargeIsUnknown(t *testing.T) {
 	}
 	if mhz, _ := DPM("0: 4294967303Mhz *"); mhz[0] == 7 {
 		t.Errorf("clock: %v", mhz)
+	}
+
+	// A staging path containing pci0000:ff must not pollute the captured root complex,
+	// and a DPM table with no active star defaults current clock to the minimum level.
+	nested := filepath.Join(t.TempDir(), "pci0000:ff", "dump")
+	devDir := filepath.Join(nested, "sys/devices/pci0000:80/0000:80:01.0/0000:85:00.0")
+	if err := os.MkdirAll(filepath.Join(nested, kfdNode+"1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(devDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(nested, "sys/bus/pci/devices"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(nested, kfdNode+"1/properties"), []byte(mi300x+"location_id 34048\n"), 0o644)
+	os.WriteFile(filepath.Join(devDir, "pp_dpm_sclk"), []byte("0: 500Mhz\n1: 2100Mhz\n"), 0o644)
+	if err := os.Symlink(devDir, filepath.Join(nested, "sys/bus/pci/devices/0000:85:00.0")); err != nil {
+		t.Fatal(err)
+	}
+	p, _, err := Capture(nested, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Topology.RootComplexes[0].ID; got != "pci0000:80" {
+		t.Fatalf("root complex = %q, want pci0000:80", got)
+	}
+	if p.Card.Clocks.GFX != 500 {
+		t.Fatalf("unstared DPM current clock = %d, want 500", p.Card.Clocks.GFX)
 	}
 }

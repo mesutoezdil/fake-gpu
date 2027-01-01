@@ -18,7 +18,15 @@ fail() {
 
 # has FILE TEXT / lacks FILE TEXT: fixed-string checks on a rendered file.
 has() { grep -Fq -- "$2" "$1" || fail "$1 does not contain: $2"; }
-lacks() { if grep -Fq -- "$2" "$1"; then fail "$1 unexpectedly contains: $2"; fi; }
+lacks() {
+    local status=0
+    grep -Fq -- "$2" "$1" || status=$?
+    case "$status" in
+        0) fail "$1 unexpectedly contains: $2" ;;
+        1) return 0 ;;
+        *) fail "$1 could not be read" ;;
+    esac
+}
 
 # expect OUTPUT TEXT LABEL: OUTPUT contains TEXT, then report LABEL.
 expect() {

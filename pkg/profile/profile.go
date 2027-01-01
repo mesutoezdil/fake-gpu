@@ -278,7 +278,11 @@ func ParseID(s string) (uint64, error) {
 	if s == "" {
 		return 0, nil
 	}
-	return strconv.ParseUint(s, 0, 64)
+	base := 10
+	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+		s, base = s[2:], 16
+	}
+	return strconv.ParseUint(s, base, 64)
 }
 
 // BDF is a parsed PCI address, domain:bus:device.function.

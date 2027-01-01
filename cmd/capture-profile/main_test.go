@@ -80,6 +80,7 @@ func TestFailures(t *testing.T) {
 		{"no GPUs under root", []string{"-root", t.TempDir()}, 1, "capture-profile:"},
 		{"unknown flag", []string{"-bogus"}, 2, "flag provided but not defined"},
 		{"stray argument", []string{"extra"}, 2, "unexpected arguments"},
+		{"name of two lines", []string{"-root", rendered, "-name", "a\nb"}, 2, "single line"},
 		{"unwritable output", []string{"-root", rendered, "-o", "/nonexistent/dir/out.yaml"}, 1, "capture-profile:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -4,14 +4,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,6 +26,7 @@ import (
 	"github.com/mesutoezdil/fake-gpu/pkg/mockdriver"
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 	"github.com/mesutoezdil/fake-gpu/pkg/sysfs"
+	"golang.org/x/sys/unix"
 )
 
 type config struct {
@@ -49,6 +53,10 @@ func run(c config) error {
 	if c.backend != "nodes" && c.backend != "cuse" {
 		return fmt.Errorf("device-backend must be nodes or cuse")
 	}
+	// From here on a stop signal has to reach the deferred cleanup.
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(stop)
 	log.Printf("fake-gpu node agent starting: config %s, root %s", c.profile, c.root)
 	boot, err := profile.Load(c.profile)
 	if err != nil {
@@ -75,6 +83,7 @@ func run(c config) error {
 		defer provider.Close()
 		tree.SetBackend(provider)
 	}
+	previous := stagedNodes(c.root)
 	if err := tree.Render(); err != nil {
 		return fmt.Errorf("rendering surfaces: %w", err)
 	}
@@ -85,7 +94,7 @@ func run(c config) error {
 	makeNodes := os.Getuid() == 0 && provider == nil
 	if makeNodes {
 		tree.SetHostDev("/dev")
-		deviceNodes(p, p, c.root)
+		deviceNodes(p, previous, c.root)
 	}
 	writeCDI(p, c.root)
 
@@ -98,8 +107,8 @@ func run(c config) error {
 	}
 	// HIP clients publish their allocations here, as any user.
 	hip := filepath.Join(c.root, "hip")
-	if err := os.MkdirAll(hip, 0o1777); err == nil {
-		os.Chmod(hip, 0o1777)
+	if err := shareDir(hip); err != nil {
+		log.Printf("warning: HIP clients cannot report their memory: %v", err)
 	}
 	sim.TrackHIP(c.root)
 	sim.Start(time.Second)
@@ -112,13 +121,13 @@ func run(c config) error {
 		switching.Lock()
 		defer switching.Unlock()
 		if makeNodes {
-			deviceNodes(p, current, c.root)
+			deviceNodes(p, nodeNames(current), c.root)
 		}
 		current = p
 		writeCDI(p, c.root)
 		return cdi.Generate(p, c.root).Write(filepath.Join(c.root, "cdi/amd.json"))
 	}
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -127,7 +136,7 @@ func run(c config) error {
 	failed := make(chan error, 1)
 	go func() { failed <- server.Serve(listener) }()
 	log.Printf("dashboard listening on %s", listener.Addr())
-	return wait(provider, failed)
+	return wait(stop, provider, failed)
 }
 
 // gpus boots the fleet. Helm mounts the selected profile as config.yaml, so
@@ -140,12 +149,18 @@ func gpus(p *profile.Profile, c config) *fleet.Fleet {
 		return fleet.New(p, slug)
 	}
 	if filepath.Base(c.profile) == "config.yaml" {
+		slug = "config"
 		for _, s := range catalog.Slugs {
 			if catalog.Profiles[s].Card.Name == p.Card.Name {
 				slug = s
 				break
 			}
 		}
+	}
+	if _, listed := catalog.Profiles[slug]; !listed {
+		// A profile of the user's own. Listed, it can be switched back to.
+		catalog.Slugs = append(catalog.Slugs, slug)
+		catalog.Profiles[slug] = p
 	}
 	f := fleet.New(p, slug)
 	f.AddCatalog(catalog)
@@ -154,8 +169,8 @@ func gpus(p *profile.Profile, c config) *fleet.Fleet {
 }
 
 // profileSlug is the profile's file name without extension, "mi300x" for
-// ".../mi300x.yaml". config.yaml counts as mi300x until the catalog says
-// otherwise.
+// ".../mi300x.yaml". config.yaml counts as mi300x when there is no
+// catalog to name it.
 func profileSlug(path string) string {
 	slug := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	if slug == "config" {
@@ -174,8 +189,14 @@ func stage(root string, cuse bool) error {
 		os.Symlink("libamd_smi.so", filepath.Join(lib, "libamd_smi.so.27"))
 	}
 	// The HIP shim is optional: images without it run fine.
-	copyFile("/usr/lib64/libfakehip.so", filepath.Join(lib, "libfakehip.so"))
-	copyFile("/usr/include/fakehip.h", filepath.Join(root, "driver/usr/include/fakehip.h"))
+	for src, dst := range map[string]string{
+		"/usr/lib64/libfakehip.so": filepath.Join(lib, "libfakehip.so"),
+		"/usr/include/fakehip.h":   filepath.Join(root, "driver/usr/include/fakehip.h"),
+	} {
+		if err := copyFile(src, dst); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("warning: HIP shim not staged: %v", err)
+		}
+	}
 	if cuse {
 		return copyFile("/opt/fake-gpu/lib/libdrm_amdgpu.so.1", filepath.Join(lib, "libdrm_amdgpu.so.1"))
 	}
@@ -192,10 +213,23 @@ func copyFile(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(dst+".tmp", data, 0o755); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(dst+".tmp", dst)
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o755); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), dst)
 }
 
 // writeCDI puts the CDI spec in the root and where container runtimes look:
@@ -211,19 +245,25 @@ func writeCDI(p *profile.Profile, root string) {
 	}
 }
 
+// shareDir makes a directory every user can add files to, each deleting only
+// their own.
+func shareDir(path string) error {
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o777|os.ModeSticky)
+}
+
 // wait blocks until a stop signal or a backend failure. The staged tree is
 // left in place: exporters and allocators have its directories mounted, and
 // the next agent reconciles it.
-func wait(provider *mockdriver.Provider, apiFailed <-chan error) error {
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
-	defer signal.Stop(sig)
+func wait(stop <-chan os.Signal, provider *mockdriver.Provider, apiFailed <-chan error) error {
 	var failed <-chan error
 	if provider != nil {
 		failed = provider.Errors
 	}
 	select {
-	case s := <-sig:
+	case s := <-stop:
 		log.Printf("received %v; keeping staged surfaces for mounted consumers", s)
 		return nil
 	case err := <-failed:
@@ -233,10 +273,32 @@ func wait(provider *mockdriver.Provider, apiFailed <-chan error) error {
 	}
 }
 
-// deviceNodes gives p its nodes and drops those only old had. kubelet mounts
+var gpuNode = regexp.MustCompile(`^(card|renderD)\d+$`)
+
+// stagedNodes lists the card and render nodes an earlier agent left in root.
+func stagedNodes(root string) []string {
+	var names []string
+	entries, _ := os.ReadDir(filepath.Join(root, "dev/dri"))
+	for _, e := range entries {
+		if gpuNode.MatchString(e.Name()) {
+			names = append(names, e.Name())
+		}
+	}
+	return names
+}
+
+func nodeNames(p *profile.Profile) []string {
+	var names []string
+	for _, d := range p.Devices {
+		names = append(names, fmt.Sprintf("card%d", d.Index), fmt.Sprintf("renderD%d", d.RenderMinor))
+	}
+	return names
+}
+
+// deviceNodes gives p its nodes and drops those of old it does not have. kubelet mounts
 // /dev/kfd and the render nodes the device plugin names, so they must exist
 // on the host as well as in the root.
-func deviceNodes(p, old *profile.Profile, root string) {
+func deviceNodes(p *profile.Profile, old []string, root string) {
 	for _, dir := range []string{root, "/"} {
 		if err := switchDeviceNodes(p, old, dir); err != nil {
 			log.Printf("warning: device nodes in %s: %v", filepath.Join(dir, "dev"), err)
@@ -244,17 +306,14 @@ func deviceNodes(p, old *profile.Profile, root string) {
 	}
 }
 
-func switchDeviceNodes(p, old *profile.Profile, root string) error {
+func switchDeviceNodes(p *profile.Profile, old []string, root string) error {
 	keep := map[string]bool{}
-	for _, d := range p.Devices {
-		keep[fmt.Sprintf("card%d", d.Index)] = true
-		keep[fmt.Sprintf("renderD%d", d.RenderMinor)] = true
+	for _, name := range nodeNames(p) {
+		keep[name] = true
 	}
-	for _, d := range old.Devices {
-		for _, name := range []string{fmt.Sprintf("card%d", d.Index), fmt.Sprintf("renderD%d", d.RenderMinor)} {
-			if !keep[name] {
-				os.Remove(filepath.Join(root, "dev/dri", name))
-			}
+	for _, name := range old {
+		if path := filepath.Join(root, "dev/dri", name); !keep[name] && !realNode(path) {
+			os.Remove(path)
 		}
 	}
 	return createDeviceNodes(p, root)
@@ -281,13 +340,40 @@ func createDeviceNodes(p *profile.Profile, root string) error {
 	return nil
 }
 
-// mknod replaces whatever is at path with a character device.
+// realNode reports whether path is a node on the host that belongs to a real
+// device. Nodes staged under another root are always the agent's own.
+var realNode = func(path string) bool {
+	return strings.HasPrefix(path, "/dev/") && hasDriver(path)
+}
+
+// hasDriver reports whether path is the node of a device the kernel registered
+// under that name, such as a card of this machine.
+func hasDriver(path string) bool {
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFCHR {
+		return false
+	}
+	dev := uint64(st.Rdev)
+	device, err := filepath.EvalSymlinks(fmt.Sprintf("/sys/dev/char/%d:%d", unix.Major(dev), unix.Minor(dev)))
+	return err == nil && filepath.Base(device) == filepath.Base(path)
+}
+
+// mknod puts a character device at path, in place of anything but the node of
+// a real device.
 func mknod(path string, major, minor uint32) error {
+	if realNode(path) {
+		log.Printf("warning: keeping %s: it belongs to a real device", path)
+		return nil
+	}
 	os.Remove(path)
 	if err := syscall.Mknod(path, syscall.S_IFCHR|0o660, int(makedev(major, minor))); err != nil {
 		return fmt.Errorf("mknod %s: %w", path, err)
 	}
-	return nil
+	return os.Chmod(path, 0o660) // whatever the umask
 }
 
-func makedev(major, minor uint32) uint64 { return uint64(major)<<8 | uint64(minor) }
+// makedev is the Linux dev_t encoding, which keeps minors above 255 apart.
+func makedev(major, minor uint32) uint64 {
+	ma, mi := uint64(major), uint64(minor)
+	return (ma&0xfff)<<8 | (ma&^0xfff)<<32 | mi&0xff | (mi&^0xff)<<12
+}

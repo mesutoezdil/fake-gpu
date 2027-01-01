@@ -87,6 +87,8 @@ def one_pod(gpus):
 
 
 def main():
+    if len(k.items('nodes', namespace=None)) != 1:
+        raise SystemExit('Partition checks require a single node for device names and CDI files')
     with e2e.scratch_namespace(k, NS, keep=True):
         gpus = halves()
         separate_pods(*sorted(gpus.items())[-1])

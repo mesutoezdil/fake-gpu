@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/cdi"
@@ -48,7 +49,7 @@ func TestCreateDeviceNodesOnProfileSwitch(t *testing.T) {
 		if err := tree.Switch(p); err != nil {
 			t.Fatal(err)
 		}
-		if err := switchDeviceNodes(p, old, root); err != nil {
+		if err := switchDeviceNodes(p, nodeNames(old), root); err != nil {
 			t.Fatal(err)
 		}
 		old = p
@@ -61,6 +62,50 @@ func TestCreateDeviceNodesOnProfileSwitch(t *testing.T) {
 		}
 		if entries, _ := os.ReadDir(filepath.Join(root, "dev/dri")); len(entries) != 2*len(p.Devices) {
 			t.Errorf("%s: %d nodes for %d cards", p.Card.Name, len(entries), len(p.Devices))
+		}
+	}
+}
+
+// A restart with fewer cards knows the old ones only from the staged nodes.
+func TestRestartDropsStaleNodes(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("mknod needs root")
+	}
+	root := t.TempDir()
+	two := &profile.Profile{Devices: []profile.Device{{Index: 0, RenderMinor: 128}, {Index: 1, RenderMinor: 129}}}
+	if err := createDeviceNodes(two, root); err != nil {
+		t.Fatal(err)
+	}
+	one := &profile.Profile{Devices: two.Devices[:1]}
+	if err := switchDeviceNodes(one, stagedNodes(root), root); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(stagedNodes(root), " "); got != "card0 renderD128" {
+		t.Fatalf("nodes left: %s", got)
+	}
+}
+
+func TestMknodKeepsRealDevices(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("mknod needs root")
+	}
+	defer func(f func(string) bool) { realNode = f }(realNode)
+	realNode = hasDriver
+	// 1:3 is the kernel's null device, so only a node of that name is its own.
+	for name, kept := range map[string]bool{"null": true, "renderD128": false} {
+		path := filepath.Join(t.TempDir(), name)
+		if err := unix.Mknod(path, unix.S_IFCHR|0o600, int(unix.Mkdev(1, 3))); err != nil {
+			t.Fatal(err)
+		}
+		if err := mknod(path, 226, 128); err != nil {
+			t.Fatal(err)
+		}
+		var st unix.Stat_t
+		if err := unix.Stat(path, &st); err != nil {
+			t.Fatal(err)
+		}
+		if got := unix.Major(uint64(st.Rdev)) == 1; got != kept {
+			t.Errorf("%s: kept %v, want %v", name, got, kept)
 		}
 	}
 }
@@ -94,6 +139,9 @@ func TestCreateDeviceNodes(t *testing.T) {
 		}
 		if st.Mode&unix.S_IFMT != unix.S_IFCHR {
 			t.Errorf("%s is not a character device", rel)
+		}
+		if st.Mode&0o777 != 0o660 {
+			t.Errorf("%s has mode %o", rel, st.Mode&0o777)
 		}
 		if major, minor := unix.Major(uint64(st.Rdev)), unix.Minor(uint64(st.Rdev)); major != dev[0] || minor != dev[1] {
 			t.Errorf("%s = %d:%d, want %d:%d", rel, major, minor, dev[0], dev[1])

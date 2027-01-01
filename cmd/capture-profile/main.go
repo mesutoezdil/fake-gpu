@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
+	"unicode"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/capture"
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
@@ -39,6 +41,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "capture-profile: unexpected arguments %v\n", flags.Args())
 		return 2
 	}
+	if strings.ContainsFunc(o.Name, unicode.IsControl) {
+		fmt.Fprintln(stderr, "capture-profile: --name must be a single line")
+		return 2
+	}
+	o.BDF = strings.ToLower(o.BDF) // as sysfs has it
 
 	p, notes, err := capture.Capture(*root, o)
 	if err != nil {

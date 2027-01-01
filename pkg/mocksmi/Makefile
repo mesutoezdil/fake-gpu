@@ -3,12 +3,18 @@
 # else that loads libamd_smi.
 CC ?= gcc
 CFLAGS ?= -O2 -fPIC
+OUT ?= .
 
-libamd_smi.so: mock.c unsupported.c amdsmi.h version.map
+all: $(OUT)/libamd_smi.so.27
+
+$(OUT)/libamd_smi.so.27: $(OUT)/libamd_smi.so
+	ln -sf libamd_smi.so $@
+
+$(OUT)/libamd_smi.so: mock.c unsupported.c amdsmi.h version.map
 	$(CC) $(CFLAGS) -shared -Wl,-soname,libamd_smi.so.27 -Wl,--version-script=version.map \
 		-o $@ mock.c unsupported.c
 
 clean:
-	rm -f libamd_smi.so
+	rm -f $(OUT)/libamd_smi.so $(OUT)/libamd_smi.so.27
 
-.PHONY: clean
+.PHONY: all clean

@@ -42,7 +42,9 @@ func NewSimulator(f *Fleet) *Simulator {
 
 // TrackHIP counts device memory libfakehip clients hold under root as used VRAM.
 func (s *Simulator) TrackHIP(root string) {
-	s.hipRoot = root
+	s.fleet.Serialize(func() {
+		s.hipRoot, s.hip = root, nil
+	})
 }
 
 // Start ticks every interval until Stop. Starting twice is a no-op.
@@ -79,12 +81,14 @@ func (s *Simulator) Stop() {
 
 // Step runs one tick.
 func (s *Simulator) Step() {
-	if s.hipRoot != "" {
-		if usage, ok := ReadHIPUsage(s.hipRoot); ok {
-			s.hip = usage
+	s.fleet.Serialize(func() {
+		if s.hipRoot != "" {
+			if usage, ok := ReadHIPUsage(s.hipRoot); ok {
+				s.hip = usage
+			}
 		}
-	}
-	s.fleet.Serialize(s.step)
+		s.step()
+	})
 }
 
 func (s *Simulator) step() {
@@ -143,8 +147,8 @@ func (f *Fleet) demand(g *GPU) (watts, mhz float64) {
 	idle, low, high := 0.25, 500.0, 2100.0 // about an MI300X
 	if p, ok := f.profiles[g.Profile]; ok {
 		c := p.Card
-		if c.Power.MaxCap > 0 {
-			idle = float64(c.Power.Socket) / float64(c.Power.MaxCap)
+		if cap := defaultCap(c); cap > 0 {
+			idle = float64(c.Power.Socket) / float64(cap)
 		}
 		low, high = float64(c.Clocks.GFXMin), float64(c.Clocks.GFXMax)
 	}
@@ -159,7 +163,11 @@ func (f *Fleet) demand(g *GPU) (watts, mhz float64) {
 // power derives power, temperature and clock from utilization.
 func (s *Simulator) power(g *GPU, f *Fleet) {
 	// A GPU throttles on request, or by itself at the junction limit.
-	g.Throttled = g.Status == Throttling || g.TempC >= throttleTempC
+	threshold := throttleTempC
+	if p, ok := f.profiles[g.Profile]; ok && p.Card.Thermal.Slowdown > 0 {
+		threshold = int(p.Card.Thermal.Slowdown)
+	}
+	g.Throttled = g.Status == Throttling || g.TempC >= threshold
 	watts, mhz := f.demand(g)
 	g.PowerW = clamp(int(watts)+s.Rand.Intn(11)-5, 0, g.PowerCapW)
 	g.GFXClockMHz = int(mhz)

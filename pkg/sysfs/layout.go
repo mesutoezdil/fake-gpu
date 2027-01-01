@@ -74,10 +74,40 @@ func drmNames(d profile.Device) []string {
 	return []string{fmt.Sprintf("card%d", d.Index), fmt.Sprintf("renderD%d", d.RenderMinor)}
 }
 
+func cleanSegment(s string) bool {
+	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, `/\`)
+}
+
+func validateProfile(p *profile.Profile) error {
+	if p == nil {
+		return fmt.Errorf("nil profile")
+	}
+	for i, d := range p.Devices {
+		if d.Index != i {
+			return fmt.Errorf("device %d has index %d, want %d", i, d.Index, i)
+		}
+		if d.RenderMinor < 0 || d.RenderMinor >= 1<<20 {
+			return fmt.Errorf("device %d has invalid render minor %d", i, d.RenderMinor)
+		}
+		if !cleanSegment(d.BDF) {
+			return fmt.Errorf("device %d has invalid PCI BDF %q", i, d.BDF)
+		}
+	}
+	for _, rc := range p.Topology.RootComplexes {
+		if !cleanSegment(rc.ID) {
+			return fmt.Errorf("invalid root complex ID %q", rc.ID)
+		}
+	}
+	return nil
+}
+
 // build lays out every static surface of p: KFD topology, DRM cards, the
 // amdgpu module and its bound devices, PCI devices, driver links and the
 // host files kind mounts over.
 func build(p *profile.Profile) (*layout, error) {
+	if err := validateProfile(p); err != nil {
+		return nil, err
+	}
 	l := newLayout()
 	if err := kfd(l, p); err != nil {
 		return nil, err
@@ -386,6 +416,9 @@ func drm(l *layout, p *profile.Profile, d profile.Device) error {
 	if c.Compute.XCCs > 1 { // others have no partitions and no such files
 		partitions(l, dir, c)
 	}
+	if c.Firmware.PMFW != "" {
+		l.line(dir+"/fw_version/smc_fw_version", c.Firmware.PMFW)
+	}
 	l.file(dir+"/ras/gpu_vram_bad_pages", "")
 	mask := 0
 	if c.ECC.Enabled {
@@ -423,8 +456,8 @@ func partitions(l *layout, dir string, c profile.Card) {
 func errCount(ue, ce uint64) string { return fmt.Sprintf("ue: %d\nce: %d\nde: 0\n", ue, ce) }
 
 func uevent(c profile.Card, bdf string) string {
-	return fmt.Sprintf("DRIVER=amdgpu\nPCI_CLASS=38000\nPCI_ID=1002:%04X\nPCI_SUBSYS_ID=%04X:%04X\nPCI_SLOT_NAME=%s\n",
-		c.Device, c.SubsystemVendor, c.SubsystemDevice, bdf)
+	return fmt.Sprintf("DRIVER=amdgpu\nPCI_CLASS=38000\nPCI_ID=%04X:%04X\nPCI_SUBSYS_ID=%04X:%04X\nPCI_SLOT_NAME=%s\n",
+		c.Vendor, c.Device, c.SubsystemVendor, c.SubsystemDevice, bdf)
 }
 
 // driver writes the amdgpu module. amd-smi needs initstate "live", and AMD's

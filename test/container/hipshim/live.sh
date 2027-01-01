@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # End to end against a running agent: AMD's device_query sample builds unchanged
-# and describes the mock cards, then a HIP client in its own container allocates
-# device memory, the agent reports it as used VRAM, and killing the client
-# releases it. VRAM a mock workload holds is not there for HIP clients.
+# and describes the mock cards, then two HIP clients allocate device memory.
+# Their allocations add up until one frees its memory and the other is killed.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 source test/lib/common.sh
 read -r -a DOCKER <<< "${DOCKER:-docker}"
 P=fakehip-live-$$
-cleanup() { "${DOCKER[@]}" rm -f "$P-agent" "$P-client" >/dev/null 2>&1 || true; "${DOCKER[@]}" volume rm "$P" >/dev/null 2>&1 || true; }
+cleanup() { "${DOCKER[@]}" rm -f "$P-agent" "$P-client" "$P-client2" >/dev/null 2>&1 || true; "${DOCKER[@]}" volume rm "$P" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 "${DOCKER[@]}" build -q -t fake-gpu:hip-test . >/dev/null
@@ -25,8 +24,7 @@ base=$(used)
 # The rocm-6.4.1 sample prints one block per card. Every MI300X links to the other seven.
 SAMPLES=https://raw.githubusercontent.com/amd/rocm-examples/3bbd2987a3b46cfd2c8348c2317042f3ad604e38
 # shellcheck disable=SC2016 # expanded by the shell in the container
-out=$("${DOCKER[@]}" run --rm -v "$P:/var/lib/fake-gpu:ro" -e "SAMPLES=$SAMPLES" docker.io/library/gcc:14 sh -ec '
-  cd "$(mktemp -d)"
+out=$("${DOCKER[@]}" run --rm -w /work -v "$P:/var/lib/fake-gpu:ro" -e "SAMPLES=$SAMPLES" docker.io/library/gcc:14 sh -ec '
   driver=/var/lib/fake-gpu/driver/usr
   curl -sSfO --retry 3 "$SAMPLES/HIP-Basic/device_query/main.cpp"
   curl -sSfO --retry 3 "$SAMPLES/Common/example_utils.hpp"
@@ -43,25 +41,42 @@ else
   fail "device_query does not describe eight linked MI300X" "$out"
 fi
 
-# The client gets card 3 the way the CDI spec hands it out, and builds against
+# Each client gets card 3 the way the CDI spec hands it out, and builds against
 # the header and library the agent staged in the volume.
-"${DOCKER[@]}" run -d --name "$P-client" -v "$P:/var/lib/fake-gpu" -e ROCR_VISIBLE_DEVICES=3 docker.io/library/gcc:14 sh -c '
-  cat > /tmp/hold.c <<SRC
+start_client() {
+  "${DOCKER[@]}" run -d --name "$1" -w /work -v "$P:/var/lib/fake-gpu" -e ROCR_VISIBLE_DEVICES=3 docker.io/library/gcc:14 sh -ec '
+  cat > hold.c <<SRC
 #include <fakehip.h>
-#include <unistd.h>
+#include <signal.h>
+static void terminate(int signal) { (void)signal; }
 int main(void) {
+  sigset_t signals;
+  int received;
+  sigemptyset(&signals);
+  sigaddset(&signals, SIGTERM);
+  if (sigprocmask(SIG_BLOCK, &signals, NULL) || signal(SIGTERM, terminate) == SIG_ERR) return 1;
   void *p;
   if (hipMalloc(&p, (size_t)64 << 30) != hipSuccess) return 1;
-  pause();
-  return 0;
+  if (sigwait(&signals, &received)) return 1;
+  return hipFree(p) != hipSuccess;
 }
 SRC
-  gcc -I/var/lib/fake-gpu/driver/usr/include /tmp/hold.c -L/var/lib/fake-gpu/driver/usr/lib64 -lfakehip -o /tmp/hold &&
-  LD_LIBRARY_PATH=/var/lib/fake-gpu/driver/usr/lib64 exec /tmp/hold' >/dev/null
+  gcc -I/var/lib/fake-gpu/driver/usr/include hold.c -L/var/lib/fake-gpu/driver/usr/lib64 -lfakehip -o hold
+  LD_LIBRARY_PATH=/var/lib/fake-gpu/driver/usr/lib64 exec ./hold' >/dev/null
+}
 
+start_client "$P-client"
 want=$((base + 65536))
 eventually 60 used_is "$want" || fail "card 3 reports $(used) MB, want $want" "$("${DOCKER[@]}" logs "$P-client" 2>&1 | tail -5)"
-pass "client allocation of 64 GiB shows as used VRAM ($base -> $want MB)"
+start_client "$P-client2"
+both=$((base + 2 * 65536))
+eventually 60 used_is "$both" || fail "card 3 reports $(used) MB, want $both" "$("${DOCKER[@]}" logs "$P-client2" 2>&1 | tail -5)"
+pass "the two 64 GiB client allocations show as used VRAM ($base -> $both MB)"
+
+"${DOCKER[@]}" stop -t 10 "$P-client2" >/dev/null
+[ "$("${DOCKER[@]}" wait "$P-client2")" = 0 ] || fail "the client could not free its allocation"
+eventually 20 used_is "$want" || fail "VRAM still $(used) MB after the client freed it, want $want"
+pass "freeing one client allocation leaves only the other one"
 
 "${DOCKER[@]}" kill "$P-client" >/dev/null
 eventually 20 used_is "$base" || fail "VRAM still $(used) MB after the client was killed, want $base"
@@ -69,8 +84,8 @@ pass "killing the client releases its VRAM"
 
 "${DOCKER[@]}" exec "$P-agent" fakegpuctl busy -gpu 3 util=50 mem=80 >/dev/null
 # shellcheck disable=SC2016 # expanded by the shell in the container
-out=$("${DOCKER[@]}" run --rm -v "$P:/var/lib/fake-gpu" -v "$PWD/test/container/hipshim/busy.c:/busy.c:ro" \
+out=$("${DOCKER[@]}" run --rm -w /work -v "$P:/var/lib/fake-gpu" -v "$PWD/test/container/hipshim/busy.c:/busy.c:ro" \
   -e ROCR_VISIBLE_DEVICES=3 -e LD_LIBRARY_PATH=/var/lib/fake-gpu/driver/usr/lib64 docker.io/library/gcc:14 sh -ec '
-  gcc -I/var/lib/fake-gpu/driver/usr/include /busy.c -L"$LD_LIBRARY_PATH" -lfakehip -o /tmp/busy
-  /tmp/busy 39322' 2>&1) || fail "a card at 80 % VRAM still grants what is in use" "$out"
+  gcc -I/var/lib/fake-gpu/driver/usr/include /busy.c -L"$LD_LIBRARY_PATH" -lfakehip -o busy
+  ./busy 39322' 2>&1) || fail "a card at 80 % VRAM still grants what is in use" "$out"
 pass "a HIP client gets only the 20 % of VRAM a mock workload leaves"

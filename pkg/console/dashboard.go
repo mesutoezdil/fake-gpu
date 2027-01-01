@@ -123,7 +123,7 @@ function update(g) {
   var i = g.index, dead = g.status === 'crashed';
   el('strip-' + i).dataset.state = g.status;
   el('state-' + i).textContent = { healthy: g.utilization_pct + ' %', throttling: 'Throttling', overheating: 'Overheating', ecc_error: 'ECC error',
-    page_retired: 'Page retired', xgmi_link_down: 'xGMI down', crashed: 'Crashed' }[g.status];
+    page_retired: 'Page retired', xgmi_link_down: 'xGMI down', crashed: 'Crashed' }[g.status] || g.status;
   el('needle-' + i).style.transform = 'rotate(' + angle(dead ? 20 : g.temperature_c) + 'deg)';
   el('temp-' + i).textContent = dead ? '-' : g.temperature_c + ' C';
   el('power-' + i).textContent = dead ? '-' : g.power_w + ' W';
@@ -157,7 +157,8 @@ function build(data) {
   document.body.style.setProperty('--cards', Math.min(8, Math.max.apply(null, data.trays.map(function (t) { return t.end_gpu - t.start_gpu + 1; }).concat(1))));
   el('desk').innerHTML = data.trays.map(function (t) {
     var cards = data.gpus.filter(function (g) { return g.index >= t.start_gpu && g.index <= t.end_gpu; });
-    return '<section class="tray">' + (data.trays.length < 2 ? '' : '<div class="head"><h2>' + esc(cards[0].name) + '</h2><label>Cards ' + t.start_gpu + ' to ' + t.end_gpu +
+    var title = cards.length ? cards[0].name : (t.profile_name || t.profile_slug);
+    return '<section class="tray">' + (data.trays.length < 2 ? '' : '<div class="head"><h2>' + esc(title) + '</h2><label>Cards ' + t.start_gpu + ' to ' + t.end_gpu +
       ' <select onchange="switchTray(' + t.start_gpu + ', this.value)">' + models(t.profile_slug) + '</select></label></div>') +
       '<div class="strips' + (cards.length > 4 ? ' many' : '') + '">' + cards.map(strip).join('') + '</div></section>';
   }).join('');

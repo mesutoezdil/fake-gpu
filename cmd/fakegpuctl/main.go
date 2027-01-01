@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -36,6 +37,9 @@ func run(args []string, out, errOut io.Writer) int {
 	global.Usage = func() { fmt.Fprintln(errOut, usage) }
 	api := global.String("api", def, "control API address")
 	if err := global.Parse(args); err != nil || global.NArg() == 0 {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		if err == nil {
 			global.Usage()
 		}
@@ -57,6 +61,10 @@ func run(args []string, out, errOut io.Writer) int {
 	}
 
 	if cmd == "list" {
+		if len(rest) != 0 {
+			fmt.Fprintln(errOut, "fakegpuctl: list takes no arguments")
+			return 2
+		}
 		var body struct {
 			GPUs []gpu `json:"gpus"`
 		}
@@ -88,6 +96,9 @@ func run(args []string, out, errOut io.Writer) int {
 	sub.SetOutput(errOut)
 	index := sub.Int("gpu", -1, "GPU index")
 	if err := sub.Parse(rest); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if cmd == "exec" {

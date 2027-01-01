@@ -196,6 +196,9 @@ func TestCtlDrivesTheRealAPI(t *testing.T) {
 	call(2, "throttle")
 	call(2, "busy", "-gpu", "0", "util")
 	call(2)
+	call(2, "list", "-gpu", "3")
+	call(0, "-h")
+	call(0, "busy", "-h")
 	server.Close()
 	call(1, "list")
 }
@@ -241,7 +244,8 @@ steps:
   - {at: 0s, gpu: 1, do: busy, args: {util: "90"}, expect: {utilization_pct: ">= 87", power_w: "> 500"}, within: 3s}
   - {at: 600ms, gpu: 1, do: recover, expect: {status: healthy, target_utilization_pct: "0"}, within: 3s}
 `)
-	if strings.Index(got, "busy -> healthy") > strings.Index(got, "throttle -> throttling") || !strings.Contains(got, "scenario passed") {
+	busyAt, throttleAt := strings.Index(got, "busy -> healthy"), strings.Index(got, "throttle -> throttling")
+	if busyAt < 0 || throttleAt < 0 || busyAt > throttleAt || !strings.Contains(got, "scenario passed") {
 		t.Fatalf("steps out of order or not passed:\n%s", got)
 	}
 
@@ -260,6 +264,7 @@ steps:
 	for body, want := range map[string]string{
 		"steps:\n  - {at: 0s, gpu: 0, do: busy, expects: {status: crashed}}\n":                    "expects not found",
 		"steps:\n  - {at: 0s, gpu: 0, exppect: {status: crashed}}\n":                              "exppect not found",
+		"steps:\n  - {at: 0s, do: crash}\n":                                                       "step 1 has no gpu",
 		"steps:\n  - {at: 0s, gpu: 0}\n":                                                          "step 1 has no do",
 		"steps:\n  - {at: 0s, gpu: 0, args: {util: \"5\"}, expect: {status: healthy}}\n":          "args but no do",
 		"steps:\n  - {at: 0s, gpu: 0, do: recover}\n---\nsteps: []\n":                             "more than one",
@@ -382,7 +387,9 @@ func TestScenarioChecksRenderedFiles(t *testing.T) {
 		t.Fatalf("file expectation: exit %d\n%s", code, got)
 	}
 	missing := filepath.Join(t.TempDir(), "missing.yaml")
-	os.WriteFile(missing, []byte("steps:\n  - {at: 0s, gpu: 0, files: {sys/no/such/file: \"1\"}, within: 200ms}\n"), 0o644)
+	if err := os.WriteFile(missing, []byte("steps:\n  - {at: 0s, gpu: 0, files: {sys/no/such/file: \"1\"}, within: 200ms}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if code, _ := play(missing); code != 1 {
 		t.Fatal("a missing file passed")
 	}

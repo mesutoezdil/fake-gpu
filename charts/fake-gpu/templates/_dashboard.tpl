@@ -15,7 +15,7 @@
 {{- if and (not $now) (hasPrefix "amd_" $query) }}
 {{- $query = printf "max by (hostname, gpu_id) (%s)" $query }}
 {{- end }}
-{{- $target := dict "refId" "A" "expr" $query "instant" $now "range" (not $now) "legendFormat" (ternary $p.title "GPU {{gpu_id}}" $now) }}
+{{- $target := dict "refId" "A" "expr" $query "instant" $now "range" (not $now) "legendFormat" (ternary $p.title "{{hostname}}{{instance}} GPU {{gpu_id}}" $now) }}
 {{- if eq $panel.type "table" }}
 {{- $_ := set $target "format" "table" }}
 {{- end }}

@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 source test/lib/common.sh
 read -r -a COMPOSE <<< "${COMPOSE:-docker compose}"
-export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-fake-gpu-test}" FAKE_GPU_PORT="${FAKE_GPU_PORT:-18080}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-fake-gpu-test-$$}" FAKE_GPU_PORT="${FAKE_GPU_PORT:-0}"
 ENV_FILE=$(mktemp)
 printf 'FAKE_GPU_PORT=%s\nFAKE_GPU_IMAGE=%s\n' "$FAKE_GPU_PORT" "${FAKE_GPU_IMAGE:-fake-gpu:local}" > "$ENV_FILE"
 compose() { "${COMPOSE[@]}" --env-file "$ENV_FILE" -p "$COMPOSE_PROJECT_NAME" -f deploy/docker/compose.yaml --profile tools "$@"; }

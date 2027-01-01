@@ -25,7 +25,7 @@ type scenario struct {
 
 type step struct {
 	At     time.Duration     `yaml:"at"` // offset from the start of the run
-	GPU    int               `yaml:"gpu"`
+	GPU    *int              `yaml:"gpu"`
 	Do     string            `yaml:"do"`     // an API action; empty for a pure check
 	Args   map[string]string `yaml:"args"`   // action options such as util or count
 	Expect map[string]string `yaml:"expect"` // field: "<op> value", e.g. temperature_c: ">= 80"
@@ -57,6 +57,8 @@ func loadScenario(path string) (sc scenario, err error) {
 		st := &sc.Steps[i]
 		st.number = i + 1
 		switch {
+		case st.GPU == nil:
+			return sc, fmt.Errorf("%s: step %d has no gpu", path, st.number)
 		case st.Do == "" && len(st.Expect)+len(st.Files) == 0:
 			return sc, fmt.Errorf("%s: step %d has no do, expect or files", path, st.number)
 		case st.Do == "" && len(st.Args) > 0:
@@ -79,13 +81,13 @@ func runScenario(client *http.Client, api, path string, out io.Writer) error {
 	start := time.Now()
 	for _, st := range sc.Steps {
 		time.Sleep(time.Until(start.Add(st.At)))
-		stamp := fmt.Sprintf("[%6.1fs] gpu %d", time.Since(start).Seconds(), st.GPU)
+		stamp := fmt.Sprintf("[%6.1fs] gpu %d", time.Since(start).Seconds(), *st.GPU)
 		if st.Do != "" {
 			query := url.Values{}
 			for k, v := range st.Args {
 				query.Set(k, v)
 			}
-			g, err := act(client, api, st.Do, st.GPU, query)
+			g, err := act(client, api, st.Do, *st.GPU, query)
 			if err != nil {
 				return fmt.Errorf("step %d (%s): %w", st.number, st.Do, err)
 			}
@@ -111,7 +113,7 @@ func runScenario(client *http.Client, api, path string, out io.Writer) error {
 
 // await polls one GPU until every expectation holds or the deadline passes.
 func await(client *http.Client, api string, st step) error {
-	limit := st.Within
+	gpu, limit := *st.GPU, st.Within
 	if limit == 0 {
 		limit = 30 * time.Second
 	}
@@ -119,14 +121,14 @@ func await(client *http.Client, api string, st step) error {
 	var unmet string
 	for {
 		var state map[string]any
-		if err := call(client, http.MethodGet, fmt.Sprintf("%s/api/gpus/%d", api, st.GPU), &state); err != nil {
+		if err := call(client, http.MethodGet, fmt.Sprintf("%s/api/gpus/%d", api, gpu), &state); err != nil {
 			return err
 		}
 		unmet = ""
 		for field, want := range st.Expect {
 			got, known := state[field]
 			if !known {
-				return fmt.Errorf("gpu %d has no field %q", st.GPU, field)
+				return fmt.Errorf("gpu %d has no field %q", gpu, field)
 			}
 			ok, err := holds(got, want)
 			if err != nil {
@@ -137,7 +139,7 @@ func await(client *http.Client, api string, st step) error {
 			}
 		}
 		for path, want := range st.Files {
-			if problem := fileHolds(strings.ReplaceAll(path, "{node}", kfdNode(st.GPU)), want); problem != "" {
+			if problem := fileHolds(strings.ReplaceAll(path, "{node}", kfdNode(gpu)), want); problem != "" {
 				unmet = problem
 			}
 		}
@@ -145,7 +147,7 @@ func await(client *http.Client, api string, st step) error {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("gpu %d after %s: %s", st.GPU, limit, unmet)
+			return fmt.Errorf("gpu %d after %s: %s", gpu, limit, unmet)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

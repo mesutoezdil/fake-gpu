@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -64,6 +65,7 @@ func (f *Fleet) Serialize(do func()) {
 
 // New boots a fleet from the running profile, known under slug.
 func New(p *profile.Profile, slug string) *Fleet {
+	p = copyProfile(p)
 	return &Fleet{
 		gpus: FromProfile(p, slug),
 		slug: slug,
@@ -79,6 +81,16 @@ func New(p *profile.Profile, slug string) *Fleet {
 	}
 }
 
+func copyProfile(p *profile.Profile) *profile.Profile {
+	out := *p
+	out.Devices = slices.Clone(p.Devices)
+	out.Topology.RootComplexes = slices.Clone(p.Topology.RootComplexes)
+	for i := range out.Topology.RootComplexes {
+		out.Topology.RootComplexes[i].Devices = slices.Clone(p.Topology.RootComplexes[i].Devices)
+	}
+	return &out
+}
+
 // AddCatalog makes the profiles of c available for switching. The running
 // profile keeps its slug: its startup partitioning stays what recovery and
 // virtual partitions start from.
@@ -88,16 +100,21 @@ func (f *Fleet) AddCatalog(c *profile.Catalog) {
 	for _, slug := range c.Slugs {
 		p := c.Profiles[slug]
 		if slug != f.slug {
-			f.profiles[slug] = p
+			f.profiles[slug] = copyProfile(p)
 		}
-		f.catalog = append(f.catalog, Summary{
+		summary := Summary{
 			Slug:         slug,
 			Name:         p.Card.Name,
 			Architecture: p.Card.Architecture,
 			MemoryGB:     int(p.Card.Memory.VRAM >> 30),
 			GPUs:         len(p.Devices),
 			TDPW:         int(p.Card.Power.MaxCap),
-		})
+		}
+		if i := slices.IndexFunc(f.catalog, func(s Summary) bool { return s.Slug == slug }); i >= 0 {
+			f.catalog[i] = summary
+		} else {
+			f.catalog = append(f.catalog, summary)
+		}
 	}
 }
 
@@ -214,6 +231,14 @@ func (f *Fleet) unload(g *GPU) {
 	if p, ok := f.profiles[g.Profile]; ok {
 		power, gfx = int(p.Card.Power.Socket), int(p.Card.Clocks.GFX)
 		used = int(p.Card.Memory.VRAMUsed / mib)
+		if g.virtual {
+			for _, m := range p.Card.ComputeModes() {
+				if m.Name == g.Partition {
+					power, used = power/m.Slices, used/m.Slices
+					break
+				}
+			}
+		}
 	}
 	g.Util, g.TargetUtil = 0, 0
 	g.PowerW, g.GFXClockMHz, g.MemUsedMB, g.memoryBase = power, gfx, used, used
@@ -366,7 +391,10 @@ func (f *Fleet) Profile(slug string) (*profile.Profile, bool) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	p, ok := f.profiles[slug]
-	return p, ok
+	if !ok {
+		return nil, false
+	}
+	return copyProfile(p), true
 }
 
 // Switch boots every GPU again from another profile.
@@ -379,5 +407,5 @@ func (f *Fleet) Switch(slug string) ([]GPU, *profile.Profile, bool) {
 	}
 	f.gpus, f.hidden, f.slug = FromProfile(p, slug), nil, slug
 	f.sys.Profile, f.sys.Driver, f.sys.ROCm, f.sys.AMDSMI = p.Card.Name, p.Software.Driver, p.Software.ROCm, p.Software.AMDSMI
-	return append([]GPU(nil), f.gpus...), p, true
+	return append([]GPU(nil), f.gpus...), copyProfile(p), true
 }

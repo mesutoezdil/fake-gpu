@@ -58,6 +58,13 @@ static void check_memory(amdgpu_device_handle dev, uint64_t vram) {
   equal("short MEMORY query", amdgpu_query_info(dev, AMDGPU_INFO_MEMORY, sizeof(prefix.heap), &prefix.heap), 0);
   equal("short total_heap_size", prefix.heap.total_heap_size, vram);
   equal("bytes after a short buffer", prefix.guard, 0x5a5a);
+
+  unsigned char oversized[sizeof memory + 1] = {[sizeof memory] = 0x5a};
+  equal("oversized MEMORY query", amdgpu_query_info(dev, AMDGPU_INFO_MEMORY, sizeof oversized, oversized), 0);
+  struct drm_amdgpu_memory_info decoded;
+  memcpy(&decoded, oversized, sizeof decoded);
+  equal("oversized total_heap_size", decoded.vram.total_heap_size, vram);
+  equal("bytes after the reply", oversized[sizeof memory], 0x5a);
 }
 
 static void check_refusals(int fd, amdgpu_device_handle dev) {
@@ -65,7 +72,6 @@ static void check_refusals(int fd, amdgpu_device_handle dev) {
   char buffer[sizeof(struct drm_amdgpu_memory_info) + 1];
   amdgpu_device_handle other;
   equal("empty buffer", amdgpu_query_info(dev, AMDGPU_INFO_MEMORY, 0, buffer), -EINVAL);
-  equal("oversized buffer", amdgpu_query_info(dev, AMDGPU_INFO_MEMORY, sizeof(buffer), buffer), -EINVAL);
   equal("no buffer", amdgpu_query_info(dev, AMDGPU_INFO_MEMORY, 8, NULL), -EINVAL);
   equal("unknown query", amdgpu_query_info(dev, AMDGPU_INFO_TIMESTAMP, 8, buffer), -EOPNOTSUPP);
   equal("firmware query", amdgpu_query_firmware_version(dev, 0, 0, 0, &version, &feature), -EOPNOTSUPP);
@@ -81,8 +87,9 @@ static void check_refusals(int fd, amdgpu_device_handle dev) {
 }
 
 int main(int argc, char **argv) {
-  if (argc != 5) {
-    fprintf(stderr, "usage: %s RENDER_NODE COMPUTE_UNITS VRAM_BYTES NAME\n", argv[0]);
+  int hold = argc == 3 && strcmp(argv[2], "--hold") == 0;
+  if (!hold && argc != 5) {
+    fprintf(stderr, "usage: %s RENDER_NODE {COMPUTE_UNITS VRAM_BYTES NAME | --hold}\n", argv[0]);
     return 2;
   }
   int fd = open(argv[1], O_RDWR | O_CLOEXEC);
@@ -90,8 +97,6 @@ int main(int argc, char **argv) {
     printf("FAIL: open %s: %s\n", argv[1], strerror(errno));
     return 1;
   }
-  check_file(fd);
-
   uint32_t major, minor;
   amdgpu_device_handle dev;
   int err = amdgpu_device_initialize(fd, &major, &minor, &dev);
@@ -99,6 +104,22 @@ int main(int argc, char **argv) {
     printf("FAIL: initialize %s: %s\n", argv[1], strerror(-err));
     return 1;
   }
+  if (hold) {
+    char line[16];
+    puts("ready");
+    fflush(stdout);
+    while (fgets(line, sizeof line, stdin)) {
+      struct amdgpu_gpu_info gpu;
+      struct drm_amdgpu_memory_info memory;
+      printf("%d %d\n", amdgpu_query_gpu_info(dev, &gpu), amdgpu_query_info(dev, AMDGPU_INFO_MEMORY, sizeof memory, &memory));
+      fflush(stdout);
+    }
+    amdgpu_device_deinitialize(dev);
+    close(fd);
+    return 0;
+  }
+
+  check_file(fd);
   equal("DRM major version", major, 3);
 
   struct amdgpu_gpu_info gpu;

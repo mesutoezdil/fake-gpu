@@ -27,6 +27,7 @@ spec:
         app.kubernetes.io/name: amd-gpu-device-plugin
     spec:
       priorityClassName: system-node-critical
+      automountServiceAccountToken: false
       {{- include "fake-gpu.placement" . | nindent 6 }}
       initContainers:
         {{- include "fake-gpu.waitForAgent" . | nindent 8 }}

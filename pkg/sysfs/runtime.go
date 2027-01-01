@@ -1,8 +1,10 @@
 package sysfs
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -57,19 +59,28 @@ func (t *Tree) telemetry(g *fleet.GPU, d profile.Device) error {
 	}
 	dir := t.path(home(t.prof, d))
 	clocks := t.prof.Card.Clocks
+	util := min(max(g.Util, 0), 100)
+	vramUsed := uint64(max(g.MemUsedMB, 0)) << 20
+	gfxMHz := uint32(max(g.GFXClockMHz, 0))
+	memMHz := uint32(max(g.MemClockMHz, 0))
+	tempC := max(g.TempC, 0)
+	if g.Status == fleet.Crashed {
+		tempC = 0
+	}
+	powerW := uint64(max(g.PowerW, 0))
 	// Hotspot and memory run 6 above and 4 below edge, as in libamd_smi.so.
 	for name, v := range map[string]string{
-		"gpu_busy_percent":                         fmt.Sprint(g.Util),
-		"mem_info_vram_used":                       fmt.Sprint(uint64(g.MemUsedMB) << 20),
-		"mem_info_vis_vram_used":                   fmt.Sprint(uint64(g.MemUsedMB) << 20),
-		"pp_dpm_sclk":                              dpm(clocks.GFXMin, clocks.GFXMax, uint32(g.GFXClockMHz)),
-		"pp_dpm_mclk":                              dpm(clocks.MemMin, clocks.MemMax, uint32(g.MemClockMHz)),
-		"hwmon/hwmon0/temp1_input":                 fmt.Sprint(g.TempC * 1000),
-		"hwmon/hwmon0/temp2_input":                 fmt.Sprint(hotspot(g.TempC) * 1000),
-		"hwmon/hwmon0/temp3_input":                 fmt.Sprint(max(g.TempC-4, 0) * 1000),
-		"hwmon/hwmon0/" + powerSensor(t.prof.Card): fmt.Sprint(uint64(g.PowerW) * 1_000_000),
-		"hwmon/hwmon0/freq1_input":                 fmt.Sprint(uint64(g.GFXClockMHz) * 1_000_000),
-		"hwmon/hwmon0/freq2_input":                 fmt.Sprint(uint64(g.MemClockMHz) * 1_000_000),
+		"gpu_busy_percent":                         fmt.Sprint(util),
+		"mem_info_vram_used":                       fmt.Sprint(vramUsed),
+		"mem_info_vis_vram_used":                   fmt.Sprint(vramUsed),
+		"pp_dpm_sclk":                              dpm(clocks.GFXMin, clocks.GFXMax, gfxMHz),
+		"pp_dpm_mclk":                              dpm(clocks.MemMin, clocks.MemMax, memMHz),
+		"hwmon/hwmon0/temp1_input":                 fmt.Sprint(tempC * 1000),
+		"hwmon/hwmon0/temp2_input":                 fmt.Sprint(hotspot(tempC) * 1000),
+		"hwmon/hwmon0/temp3_input":                 fmt.Sprint(max(tempC-4, 0) * 1000),
+		"hwmon/hwmon0/" + powerSensor(t.prof.Card): fmt.Sprint(powerW * 1_000_000),
+		"hwmon/hwmon0/freq1_input":                 fmt.Sprint(uint64(gfxMHz) * 1_000_000),
+		"hwmon/hwmon0/freq2_input":                 fmt.Sprint(uint64(memMHz) * 1_000_000),
 	} {
 		if err := writeFile(dir+"/"+name, v+"\n"); err != nil {
 			return err
@@ -99,15 +110,16 @@ func (t *Tree) Apply(g *fleet.GPU) error {
 		return err
 	}
 
+	ecc := max(g.ECCErrors, 0)
 	ras := node(gpuAt(t.prof, d)) + "/ras"
 	fatal := "0"
-	if g.Status == fleet.Crashed || g.ECCErrors > 0 {
+	if g.Status == fleet.Crashed || ecc > 0 {
 		fatal = "1"
 	}
 	if err := writeFile(t.path(ras+"/fatal_error"), fatal+"\n"); err != nil {
 		return err
 	}
-	if err := writeFile(t.path(ras+"/ecc_uncorrectable"), fmt.Sprintf("%d\n", g.ECCErrors)); err != nil {
+	if err := writeFile(t.path(ras+"/ecc_uncorrectable"), fmt.Sprintf("%d\n", ecc)); err != nil {
 		return err
 	}
 	if d.Slice == 0 {
@@ -131,12 +143,12 @@ func (t *Tree) Apply(g *fleet.GPU) error {
 // ones under the KFD node are the mock's, read by its libdrm.
 func (t *Tree) driverRAS(g *fleet.GPU, d profile.Device) error {
 	dev := t.path(home(t.prof, d))
-	if err := writeFile(dev+"/ras/umc_err_count", errCount(uint64(g.ECCErrors), t.prof.Card.ECC.Correctable)); err != nil {
+	if err := writeFile(dev+"/ras/umc_err_count", errCount(uint64(max(g.ECCErrors, 0)), t.prof.Card.ECC.Correctable)); err != nil {
 		return err
 	}
 	// amdgpu lists retired pages as "pfn : size : flags"; R is reserved.
 	var pages strings.Builder
-	for i := range min(g.RetiredPages, MaxBadPages) {
+	for i := range min(max(g.RetiredPages, 0), MaxBadPages) {
 		fmt.Fprintf(&pages, "0x%08x : 0x00001000 : R\n", 0x1000+i)
 	}
 	return writeFile(dev+"/ras/gpu_vram_bad_pages", pages.String())
@@ -180,6 +192,9 @@ func (t *Tree) devDirs() []string {
 
 // unplug makes a crashed device disappear from discovery and from /dev.
 func (t *Tree) unplug(d profile.Device) error {
+	if !cleanSegment(d.BDF) {
+		return fmt.Errorf("invalid PCI BDF %q", d.BDF)
+	}
 	if t.backend != nil {
 		if err := t.backend.RemoveDevice(d.Index); err != nil {
 			return err
@@ -207,9 +222,8 @@ func (t *Tree) replug(d profile.Device) error {
 			return err
 		}
 	case t.hostDev != "":
-		for _, dev := range t.devDirs() {
-			mknod(fmt.Sprintf("%s/dri/renderD%d", dev, d.RenderMinor), d.RenderMinor)
-			mknod(fmt.Sprintf("%s/dri/card%d", dev, d.Index), d.Index)
+		if err := t.restoreHostNodes(d); err != nil {
+			return err
 		}
 	default:
 		if err := placeholder(t.path(fmt.Sprintf("dev/dri/renderD%d", d.RenderMinor))); err != nil {
@@ -217,7 +231,10 @@ func (t *Tree) replug(d profile.Device) error {
 		}
 	}
 	for _, rel := range t.attached(d) {
-		if _, err := os.Lstat(t.path(rel)); os.IsNotExist(err) {
+		if _, err := os.Lstat(t.path(rel)); err != nil {
+			if !os.IsNotExist(err) {
+				return err
+			}
 			l := newLayout()
 			bind(l, t.prof, d)
 			return t.write(l)
@@ -226,11 +243,45 @@ func (t *Tree) replug(d profile.Device) error {
 	return nil
 }
 
-// mknod creates a DRM character device unless something is there.
-func mknod(path string, minor int) {
-	if _, err := os.Lstat(path); os.IsNotExist(err) {
-		syscall.Mknod(path, syscall.S_IFCHR|0o660, 226<<8|minor)
+func (t *Tree) restoreHostNodes(d profile.Device) error {
+	for _, dev := range t.devDirs() {
+		for i, minor := range []int{d.Index, d.RenderMinor} {
+			err := mknod(filepath.Join(dev, "dri", drmNames(d)[i]), minor)
+			if err != nil && !errors.Is(err, syscall.EPERM) {
+				return err
+			}
+			if errors.Is(err, syscall.EPERM) && dev == t.path("dev") && i == 1 {
+				if err := placeholder(filepath.Join(dev, "dri", drmNames(d)[i])); err != nil {
+					return err
+				}
+			}
+		}
 	}
+	return nil
+}
+
+// linuxDev encodes a Linux major:minor device number (including minors >= 256).
+func linuxDev(major, minor int) int {
+	return (minor & 0xff) | ((major & 0xfff) << 8) | ((minor &^ 0xff) << 12)
+}
+
+// mknod creates a DRM character device unless something is there.
+func mknod(path string, minor int) error {
+	if minor < 0 || minor >= 1<<20 {
+		return fmt.Errorf("minor device number out of range: %d", minor)
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if err := syscall.Mknod(path, syscall.S_IFCHR|0o660, linuxDev(226, minor)); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o660)
 }
 
 // setXGMI marks the xGMI links of a card down or up. A link is up only

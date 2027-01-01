@@ -29,33 +29,56 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
 )
 
+func cleanLine(s, fallback string) string {
+	s = strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(s))
+	if s == "" {
+		return fallback
+	}
+	return s
+}
+
+func cleanToken(s, fallback string) string {
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return fallback
+	}
+	return strings.Join(fields, "_")
+}
+
 // Write replaces the snapshot of one GPU.
 func Write(dir string, g *fleet.GPU) error {
+	if g.Index < 0 {
+		return fmt.Errorf("negative GPU index: %d", g.Index)
+	}
 	throttled := 0
 	if g.Throttled {
 		throttled = 1
 	}
+	name := cleanLine(g.Name, "unknown")
+	bdf := cleanToken(g.BDF, "0000:00:00.0")
+	status := cleanToken(string(g.Status), string(fleet.Healthy))
 	text := fmt.Sprintf("%d %d %d %d %d %d %d %d %d\n%s\n%s\n%s\n%s %d %d\n",
 		g.TempC, g.PowerW, g.PowerCapW, g.Util, g.MemUsedMB, g.MemTotalMB, g.ECCErrors, g.GFXClockMHz, g.MemClockMHz,
-		g.Name, UUID(g.UUID), g.BDF, g.Status, throttled, g.RetiredPages)
+		name, UUID(g.UUID), bdf, status, throttled, g.RetiredPages)
 	text += fmt.Sprintf("%d %d %d %d %d %d\n", g.DeviceID, g.ComputeUnits, g.GFXTarget, g.RenderMinor, g.GFXMaxMHz, g.MemMaxMHz)
 	text += fmt.Sprintf("slice %d\ngfx_min %d\nmem_min %d\nsubsystem %x %x\nother_vram %d\n",
 		g.Slice, g.GFXMinMHz, g.MemMinMHz, g.SubsystemVendor, g.SubsystemDevice, g.MemOutsideHIP())
 	for _, kv := range [][2]string{
-		{"compute", g.Partition},
-		{"memory", g.MemoryPartition},
+		{"compute", cleanToken(g.Partition, "")},
+		{"memory", cleanToken(g.MemoryPartition, "")},
 		{"visible_vram", number("%d", g.VisibleVRAM)},
 		{"gtt", number("%d", g.GTT)},
 		{"unique_id", number("%016x", g.UniqueID)},
-		{"vram_type", g.VRAMType},
-		{"driver", g.Driver},
-		{"hive", g.Hive},
+		{"vram_type", cleanToken(g.VRAMType, "")},
+		{"driver", cleanToken(g.Driver, "")},
+		{"hive", cleanToken(g.Hive, "")},
 	} {
 		if kv[1] != "" {
 			text += kv[0] + " " + kv[1] + "\n"
@@ -83,6 +106,9 @@ func Sync(dir string, gpus []fleet.GPU) error {
 			return err
 		}
 	}
+	if err := replace(dir, "count", fmt.Sprintf("%d\n", len(gpus))); err != nil {
+		return err
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -95,7 +121,7 @@ func Sync(dir string, gpus []fleet.GPU) error {
 			}
 		}
 	}
-	return replace(dir, "count", fmt.Sprintf("%d\n", len(gpus)))
+	return nil
 }
 
 // Read loads the snapshots of every GPU dir counts. Of the key lines it takes
@@ -154,9 +180,14 @@ func parse(dir string, i int, g *fleet.GPU) error {
 	return nil
 }
 
+var uuidV8 = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
 // UUID turns a profile's readable device ID into the canonical hexadecimal
 // UUID AMD GPU Agent expects from the vendor API, stably.
 func UUID(id string) string {
+	if uuidV8.MatchString(id) {
+		return id
+	}
 	h := sha256.Sum256([]byte(id))
 	h[6] = h[6]&0x0f | 0x80
 	h[8] = h[8]&0x3f | 0x80

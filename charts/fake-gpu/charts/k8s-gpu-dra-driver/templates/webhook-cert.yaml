@@ -9,7 +9,7 @@ metadata:
     app.kubernetes.io/component: webhook
 spec:
   dnsNames:
-    {{- $svcName := printf "%s-webhook" (include "k8s-gpu-dra-driver.fullname" .) }}
+    {{- $svcName := include "k8s-gpu-dra-driver.webhookServiceName" . }}
     {{- $svcNamespace := (include "k8s-gpu-dra-driver.namespace" .) }}
     - {{ $svcName }}.{{ $svcNamespace }}.svc
   issuerRef:

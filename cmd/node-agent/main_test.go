@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 )
 
 func TestOccupiedAPIPortDoesNotStageSurfaces(t *testing.T) {
@@ -30,7 +32,7 @@ func TestAPIFailureStopsAgent(t *testing.T) {
 	failure := errors.New("listener closed")
 	failed := make(chan error, 1)
 	failed <- failure
-	if err := wait(nil, failed); !errors.Is(err, failure) {
+	if err := wait(nil, nil, failed); !errors.Is(err, failure) {
 		t.Fatalf("API failure ignored: %v", err)
 	}
 }
@@ -79,6 +81,57 @@ func TestProfileSlug(t *testing.T) {
 	}
 }
 
+func TestHIPDirectoryIsSticky(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "hip")
+	if err := shareDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(dir); err != nil || info.Mode() != os.ModeDir|os.ModeSticky|0o777 {
+		t.Fatalf("mode %v, %v", info.Mode(), err)
+	}
+}
+
+// Whatever profile runs is in the catalog once, under a slug that leads to it.
+func TestRunningProfileIsInTheCatalog(t *testing.T) {
+	custom, err := profile.Load("../../profiles/mi210.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	custom.Card.Name = "Custom Card"
+	shipped, err := profile.Load("../../profiles/mi250x.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		p          *profile.Profile
+		path, slug string
+		extra      int
+	}{
+		{custom, "/etc/fake-gpu/config.yaml", "config", 1},
+		{custom, "captured.yaml", "captured", 1},
+		{shipped, "/etc/fake-gpu/config.yaml", "mi250x", 0},
+		{shipped, "../../profiles/mi250x.yaml", "mi250x", 0},
+	} {
+		f := gpus(tc.p, config{profile: tc.path, profiles: "../../profiles"})
+		listed := f.Catalog()
+		found := 0
+		for _, s := range listed {
+			if s.Name == tc.p.Card.Name && s.Slug == tc.slug {
+				found++
+			}
+		}
+		if found != 1 || len(listed) != 7+tc.extra {
+			t.Errorf("%s: catalog %+v", tc.path, listed)
+		}
+		if p, ok := f.Profile(tc.slug); !ok || p.Card.Name != tc.p.Card.Name {
+			t.Errorf("%s: slug %s does not lead to the running profile", tc.path, tc.slug)
+		}
+		if p, ok := f.Profile("mi300x"); !ok || p.Card.Name != "AMD Instinct MI300X" {
+			t.Errorf("%s: mi300x is shadowed", tc.path)
+		}
+	}
+}
+
 func TestMakedev(t *testing.T) {
 	for _, tc := range []struct {
 		major, minor uint32
@@ -87,6 +140,7 @@ func TestMakedev(t *testing.T) {
 		{234, 0, 234 << 8},
 		{226, 128, 226<<8 | 128},
 		{226, 7, 226<<8 | 7},
+		{226, 300, 226<<8 | 44 | 1<<20},
 	} {
 		if got := makedev(tc.major, tc.minor); got != tc.want {
 			t.Errorf("makedev(%d, %d) = %#x, want %#x", tc.major, tc.minor, got, tc.want)

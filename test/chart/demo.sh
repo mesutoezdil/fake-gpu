@@ -30,5 +30,6 @@ import json, sys
 got = json.load(open(sys.argv[1]))
 assert got["grafanaURL"] == "http://localhost:3100" and got["grafanaPassword"] == "12345" and got["console"] is True
 E2
-if from_config kind.yaml --set hostPorts.grafana=8080 > /dev/null 2>&1; then fail "accepted one host port for two services"; fi
+if from_config kind.yaml --set hostPorts.grafana=8080 > "$OUT/rejected" 2>&1; then fail "accepted one host port for two services"; fi
+has "$OUT/rejected" 'hostPorts.console and hostPorts.grafana must differ'
 pass "the demo script reads the ports and password from the same values"
