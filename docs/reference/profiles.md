@@ -9,7 +9,7 @@ by its file name; every node of an installation gets the same.
 | Profile | GPUs | VRAM each | Compute units | GFX target | Power cap | PCIe | xGMI |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `mi210` | 8 | 64 GiB HBM2e | 104 | gfx90a | 300 W | Gen4 | 2 hives of 4 |
-| `mi250x` | 16 | 64 GiB HBM2e | 110 | gfx90a | 250 W | Gen4 | 1 hive |
+| `mi250x` | 16 | 64 GiB HBM2e | 110 | gfx90a | 250 W | Gen4 | 2 hives of 8 |
 | `mi300a` | 4 | 128 GiB HBM3 | 228 | gfx942 | 550 W | Gen5 | 1 hive |
 | `mi300x` | 8 | 192 GiB HBM3 | 304 | gfx942 | 750 W | Gen5 | 1 hive |
 | `mi325x` | 8 | 256 GiB HBM3E | 304 | gfx942 | 1000 W | Gen5 | 1 hive |
@@ -19,6 +19,15 @@ by its file name; every node of an installation gets the same.
 An MI250X module has two dies, and the driver shows each as a GPU. Eight modules
 are therefore 16 GPUs, each with half of the module's memory, compute units and
 500 W. The real driver reports the module's power on the first die only.
+
+The 16 dies form two hives of eight, the dies of four modules each, as in the
+node AMD draws in its
+[MI250 architecture document](https://rocm.docs.amd.com/en/latest/conceptual/gpu-arch/mi250.html).
+The two dies of a module share four xGMI links of 50 GB/s. Between modules, dies
+0 and 4 and dies 2 and 6 have two links, and 0-6, 1-7, 2-4, 3-5, 1-3 and 5-7 have
+one (numbers within the hive). Every pair in a hive is still an io_link and a
+p2p_link, as in the real driver, with weight 15 per hop. Pairs without a link
+between them are two hops apart and report no bandwidth.
 
 All profiles report driver 6.19.4, ROCm 10.2.0 and AMD SMI 27.2.0.
 

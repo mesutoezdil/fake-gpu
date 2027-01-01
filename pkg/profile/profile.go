@@ -162,6 +162,18 @@ type XGMI struct {
 	LanesPerLink uint32 `yaml:"lanes_per_link"`
 	LinkGBps     uint32 `yaml:"bandwidth_per_link_gbps"`
 	LinkType     uint32 `yaml:"link_type"`
+	// Links lists the direct links between the cards of a hive, by their
+	// position in it. Cards of one hive without a direct link reach each other
+	// through others, as the driver reports it: a weight per hop, no bandwidth.
+	// Empty means every pair is linked once.
+	Links []XGMILink `yaml:"links,omitempty"`
+}
+
+// XGMILink is Count xGMI links between the cards at positions A and B of a hive.
+type XGMILink struct {
+	A     int `yaml:"a"`
+	B     int `yaml:"b"`
+	Count int `yaml:"count"`
 }
 
 type Topology struct {
@@ -252,6 +264,52 @@ func (p *Profile) Peers(d Device) []Device {
 		}
 	}
 	return out
+}
+
+// cardPos is the position of d's card among the cards of its hive.
+func (p *Profile) cardPos(d Device) int {
+	seen := map[string]bool{}
+	for _, o := range p.Devices {
+		if o.BDF == d.BDF {
+			break
+		}
+		if p.HiveID(o) == p.HiveID(d) {
+			seen[o.BDF] = true
+		}
+	}
+	return len(seen)
+}
+
+// XGMIRoute is the number of links directly joining the cards of a and b (zero
+// when there is none) and the hops of the shortest way between them.
+func (p *Profile) XGMIRoute(a, b Device) (links, hops int) {
+	if len(p.XGMI.Links) == 0 {
+		return 1, 1
+	}
+	from, to := p.cardPos(a), p.cardPos(b)
+	dist := xgmiHops(p.XGMI.Links, from)
+	for _, l := range p.XGMI.Links {
+		if l.A == from && l.B == to || l.A == to && l.B == from {
+			links += l.Count
+		}
+	}
+	return links, max(dist[to], 1)
+}
+
+// xgmiHops is the distance of every position from start over links.
+func xgmiHops(links []XGMILink, start int) map[int]int {
+	dist := map[int]int{start: 0}
+	for queue := []int{start}; len(queue) > 0; queue = queue[1:] {
+		for _, l := range links {
+			for _, e := range [][2]int{{l.A, l.B}, {l.B, l.A}} {
+				if _, seen := dist[e[1]]; e[0] == queue[0] && !seen {
+					dist[e[1]] = dist[e[0]] + 1
+					queue = append(queue, e[1])
+				}
+			}
+		}
+	}
+	return dist
 }
 
 // Device returns the device at a card index.

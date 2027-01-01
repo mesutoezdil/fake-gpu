@@ -67,7 +67,8 @@ func TestHardwareNumbers(t *testing.T) {
 	}
 }
 
-// MI210 cards are bridged in fours; every other model is one hive.
+// MI210 cards are bridged in fours and MI250X GCDs form nodes of eight; every
+// other model is one hive.
 func TestPeers(t *testing.T) {
 	for slug, p := range catalog(t).Profiles {
 		hives := map[string]int{}
@@ -77,11 +78,14 @@ func TestPeers(t *testing.T) {
 			if slug == "mi210" {
 				want = 3
 			}
+			if slug == "mi250x" {
+				want = 7
+			}
 			if got := len(p.Peers(d)); got != want {
 				t.Errorf("%s GPU %d: %d peers, want %d", slug, d.Index, got, want)
 			}
 		}
-		if want := map[bool]int{true: 2, false: 1}[slug == "mi210"]; len(hives) != want {
+		if want := map[bool]int{true: 2, false: 1}[slug == "mi210" || slug == "mi250x"]; len(hives) != want {
 			t.Errorf("%s: hives %v, want %d", slug, hives, want)
 		}
 	}
@@ -173,6 +177,9 @@ func TestLoadRejects(t *testing.T) {
 		{"compute mode", "xgmi:", "  partition: {mode: XPX}\nxgmi:", `"XPX"`},
 		{"memory mode", "xgmi:", "  partition: {nps_mode: NPS9}\nxgmi:", `"NPS9"`},
 		{"hive", `hive_id: "7"`, `hive_id: "x"`, "xgmi.hive_id"},
+		{"link to itself", `hive_id: "7"`, `hive_id: "7", links: [{a: 0, b: 0, count: 1}]`, "xgmi.links"},
+		{"link without a card", `hive_id: "7"`, `hive_id: "7", links: [{a: 0, b: 2, count: 1}]`, "xgmi.links"},
+		{"link count", `hive_id: "7"`, `hive_id: "7", links: [{a: 0, b: 1, count: 0}]`, "xgmi.links"},
 		{"uneven hives", `hive_id: "7"`, `hive_id: "7", gpus_per_hive: 3`, "gpus_per_hive"},
 		{"index gap", "index: 1", "index: 9", "device 1 has index 9"},
 		{"duplicate index", "index: 1", "index: 0", "device 1 has index 0"},
@@ -343,5 +350,38 @@ func TestLoadErrors(t *testing.T) {
 	}
 	if _, err := LoadDir("../../no-such-dir"); err == nil {
 		t.Fatal("missing directory loaded")
+	}
+}
+
+// The cards of an MI250X node: four packages of two GCDs, four links inside a
+// package, two or one between them.
+func TestXGMIRoute(t *testing.T) {
+	p := catalog(t).Profiles["mi250x"]
+	for _, x := range []struct{ a, b, links, hops int }{
+		{0, 1, 4, 1}, {6, 7, 4, 1}, {0, 4, 2, 1}, {2, 6, 2, 1}, {0, 6, 1, 1}, {1, 7, 1, 1}, {3, 5, 1, 1},
+		{0, 2, 0, 2}, {0, 3, 0, 2}, {1, 6, 0, 2}, {0, 5, 0, 2}, {8, 9, 4, 1}, {8, 12, 2, 1}, {9, 14, 0, 2},
+	} {
+		links, hops := p.XGMIRoute(p.Devices[x.a], p.Devices[x.b])
+		rlinks, rhops := p.XGMIRoute(p.Devices[x.b], p.Devices[x.a])
+		if links != x.links || hops != x.hops || rlinks != links || rhops != hops {
+			t.Errorf("GCD %d to %d: %d links, %d hops; back %d, %d; want %d, %d", x.a, x.b, links, hops, rlinks, rhops, x.links, x.hops)
+		}
+	}
+	for pkg := range 4 { // each package has five links to the others
+		out := 0
+		for _, a := range p.Devices[2*pkg : 2*pkg+2] {
+			for _, b := range p.Devices[:8] {
+				if b.Index/2 != pkg {
+					links, _ := p.XGMIRoute(a, b)
+					out += links
+				}
+			}
+		}
+		if out != 5 {
+			t.Errorf("package %d has %d links to the others", pkg, out)
+		}
+	}
+	if links, hops := catalog(t).Profiles["mi300x"].XGMIRoute(Device{}, Device{}); links != 1 || hops != 1 {
+		t.Error("a hive without a link list is fully connected")
 	}
 }

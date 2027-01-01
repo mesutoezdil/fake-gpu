@@ -148,6 +148,20 @@ func (p *Profile) Validate() error {
 	if n := int(p.XGMI.GPUsPerHive); n > 0 && (p.XGMI.Hive == "" || len(p.Devices)%n != 0) {
 		bad("xgmi.gpus_per_hive %d needs a hive_id and must divide the %d devices", n, len(p.Devices))
 	}
+	if links := p.XGMI.Links; len(links) > 0 {
+		size := int(p.XGMI.GPUsPerHive)
+		if size == 0 {
+			size = len(p.Devices)
+		}
+		for _, l := range links {
+			if l.A < 0 || l.B < 0 || l.A >= size || l.B >= size || l.A == l.B || l.Count < 1 {
+				bad("xgmi.links: %+v must join two different cards of a hive of %d with at least one link", l, size)
+			}
+		}
+		if dist := xgmiHops(links, 0); len(dist) != size {
+			bad("xgmi.links leave cards of the hive without a route")
+		}
+	}
 
 	behind := map[string]int{} // address -> root complexes listing it
 	seen := map[string]bool{}

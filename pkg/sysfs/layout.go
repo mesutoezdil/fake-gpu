@@ -367,7 +367,10 @@ func xgmiLink(p *profile.Profile, from, to profile.Device, up bool) string {
 	case p.Card.Partition.Compute == "DPX":
 		return ioLink(kind, a, b, 2*inSocket+hop, 0, 0, up)
 	}
-	return ioLink(kind, a, b, hop, 0, p.XGMI.LinkGBps*1000, up)
+	// Cards that are no direct neighbours are reached over other cards: the
+	// weight grows by a hop each, and no bandwidth is known.
+	links, hops := p.XGMIRoute(from, to)
+	return ioLink(kind, a, b, hop*hops, 0, p.XGMI.LinkGBps*1000*uint32(links), up)
 }
 
 // drm writes the device behind /sys/class/drm/cardN: identity, the amdgpu
