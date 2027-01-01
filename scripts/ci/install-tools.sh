@@ -36,7 +36,7 @@ for tool; do
         actionlint-arm64) sum=325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6 ;;
     esac
     read -r url member <<< "$from"
-    curl -fsSL --retry 3 -o "$WORK/download" "$url"
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$WORK/download" "$url"
     sha256sum --check --quiet <<< "$sum  $WORK/download"
     if [ -n "$member" ]; then
         tar -xzf "$WORK/download" -C "$WORK" "$member"
