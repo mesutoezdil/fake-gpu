@@ -1,7 +1,7 @@
 {{- define "fake-gpu.fullname" -}}
 {{- $name := .Values.nameOverride | default .Chart.Name -}}
 {{- $full := ternary .Release.Name (printf "%s-%s" .Release.Name $name) (contains $name .Release.Name) -}}
-{{- .Values.fullnameOverride | default $full | trunc 37 | trimSuffix "-" -}}
+{{- .Values.fullnameOverride | default $full | replace "." "-" | trunc 37 | trimSuffix "-" -}}
 {{- end }}
 
 {{- define "fake-gpu.selector" -}}

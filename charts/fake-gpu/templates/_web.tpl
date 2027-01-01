@@ -3,7 +3,7 @@ A web server with one replica, its settings from a ConfigMap and scratch space
 for its data: Deployment and Service of Prometheus and of Grafana.
 Takes a dict: name, namespace, user, port, ready (path of the probe), values
 (image and resources), config (a volume), configPath, dataPath, stamp (what a
-restart depends on), and optionally args, env and nodePort.
+restart depends on), and optionally args, env, nodePort and secrets (imagePullSecrets).
 */}}
 {{- define "fake-gpu.web" -}}
 apiVersion: apps/v1
@@ -19,6 +19,9 @@ spec:
       annotations: {checksum/config: {{ sha256sum .stamp }}}
     spec:
       automountServiceAccountToken: false
+      {{- with .secrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext: {runAsNonRoot: true, runAsUser: {{ .user }}, runAsGroup: {{ .user }}, fsGroup: {{ .user }}}
       containers:
         - name: server

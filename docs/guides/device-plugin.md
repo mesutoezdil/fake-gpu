@@ -27,6 +27,9 @@ fake-gpu-control-plane   8
 ```
 
 The plugin runs in `kube-system` as the DaemonSet `fake-gpu-device-plugin`.
+That is the default of `devicePlugin.namespace`: the plugin is a node-level
+component that works in the kubelet's plugin directory, and clusters often
+allow such pods only there. Set the value to use another namespace.
 
 ## Ask for a GPU
 
@@ -58,6 +61,13 @@ A pod that asks for more cards than are free stays `Pending`. `amd.com/gpu` says
 nothing about the model; label the nodes, or use [DRA](dra.md), when a pod must
 have a certain card. Profiles with [DPX](partition-allocation.md) count every half
 of an MI300X as one GPU.
+
+`amd-smi` inside a workload pod works only when the NRI plugin is enabled
+(`--set nri.enabled=true`). Without it the pod gets the device nodes but no
+mock state, and `amd-smi` reports `no mock GPU state in /var/lib/fake-gpu/smi`.
+
+Changing `gpu.profile` while GPU pods run leaves them on the old cards. Delete
+them first, then upgrade.
 
 ## Health
 

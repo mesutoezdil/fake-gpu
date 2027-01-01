@@ -2,7 +2,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "k8s-gpu-dra-driver.fullname" . }}-webhook
+  name: {{ include "k8s-gpu-dra-driver.webhookServiceName" . }}
   namespace: {{ include "k8s-gpu-dra-driver.namespace" . }}
   labels:
     {{- include "k8s-gpu-dra-driver.labels" . | nindent 4 }}

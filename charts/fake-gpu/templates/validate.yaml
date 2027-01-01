@@ -33,3 +33,6 @@
     {{- fail (printf "fake-gpu already runs as %s/%s, install it once per cluster" .metadata.namespace .metadata.name) }}
   {{- end }}
 {{- end }}
+{{- if and $v.dashboard.enabled $v.monitoring.enabled $v.monitoring.grafana.enabled (eq (int $v.dashboard.nodePort) (int $v.monitoring.grafana.nodePort)) }}
+  {{- fail (printf "dashboard.nodePort and monitoring.grafana.nodePort are both %d, give them different ports" (int $v.dashboard.nodePort)) }}
+{{- end }}

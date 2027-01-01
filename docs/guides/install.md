@@ -63,8 +63,10 @@ The chart runs one of AMD's two allocators and refuses both at once.
 
 ## Settings
 
-Set these with `--set` or in a values file. A misspelt key fails the install.
-[values.yaml](../../charts/fake-gpu/values.yaml) has all of them.
+Set these with `--set` or in a values file. A misspelt key fails the install,
+also under `dra`.
+[values.yaml](../../charts/fake-gpu/values.yaml) has all of them; this table
+lists the ones you change most.
 
 | Value | Default | Effect |
 | --- | --- | --- |
@@ -80,6 +82,18 @@ Set these with `--set` or in a values file. A misspelt key fails the install.
 | `driverMock.enabled` | `false` | Device nodes that [can be opened](driver-mock.md) |
 | `nodeSelector` | all nodes | Which nodes get cards. Set `dra.kubeletPlugin.nodeSelector` to the same |
 | `mockRootDir` | `/var/lib/fake-gpu` | The directory on the node. Set `dra.mockSysPath` to its `sys` |
+| `nameOverride`, `fullnameOverride` | empty | Replace the chart's name, or the whole name of the resources (cut to 37 characters) |
+| `image.repository`, `image.tag`, `image.pullPolicy` | `ghcr.io/mesutoezdil/fake-gpu`, the chart's appVersion, `IfNotPresent` | The agent image |
+| `imagePullSecrets` | none | Pull secrets for the agent, exporter, Prometheus, Grafana, device plugin and restart hook. The DRA driver takes `dra.imagePullSecrets` |
+| `tolerations` | `operator: Exists` | Tolerations of the agent, the device plugin and the exporter |
+| `api.port` | `8080` | The port of the agent's API and console |
+| `dashboard.nodePort` | `30080` | The node port of the console. It must differ from `monitoring.grafana.nodePort` |
+| `prometheus.serviceMonitor.enabled` | `false` | A ServiceMonitor for the agent's `/metrics` |
+| `metricsExporter.image` | the fake exporter image | The exporter image. `metricsExporter.serviceMonitor.*` and `metricsExporter.dashboard.enabled` cover the Prometheus Operator and a Grafana of your own |
+| `monitoring.prometheus.image`, `monitoring.grafana.image` | pinned upstream images | The images of the bundled Prometheus and Grafana |
+| `monitoring.grafana.enabled`, `.nodePort`, `.adminPassword` | `true`, `30300`, `fake-gpu` | Grafana and how to reach it |
+| `devicePlugin.image` | `docker.io/rocm/k8s-device-plugin:1.31.0.12` | The device plugin image |
+| `devicePlugin.namespace` | `kube-system` | Where the device plugin runs, see [device plugin](device-plugin.md) |
 
 Leave the chart off nodes with a real AMD GPU. The agent replaces `/dev/kfd` and
 the nodes in `/dev/dri` that have the numbers of its cards.
@@ -96,7 +110,8 @@ helm upgrade fake-gpu charts/fake-gpu -n fake-gpu --reuse-values \
 The agent, the exporter and the allocator restart by themselves and publish the
 new cards. The same goes for `gpu.partition`. The console can switch the profile
 of a running agent too, but nothing restarts then, and the allocator keeps
-offering the old cards.
+offering the old cards. Pods that still run when the profile changes stay on
+the old cards, so delete them first.
 
 ## More than one node
 
@@ -119,3 +134,15 @@ kind delete cluster --name fake-gpu
 On a cluster that stays, uninstalling leaves files on every node: the state
 directory `/var/lib/fake-gpu`, the device nodes in `/dev`, and `amd.json` in
 `/etc/cdi` and `/var/run/cdi`. Delete them by hand if the node has another use.
+
+With the device plugin, the kubelet also keeps the socket `amd.com_gpu` and the
+file `plugins/gpu.amd.com/checkpoint.json` in its plugin directory, and the node
+keeps the capacity `amd.com/gpu` with an allocatable count of 0 until the
+kubelet restarts.
+
+## Users in the images
+
+The agent and driver images run as root on purpose. The agent makes device
+nodes with `mknod` and writes state under `/var/lib/fake-gpu`, which needs
+root and a privileged pod. The images carry a `HEALTHCHECK` on `/healthz` for
+plain `docker run`; in Kubernetes only the probes of the chart count.

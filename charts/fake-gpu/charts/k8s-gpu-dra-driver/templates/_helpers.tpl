@@ -12,15 +12,27 @@ If release name contains chart name it will be used as a full name.
 */}}
 {{- define "k8s-gpu-dra-driver.fullname" -}}
 {{- if .Values.fullnameOverride -}}
-{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- .Values.fullnameOverride | replace "." "-" | trunc 63 | trimSuffix "-" -}}
 {{- else -}}
 {{- $name := default .Chart.Name .Values.nameOverride -}}
 {{- if contains $name .Release.Name -}}
-{{- .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- .Release.Name | replace "." "-" | trunc 63 | trimSuffix "-" -}}
 {{- else -}}
-{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" -}}
+{{- printf "%s-%s" .Release.Name $name | replace "." "-" | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+Names with a suffix are cut so the whole stays within 63 characters, which
+Services and the labels derived from a workload name require.
+*/}}
+{{- define "k8s-gpu-dra-driver.kubeletpluginName" -}}
+{{- include "k8s-gpu-dra-driver.fullname" . | trunc 48 | trimSuffix "-" -}}-kubeletplugin
+{{- end -}}
+
+{{- define "k8s-gpu-dra-driver.policyName" -}}
+resourceslices-policy-{{ include "k8s-gpu-dra-driver.fullname" . | trunc 41 | trimSuffix "-" }}
 {{- end -}}
 
 {{- define "k8s-gpu-dra-driver.webhookServiceName" -}}
