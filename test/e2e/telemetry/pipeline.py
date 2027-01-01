@@ -67,7 +67,8 @@ def faults(gpu):
         ('busy', {'amd_gpu_gfx_activity': lambda v: v > 40, 'amd_gpu_used_vram': lambda v: v == busy_mb}),
         ('idle', {'amd_gpu_gfx_activity': lambda v: v < 10, 'amd_gpu_used_vram': lambda v: v == gpu['memory_used_mb']}),
         ('throttle', {HOT: lambda v: v == 100, SOCKET: lambda v: v == 100}),
-        ('crash', {'amd_gpu_package_power': lambda v: v == 0, 'amd_gpu_gfx_activity': lambda v: v == 0}),
+        # the exporter's high resolution stream reports a zero power as not available (2^32 - 1)
+        ('crash', {'amd_gpu_package_power': lambda v: v in (0, 2**32 - 1), 'amd_gpu_gfx_activity': lambda v: v == 0}),
         ('recover', {'amd_gpu_package_power': lambda v: v > 0, 'amd_gpu_edge_temperature': lambda v: 0 < v < 95,
                      HOT: lambda v: v == 0}),
     ]
