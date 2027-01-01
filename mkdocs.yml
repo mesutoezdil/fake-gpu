@@ -61,6 +61,7 @@ nav:
       - Troubleshooting: docs/troubleshooting.md
   - Guides:
       - Install on Kubernetes: docs/guides/install.md
+      - Releases and upgrades: docs/guides/releases.md
       - Device plugin: docs/guides/device-plugin.md
       - DRA: docs/guides/dra.md
       - Partitions of one card: docs/guides/partition-allocation.md
@@ -81,3 +82,4 @@ nav:
   - Contributing:
       - Testing: docs/contributing/testing.md
       - Building: docs/contributing/building.md
+      - Releasing: docs/contributing/releasing.md

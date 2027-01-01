@@ -35,6 +35,8 @@ jobs:
         run: ruff check . && git ls-files -z '*.py' | xargs -0 python -m py_compile
       - name: Chart installs the images of this release
         run: scripts/build-images.sh chart
+      - name: Release version is the same everywhere
+        run: scripts/release/bump.sh --check && scripts/ci/test-bump.sh
       - name: Release script never replaces a tag
         run: scripts/ci/test-build-images.sh
       - name: Kind node registry auth

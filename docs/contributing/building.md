@@ -32,7 +32,7 @@ the [quick start](../getting-started.md) installs that image.
 
 ## Release
 
-`scripts/build-images.sh --push` publishes, from the workflow `release-images`,
+The steps are in [Releasing](releasing.md). `scripts/build-images.sh --push` publishes, from the workflow `release-images`,
 started by hand on `main`. It needs Docker, Podman and skopeo. It asks the registry for
 every tag first and stops if one exists, so a new release starts with new versions
 in `scripts/release.env` and the chart. `scripts/ci/check-repository.py` finds the

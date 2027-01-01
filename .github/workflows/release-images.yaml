@@ -1,4 +1,5 @@
 # Publishes the versions in scripts/release.env. Started by hand, from main.
+# Refuses a version whose git tag exists, and tags and releases it afterwards.
 # A pull request that changes the build gets the same build without the push.
 name: release-images
 on:
@@ -21,10 +22,25 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Versions agree and the tag is free
+        id: version
+        run: |
+          scripts/release/bump.sh --check
+          version=$(sed -n 's/^RELEASE_VERSION=//p' scripts/release.env)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = workflow_dispatch ] && gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" > /dev/null 2>&1; then
+            echo "::error::tag v$version exists; raise the version with scripts/release/bump.sh"
+            exit 1
+          fi
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -42,3 +58,20 @@ jobs:
       - run: scripts/build-images.sh ${{ github.event_name == 'workflow_dispatch' && '--push' || '' }}
         env:
           CONTAINER_RUNTIME: podman
+
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Tag and release
+        run: |
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "v$VERSION" --generate-notes \
+            --notes "Install with helm install fake-gpu oci://ghcr.io/mesutoezdil/fake-gpu --version $VERSION. Pinning and upgrades: https://github.com/mesutoezdil/fake-gpu/blob/main/docs/guides/releases.md"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.publish.outputs.version }}
