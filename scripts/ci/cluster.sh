@@ -132,17 +132,17 @@ create_cluster() {
     [ "$suite-$published" != demo-1 ] || return 0
     section "Create the cluster"
     kind create cluster --name "$cluster" --image "$NODE_IMAGE" --config deploy/kind-node/kind-config.yaml
-    local dir
+    # In the background, beside the pulls and loads below; cached images that did not load are pulled by the kubelet.
+    local dir loading=()
     for dir in ${IMAGE_CACHE:+"$IMAGE_CACHE"/*/}; do
         [ -s "$dir/index" ] || continue
-        section "Load the cached images of $dir"
-        scripts/ci/image-cache.sh kind-load "$dir" "$cluster" ${cached[@]+"${cached[@]}"}
+        scripts/ci/image-cache.sh kind-load "$dir" "$cluster" ${cached[@]+"${cached[@]}"} &
+        loading+=($!)
     done
     # What the test pods run. The registry limits anonymous pulls, and kubelet
     # waits minutes between its attempts.
     local image
     while read -r image; do
-        ! docker exec "$cluster-control-plane" crictl inspecti "$image" >/dev/null 2>&1 || continue
         for _ in {1..20}; do
             ! docker exec "$cluster-control-plane" crictl pull "$image" || break
             sleep 15
@@ -152,7 +152,7 @@ create_cluster() {
         scripts/ci/node-registry-auth.sh "$cluster"
         return
     fi
-    local part
+    local part pid
     for part in "${images[@]}"; do
         case $part in
             mock) kind load docker-image --name "$cluster" "$MOCK_IMAGE" ;;
@@ -161,6 +161,7 @@ create_cluster() {
             exporter) kind load docker-image --name "$cluster" "$EXPORTER_IMAGE" ;;
         esac
     done
+    for pid in ${loading[@]+"${loading[@]}"}; do wait "$pid" || true; done
 }
 
 install() {
