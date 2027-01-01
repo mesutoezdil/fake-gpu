@@ -20,6 +20,8 @@
 #                                 needs a docker login to its registry
 #   PREBUILT_IMAGES=DIR           load the images from DIR/NAME.tar.zst instead of
 #                                 building them; CI builds each of them once
+#   IMAGE_CACHE=DIR               load the Docker Hub images the suite pulls from
+#                                 the directories in DIR, made by scripts/ci/image-cache.sh
 #   KEEP_CLUSTER=1                leave the cluster running
 #   CLUSTER_NAME=fake-gpu         the demo suite needs the default
 #   IMAGE_REGISTRY=NAME           build and install images under another name,
@@ -47,14 +49,15 @@ values=()
 # A runner with a display adapter owns one of the card numbers the mock uses.
 if compgen -G '/dev/dri/card*' >/dev/null; then values+=(--set keepRealNodes=true); fi
 exporter=true # chart default: AMD exporter, Prometheus and Grafana
+stack=bundled # what serves the metrics: bundled, operator or none
 case $suite in
     allocation | demo) ;;
     partition) values+=(--set gpu.partition=DPX) ;;
     upstream-dra) values+=(--set dra.enabled=false) exporter=false ;;
-    switch) if [ "$allocator" = dra ]; then exporter=false; else values+=(--set monitoring.enabled=false); fi ;;
+    switch) if [ "$allocator" = dra ]; then exporter=false; else values+=(--set monitoring.enabled=false) stack=none; fi ;;
     nri) values+=(--set nri.enabled=true) exporter=false ;;
     profile) allocator=device-plugin values+=(--set "gpu.profile=$profile") exporter=false ;;
-    telemetry) values+=(--set monitoring.enabled=false) ;;
+    telemetry) values+=(--set monitoring.enabled=false) stack=operator ;;
     *) echo "unknown suite $suite" >&2; exit 1 ;;
 esac
 case $allocator in
@@ -66,7 +69,12 @@ if $exporter; then
     images+=(exporter)
 else
     values+=(--set monitoring.enabled=false --set metricsExporter.enabled=false)
+    stack=none
 fi
+# The categories of scripts/ci/image-cache.sh this suite needs.
+cached=()
+[ "$allocator" != device-plugin ] || cached+=(device-plugin)
+[ "$stack" = none ] || cached+=("$stack")
 case $backend in
     nodes) ;;
     cuse)
@@ -124,6 +132,13 @@ create_cluster() {
     [ "$suite-$published" != demo-1 ] || return 0
     section "Create the cluster"
     kind create cluster --name "$cluster" --image "$NODE_IMAGE" --config deploy/kind-node/kind-config.yaml
+    # In the background, beside the pulls and loads below; cached images that did not load are pulled by the kubelet.
+    local dir loading=()
+    for dir in ${IMAGE_CACHE:+"$IMAGE_CACHE"/*/}; do
+        [ -s "$dir/index" ] || continue
+        scripts/ci/image-cache.sh kind-load "$dir" "$cluster" ${cached[@]+"${cached[@]}"} &
+        loading+=($!)
+    done
     # What the test pods run. The registry limits anonymous pulls, and kubelet
     # waits minutes between its attempts.
     local image
@@ -137,7 +152,7 @@ create_cluster() {
         scripts/ci/node-registry-auth.sh "$cluster"
         return
     fi
-    local part
+    local part pid
     for part in "${images[@]}"; do
         case $part in
             mock) kind load docker-image --name "$cluster" "$MOCK_IMAGE" ;;
@@ -146,6 +161,7 @@ create_cluster() {
             exporter) kind load docker-image --name "$cluster" "$EXPORTER_IMAGE" ;;
         esac
     done
+    for pid in ${loading[@]+"${loading[@]}"}; do wait "$pid" || true; done
 }
 
 install() {

@@ -56,6 +56,8 @@ jobs:
       packages: read
     with:
       prebuilt: true
+      plugin-cache-key: ${{ needs.images-amd64.outputs.plugin-cache-key }}
+      monitoring-cache-key: ${{ needs.images-amd64.outputs.monitoring-cache-key }}
       jobs: |
         [
           {"suite": "allocation", "allocator": "dra"},
@@ -96,6 +98,8 @@ jobs:
       packages: read
     with:
       prebuilt: true
+      plugin-cache-key: ${{ needs.images-arm64.outputs.plugin-cache-key }}
+      monitoring-cache-key: ${{ needs.images-arm64.outputs.monitoring-cache-key }}
       jobs: |
         [{"suite": "telemetry", "allocator": "dra", "runner": "ubuntu-24.04-arm"}]
 
