@@ -287,9 +287,20 @@ def cleanup(k, _):
     wait(f'all {len(fleet)} GPUs can be allocated', lambda: k.capacity() == len(fleet))
 
 
+def default_context():
+    """kind-CLUSTER_NAME as demo/setup.sh makes it, else the current kubectl context."""
+    if os.environ.get('CLUSTER_NAME'):
+        return f'kind-{os.environ["CLUSTER_NAME"]}'
+    try:
+        current = subprocess.run(['kubectl', 'config', 'current-context'], capture_output=True, text=True, check=False)
+    except OSError:
+        return 'kind-fake-gpu'
+    return current.stdout.strip() or 'kind-fake-gpu'
+
+
 def main():
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument('--context', default='kind-fake-gpu', help='kubectl context (default: %(default)s)')
+    common.add_argument('--context', default=default_context(), help='kubectl context (default: kind-$CLUSTER_NAME, else the current context)')
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True, metavar='DEMO')
 

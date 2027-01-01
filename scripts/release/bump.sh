@@ -7,13 +7,17 @@
 #
 # The version is set in scripts/release.env (RELEASE_VERSION, which CHART_VERSION
 # and the image tags follow), in charts/fake-gpu/Chart.yaml (version and
-# appVersion) and in docs/guides/install.md. scripts/ci/check-repository.py
+# appVersion), in docs/guides/install.md and in the published helm install
+# commands of README.md and docs/guides/install.md. scripts/ci/check-repository.py
 # covers every image and chart reference elsewhere.
 set -euo pipefail
 ROOT=${RELEASE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
 ENV_FILE=$ROOT/scripts/release.env
 CHART=$ROOT/charts/fake-gpu/Chart.yaml
 INSTALL_DOC=$ROOT/docs/guides/install.md
+README=$ROOT/README.md
+# The published chart in a helm install command, and its --version.
+PUBLISHED='oci:\/\/ghcr\.io\/mesutoezdil\/fake-gpu --version '
 
 die() { echo "bump: $*" >&2; exit 1; }
 
@@ -46,6 +50,11 @@ check() {
         { echo "bump: charts/fake-gpu/Chart.yaml appVersion is not v$version" >&2; problems=1; }
     [ "$(field "$INSTALL_DOC" '^The current release is ([0-9.]+),.*$')" = "$version" ] ||
         { echo "bump: docs/guides/install.md does not name release $version" >&2; problems=1; }
+    local file
+    for file in "$README" "$INSTALL_DOC"; do
+        [ "$(field "$file" "^.*helm install fake-gpu $PUBLISHED([0-9.]+).*\$")" = "$version" ] ||
+            { echo "bump: ${file#"$ROOT"/} does not install release $version" >&2; problems=1; }
+    done
     [ $problems -eq 0 ] || exit 1
     echo "bump: all places agree on $version"
 }
@@ -63,6 +72,9 @@ case ${1:-} in
         replace "$ENV_FILE" '^RELEASE_VERSION=.*$' "RELEASE_VERSION=$new"
         replace "$CHART" '^version: .*$' "version: $new"
         replace "$CHART" '^appVersion: .*$' "appVersion: v$new"
+        for file in "$README" "$INSTALL_DOC"; do
+            replace "$file" "^(.*helm install fake-gpu $PUBLISHED)[0-9.]+" "\\1$new"
+        done
         replace "$INSTALL_DOC" '^The current release is [0-9.]+,' "The current release is $new,"
         check
         echo "bump: $old -> $new. Commit, merge, then start the release-images workflow on main."

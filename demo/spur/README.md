@@ -11,7 +11,9 @@ demo/spur/setup.sh --teardown
 ```
 
 `setup.sh` makes a second kind cluster, `amd-spur`, that opens no host ports, so
-it can run next to the other demos. It applies AMD's example manifests from
+it can run next to the other demos. `run.sh` takes that cluster by default.
+With `CLUSTER_NAME=other` for both scripts, or `run.sh kind-other`, it runs on
+another one. It applies AMD's example manifests from
 the 0.17.0 tag with one controller instead of three
 ([kustomization.yaml](kustomization.yaml)). They and the image come from GitHub
 and Docker Hub.

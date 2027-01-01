@@ -55,8 +55,19 @@ To stop: `docker compose -f deploy/docker/compose.yaml down -v`
 
 ## On Kubernetes
 
-You need Docker, kubectl, Helm and kind v0.33 or newer. Run this in the
-repository:
+You need Docker, kubectl, Helm and kind v0.33 or newer. To install the published
+release into a cluster you have, run the command below. On a kind cluster
+it took about 2m17s:
+
+```bash
+helm install fake-gpu oci://ghcr.io/mesutoezdil/fake-gpu --version 0.3.0 \
+    --namespace fake-gpu --create-namespace --wait
+```
+
+If the cluster node has a real `/dev/dri`, as on OrbStack and Docker Desktop,
+add `--set keepRealNodes=true`, explained below.
+
+To build from the repository instead, the developer path, run this in it:
 
 ```bash
 kind create cluster --name fake-gpu --image kindest/node:v1.37.0 \

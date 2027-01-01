@@ -3,7 +3,8 @@
 #
 #   demo/spur/setup.sh [--skip-cluster | --teardown]
 #
-# Options and environment are those of demo/setup.sh.
+# Options and environment are those of demo/setup.sh; CLUSTER_NAME renames the
+# cluster, and demo/spur/run.sh follows it.
 set -euo pipefail
 case " $* " in *" -h "* | *" --help "*)
     sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"
@@ -20,4 +21,4 @@ kubectl --context "$context" label nodes --all --overwrite spur.amd.com/managed=
 kubectl --context "$context" apply -k .
 kubectl --context "$context" -n spur rollout status statefulset/spurctld --timeout=300s
 kubectl --context "$context" -n spur rollout status deployment/spur-k8s-operator --timeout=300s
-echo "next     demo/spur/run.sh $context"
+[ "$context" = kind-amd-spur ] && echo "next     demo/spur/run.sh" || echo "next     demo/spur/run.sh $context"

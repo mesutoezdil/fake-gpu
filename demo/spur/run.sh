@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Queue two jobs that each need all eight GPUs and watch Spur run them in turn.
 #
-#   demo/spur/run.sh [CONTEXT]      default kind-amd-spur
+#   demo/spur/run.sh [CONTEXT]      default kind-$CLUSTER_NAME, else kind-amd-spur
 set -euo pipefail
 case ${1:-} in
 -h | --help)
@@ -10,7 +10,7 @@ case ${1:-} in
     ;;
 esac
 cd "$(dirname "${BASH_SOURCE[0]}")"
-context=${1:-kind-amd-spur}
+context=${1:-kind-${CLUSTER_NAME:-amd-spur}}
 
 k() {
     printf '\n$ kubectl -n spur %s\n' "$*"

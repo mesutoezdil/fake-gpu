@@ -37,7 +37,9 @@ Every card is one device. An MI300X looks like this:
 ```
 
 The name holds the card and render numbers, so `gpu-1-129` is `card1` and
-`renderD129`.
+`renderD129`. With `keepRealNodes=true`, as on Docker Desktop and OrbStack, a pod given the
+first card gets the real `card0` and `renderD128` of the host, so the numbers in
+the examples here can differ.
 
 ## Ask for one GPU
 
@@ -102,6 +104,9 @@ card1
 renderD128
 renderD129
 ```
+
+With `keepRealNodes=true`, the pod that gets the first card lists the real
+`card0` and `renderD128` of the host in place of the mock's.
 
 A claim you create yourself outlives the pod. It goes back to `pending` when the
 last pod that used it is gone, and the cards are free again.

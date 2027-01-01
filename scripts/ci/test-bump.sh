@@ -7,7 +7,7 @@ source "$ROOT/test/lib/common.sh"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-for file in scripts/release.env charts/fake-gpu/Chart.yaml docs/guides/install.md; do
+for file in scripts/release.env charts/fake-gpu/Chart.yaml docs/guides/install.md README.md; do
     mkdir -p "$WORK/$(dirname "$file")"
     cp "$ROOT/$file" "$WORK/$file"
 done
@@ -23,6 +23,8 @@ has "$WORK/scripts/release.env" 'RELEASE_VERSION=9.8.7'
 has "$WORK/charts/fake-gpu/Chart.yaml" 'version: 9.8.7'
 has "$WORK/charts/fake-gpu/Chart.yaml" 'appVersion: v9.8.7'
 has "$WORK/docs/guides/install.md" 'The current release is 9.8.7,'
+has "$WORK/docs/guides/install.md" 'fake-gpu --version 9.8.7'
+has "$WORK/README.md" 'fake-gpu --version 9.8.7'
 lacks "$WORK/scripts/release.env" "$old"
 # shellcheck disable=SC2016 # the literal text of the assignment
 has "$WORK/scripts/release.env" 'CHART_VERSION=$RELEASE_VERSION'

@@ -8,6 +8,20 @@ You need Docker, kind v0.33 or newer, kubectl, Helm, git and Go 1.26. The chart
 needs Kubernetes 1.32; the DRA examples use `resource.k8s.io/v1`, which arrived
 in 1.34. Run the commands from the root of a checkout.
 
+## Published release
+
+To install the release without building anything, into a cluster you have:
+
+```bash
+helm install fake-gpu oci://ghcr.io/mesutoezdil/fake-gpu --version 0.3.0 \
+    --namespace fake-gpu --create-namespace --wait
+```
+
+On a kind cluster this took about 2m17s. If the node has a real `/dev/dri`, as
+on OrbStack and Docker Desktop, add `--set keepRealNodes=true`, see
+[kind on a machine with a display adapter](#kind-on-a-machine-with-a-display-adapter).
+The rest of this page builds from a checkout, the developer path.
+
 ## Images
 
 Build the images from your checkout, so that they match the chart in it. The chart
