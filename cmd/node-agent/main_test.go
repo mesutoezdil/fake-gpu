@@ -160,8 +160,9 @@ func TestWarnExposed(t *testing.T) {
 	warnExposed(&net.TCPAddr{IP: net.IPv6unspecified, Port: 8080})
 	if !strings.Contains(logged.String(), "no authentication") {
 		t.Fatalf("an open API did not warn: %q", logged.String())
-||||||| parent of 470c6e9 (Stop on real device nodes, mount mock SMI in HAMi's DRA driver, document it)
-=======
+	}
+}
+
 func TestDeviceNodesStopOnRealDevice(t *testing.T) {
 	p, err := profile.Load("../../profiles/mi210.yaml")
 	if err != nil {
@@ -171,6 +172,5 @@ func TestDeviceNodesStopOnRealDevice(t *testing.T) {
 	realNode = func(string) bool { return true }
 	if err := deviceNodes(p, nil, t.TempDir()); !errors.Is(err, errRealDevice) {
 		t.Fatalf("deviceNodes = %v, want errRealDevice", err)
->>>>>>> 470c6e9 (Stop on real device nodes, mount mock SMI in HAMi's DRA driver, document it)
 	}
 }
