@@ -85,9 +85,28 @@ if $new_cluster; then
     fi
 fi
 
+# A node with a real /dev/dri, as on OrbStack and Docker Desktop, has device
+# nodes the agent refuses to take over, so those hosts need keepRealNodes. Once
+# the agent runs, /dev/dri holds its own nodes too: a reinstall keeps the
+# setting of the release instead of looking again.
+real=()
+if helm status fake-gpu -n fake-gpu --kube-context "kind-$cluster" > /dev/null 2>&1; then
+    if grep -Eq '"keepRealNodes": ?true' <<< "$(helm get values fake-gpu -n fake-gpu --kube-context "kind-$cluster" -o json)"; then
+        real=(--set keepRealNodes=true)
+    fi
+else
+    for node in $(kind get nodes --name "$cluster"); do
+        if docker exec "$node" sh -c 'ls /dev/dri 2> /dev/null | grep -q .'; then
+            echo "setup.sh: $node has a real /dev/dri; installing with keepRealNodes=true" >&2
+            real=(--set keepRealNodes=true)
+            break
+        fi
+    done
+fi
+
 helm upgrade --install fake-gpu "$chart" --version "$CHART_VERSION" --kube-context "kind-$cluster" \
     --namespace fake-gpu --create-namespace -f "$config" ${images[@]+"${images[@]}"} \
-    ${allocator[@]+"${allocator[@]}"} --wait --timeout 10m
+    ${allocator[@]+"${allocator[@]}"} ${real[@]+"${real[@]}"} --wait --timeout 10m
 
 from_config runtime.json | python3 -c '
 import json, sys

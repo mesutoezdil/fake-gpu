@@ -25,7 +25,21 @@ source scripts/release.env
 kind load docker-image --name fake-gpu "$MOCK_IMAGE" "$DRA_IMAGE" "$EXPORTER_IMAGE"
 ```
 
-The exporter image contains AMD's own and is about 1.3 GB.
+The exporter image contains AMD's own and is about 1.3 GB, and `kind load
+docker-image` can take many minutes for it, on a slow disk or under emulation on
+arm64. To skip it, leave `exporter` out of the build and the load, and install
+with `--set monitoring.enabled=false --set metricsExporter.enabled=false`. The
+device plugin then no longer learns of unhealthy cards, see
+[health](device-plugin.md#health). Or pull the image inside the node, which
+needs no load:
+
+```bash
+docker exec fake-gpu-control-plane crictl pull "$EXPORTER_IMAGE"
+```
+
+(`EXPORTER_IMAGE` is set by `source scripts/release.env`, and the chart's
+pull policy `IfNotPresent` then finds it.) This pulls from the registry that the
+image name points to, so that registry must be reachable from the node.
 
 ## Install
 
@@ -33,6 +47,11 @@ The exporter image contains AMD's own and is about 1.3 GB.
 helm install fake-gpu charts/fake-gpu -n fake-gpu --create-namespace --wait --timeout 10m
 kubectl -n fake-gpu get pods
 ```
+
+On a host where the kind node has a real `/dev/dri`, such as OrbStack and Docker
+Desktop, add `--set keepRealNodes=true` to the `helm install` command. Without it
+the agent stops with `belongs to a real device` and restarts in a loop, and
+`--wait` times out. See [Settings](#settings).
 
 ```text
 NAME                                   READY   STATUS    RESTARTS   AGE
@@ -154,7 +173,9 @@ helm upgrade fake-gpu charts/fake-gpu -n fake-gpu --reuse-values \
 ```
 
 The agent, the exporter and the allocator restart by themselves and publish the
-new cards. The same goes for `gpu.partition`. The console can switch the profile
+new cards. The same goes for `gpu.partition`, but `DPX` exists only for MI300X:
+with `gpu.profile=mi250x` the install fails with `gpu.partition=DPX needs
+gpu.profile=mi300x`. The console can switch the profile
 of a running agent too, but nothing restarts then, and the allocator keeps
 offering the old cards. Pods that still run when the profile changes stay on
 the old cards, so delete them first.

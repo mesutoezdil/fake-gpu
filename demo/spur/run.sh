@@ -23,6 +23,16 @@ pods() { kubectl --context "$context" -n spur get pods -l "spur.amd.com/job-name
 # a job is deleted, kubelet only once the pod is gone.
 kubectl --context "$context" -n spur delete spurjob first second --ignore-not-found > /dev/null
 kubectl --context "$context" -n spur wait pod -l spur.amd.com/job-name --for=delete --timeout=120s > /dev/null
+# The controller answers before the operator has registered the node: the
+# first jobs would see no GPUs.
+registered() {
+    kubectl --context "$context" -n spur exec spurctld-0 -- spur nodes 2> /dev/null | awk 'NR > 1 && $4 > 0 { found = 1 } END { exit !found }'
+}
+for _ in $(seq 60); do
+    registered && break
+    sleep 2
+done
+registered || { echo "Spur has no node after 120 s" >&2; exit 1; }
 k exec spurctld-0 -- spur nodes
 k apply -f jobs.yaml -l order=1
 state first Running

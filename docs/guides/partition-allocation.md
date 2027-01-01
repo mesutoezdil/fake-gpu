@@ -2,7 +2,8 @@
 
 `gpu.partition=DPX` starts every MI300X as two devices, and Kubernetes schedules
 them separately. Two containers can then each hold one half of the same card.
-Only the `mi300x` profile has this mode.
+Only the `mi300x` profile has this mode: with another profile, such as `mi250x`,
+the chart fails with `gpu.partition=DPX needs gpu.profile=mi300x`.
 
 ## Start in DPX
 

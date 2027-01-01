@@ -54,6 +54,8 @@ type Fleet struct {
 	sys        System
 	profiles   map[string]*profile.Profile
 	catalog    []Summary
+	hipOn      bool           // libfakehip clients are tracked
+	hip        map[int]uint64 // the memory they hold, in bytes by GPU, when last readable
 }
 
 // Serialize orders API requests and simulator writes across all surfaces.
@@ -142,6 +144,28 @@ func (f *Fleet) Get(i int) (GPU, bool) {
 	return f.gpus[i], true
 }
 
+// trackHIP switches on the counting of device memory that libfakehip clients
+// hold, and sets what they hold now; nil keeps the last usage.
+func (f *Fleet) trackHIP(usage map[int]uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hipOn = true
+	if usage != nil {
+		f.hip = usage
+	}
+}
+
+// hold stacks the memory a HIP client holds on what was in use before it came,
+// and drops it again when the client goes. Called with the lock held.
+func (f *Fleet) hold(g *GPU) {
+	if !f.hipOn || g.virtual {
+		return
+	}
+	base := min(g.memoryBase, g.MemTotalMB)
+	held := min(f.hip[g.Index]>>20, uint64(g.MemTotalMB-base))
+	g.MemUsedMB = base + int(held)
+}
+
 // update applies change to GPU i under the lock and returns the result.
 func (f *Fleet) update(i int, change func(*GPU) error) (GPU, error) {
 	f.mu.Lock()
@@ -152,6 +176,11 @@ func (f *Fleet) update(i int, change func(*GPU) error) (GPU, error) {
 	g := f.gpus[i]
 	if err := change(&g); err != nil {
 		return f.gpus[i], err
+	}
+	if g.Status != Crashed {
+		// A change that resets the load must not drop what a client holds
+		// until the next tick.
+		f.hold(&g)
 	}
 	f.gpus[i] = g
 	return g, nil

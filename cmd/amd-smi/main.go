@@ -74,6 +74,22 @@ func run(args []string, out, errOut io.Writer) int {
 // noGPUs is what the real tool says when it finds no device.
 const noGPUs = "Unable to detect any GPU devices, check amdgpu version and module status (sudo modprobe amdgpu)"
 
+// driDir is where the render nodes of the container are.
+var driDir = "/dev/dri"
+
+// reachable drops the GPUs whose render node the container was not given, as
+// libfakehip does. FAKE_GPU marks a container the NRI plugin prepared;
+// elsewhere, on the agent for one, /dev/dri holds every card or none.
+func reachable(cards []*card) []*card {
+	if os.Getenv("FAKE_GPU") == "" {
+		return cards
+	}
+	return slices.DeleteFunc(slices.Clone(cards), func(c *card) bool {
+		_, err := os.Stat(filepath.Join(driDir, fmt.Sprintf("renderD%d", c.RenderMinor)))
+		return err != nil
+	})
+}
+
 // command is one amd-smi subcommand.
 type command struct {
 	name, alias string
@@ -212,6 +228,7 @@ func amdSMI(dir string, args []string, out, errOut io.Writer) error {
 			}
 			return failf(-1, "Unable to read the mock GPU state in %s: %v", dir, err)
 		}
+		r.node = reachable(r.node)
 		if len(r.node) == 0 {
 			return failf(-1, "%s", noGPUs)
 		}

@@ -538,6 +538,35 @@ func TestNoGPUsIsAnError(t *testing.T) {
 	}
 }
 
+func TestPodSeesOnlyItsRenderNodes(t *testing.T) {
+	state(t, "", nil)
+	dri := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dri, "renderD130"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := driDir
+	driDir = dri
+	t.Cleanup(func() { driDir = old })
+
+	if got := strings.Count(must(t, "amd-smi list"), "GPU: "); got != 8 {
+		t.Errorf("without FAKE_GPU: %d GPUs, want all 8", got)
+	}
+	t.Setenv("FAKE_GPU", "1")
+	if out := must(t, "rocm-smi"); strings.Count(out, "0x74a1") != 1 {
+		t.Errorf("rocm-smi in a pod with renderD130: %q", out)
+	}
+	out := must(t, "amd-smi list")
+	if strings.Count(out, "GPU: ") != 1 || !strings.Contains(out, "GPU: 2\n") {
+		t.Errorf("in a pod with renderD130: %q", out)
+	}
+	if err := os.Remove(filepath.Join(dri, "renderD130")); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, code := cli("amd-smi list"); code == 0 || !strings.Contains(errOut, "Unable to detect any GPU devices") {
+		t.Errorf("no render node: exit %d, %q", code, errOut)
+	}
+}
+
 func TestBadSnapshotFailsOnlyItsGPU(t *testing.T) {
 	n := state(t, "", nil)
 	if err := os.WriteFile(filepath.Join(n.root, "smi/gpu0"), []byte("garbage\n"), 0o644); err != nil {
