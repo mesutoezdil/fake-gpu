@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mesutoezdil/fake-gpu/internal/needroot"
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 	"golang.org/x/sys/unix"
 )
@@ -157,9 +158,7 @@ func fakeEndpoint(t *testing.T, p *Provider, minor uint32, path string) *endpoin
 
 func requireRoot(t *testing.T) {
 	t.Helper()
-	if os.Getuid() != 0 {
-		t.Skip("mknod needs root")
-	}
+	needroot.Require(t)
 }
 
 func charDevice(t *testing.T, path string) (uint32, uint32) {

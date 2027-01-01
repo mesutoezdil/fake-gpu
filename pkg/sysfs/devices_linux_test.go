@@ -4,6 +4,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/mesutoezdil/fake-gpu/internal/needroot"
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 	"golang.org/x/sys/unix"
@@ -14,9 +15,7 @@ import (
 // drop those its profile lacks, and still manage them through a crash.
 // Needs root for mknod; CI runs it with sudo.
 func TestTakesOverDevicesOfAKilledAgent(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("mknod needs root")
-	}
+	needroot.Require(t)
 	profiles := catalog(t).Profiles
 	before, after := profiles["mi300x"], profiles["mi300a"]
 	host := t.TempDir()

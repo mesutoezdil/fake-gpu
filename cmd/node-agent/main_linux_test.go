@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mesutoezdil/fake-gpu/internal/needroot"
 	"github.com/mesutoezdil/fake-gpu/pkg/cdi"
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 	"github.com/mesutoezdil/fake-gpu/pkg/sysfs"
@@ -26,9 +27,7 @@ func TestMakedevMatchesKernelEncoding(t *testing.T) {
 // A live switch to a larger profile must give the CDI spec character devices
 // to point at, and a switch back must not leave the extra ones behind.
 func TestCreateDeviceNodesOnProfileSwitch(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("mknod needs root")
-	}
+	needroot.Require(t)
 	root := t.TempDir()
 	small, err := profile.Load("../../profiles/mi300a.yaml")
 	if err != nil {
@@ -69,9 +68,7 @@ func TestCreateDeviceNodesOnProfileSwitch(t *testing.T) {
 
 // A restart with fewer cards knows the old ones only from the staged nodes.
 func TestRestartDropsStaleNodes(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("mknod needs root")
-	}
+	needroot.Require(t)
 	root := t.TempDir()
 	two := &profile.Profile{Devices: []profile.Device{{Index: 0, RenderMinor: 128}, {Index: 1, RenderMinor: 129}}}
 	if err := createDeviceNodes(two, root); err != nil {
@@ -87,9 +84,7 @@ func TestRestartDropsStaleNodes(t *testing.T) {
 }
 
 func TestMknodRefusesRealDevices(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("mknod needs root")
-	}
+	needroot.Require(t)
 	defer func(f func(string) bool) { realNode = f }(realNode)
 	realNode = hasDriver
 	// 1:3 is the kernel's null device, so only a node of that name is its own.
@@ -114,9 +109,7 @@ func TestMknodRefusesRealDevices(t *testing.T) {
 
 // Needs root for mknod; CI runs it with sudo next to the renderer restart test.
 func TestCreateDeviceNodes(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("mknod needs root")
-	}
+	needroot.Require(t)
 	root := t.TempDir()
 	profile := &profile.Profile{Devices: []profile.Device{{Index: 0, RenderMinor: 128}, {Index: 1, RenderMinor: 129}}}
 	// A stale plain file where a node belongs is replaced, not kept.

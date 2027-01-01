@@ -190,5 +190,6 @@ cluster, runs them and removes the cluster:
 scripts/ci/cluster.sh allocation
 ```
 
-`scripts/ci/cluster.sh upstream-dra` does the same with AMD's chart and image.
+`scripts/ci/cluster.sh upstream-dra` installs the driver on its own instead, first
+from this repository's chart with its image, then from AMD's chart and image.
 [Testing](../contributing/testing.md) has the details.

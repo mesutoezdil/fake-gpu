@@ -1,8 +1,7 @@
-# Values for AMD's own chart (ROCm/k8s-gpu-dra-driver, helm-charts-k8s) on a
-# cluster where fake-gpu supplies the GPUs. That chart hard-codes the host's
-# /sys, so pipe the render through sys-remap.sh.
-image:
-  tag: v1.0.1
+# Values for the DRA driver chart, AMD's or the one of this repository, on a
+# cluster where fake-gpu supplies the GPUs. AMD's chart hard-codes the host's
+# /sys, so pipe its render through sys-remap.sh. The image tag is not set here:
+# test/e2e/dra/run.sh takes it from scripts/release.env.
 kubeletPlugin:
   nodeSelector:
     fake-gpu.amd.com/type: sgpu
