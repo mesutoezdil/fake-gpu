@@ -64,7 +64,7 @@ static void check(const char *dir, const char *what, const char *snapshot, unsig
 static void detail(const char *dir) {
   static const char half[] = "40 100 750 5 300 98304 0 500 1300\nAMD Instinct MI300X\nU\n0000:05:00.0\nhealthy 0 0\n"
                              "29857 152 90402 131 2100 1300\nslice 1\ncard_cus 304\ncard_vram 196608\ncompute DPX\n"
-                             "visible_vram 51539607552\ngtt 274877906944\nvram_type hbm3\n";
+                             "visible_vram 51539607552\ngtt 274877906944\nvram_type HBM3E\n";
   write_file(dir, "smi/gpu3", half);
   int fd = open("/dev/null", O_RDWR);
   uint32_t major, minor;

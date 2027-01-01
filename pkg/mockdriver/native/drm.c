@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 
@@ -41,9 +42,10 @@ static FILE *open_state(const char *file) {
 }
 
 static uint32_t vram_type(const char *name) {
-  if (!strncmp(name, "hbm", 3))
+  // Profiles write the type as HBM3E or GDDR6.
+  if (!strncasecmp(name, "hbm", 3))
     return AMDGPU_VRAM_TYPE_HBM;
-  return !strcmp(name, "gddr6") ? AMDGPU_VRAM_TYPE_GDDR6 : AMDGPU_VRAM_TYPE_UNKNOWN;
+  return !strcasecmp(name, "gddr6") ? AMDGPU_VRAM_TYPE_GDDR6 : AMDGPU_VRAM_TYPE_UNKNOWN;
 }
 
 // load fills g, or fails with ENODEV for a GPU that is absent or has a fatal

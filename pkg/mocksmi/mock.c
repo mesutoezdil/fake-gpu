@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 enum { MAX_GPUS = 64, UW_PER_W = 1000000, PAGE = 4096, FIRST_BAD_PAGE = 0x1000, MAX_BAD_PAGES = 1024 };
@@ -554,7 +555,7 @@ amdsmi_status_t amdsmi_get_gpu_vram_info(amdsmi_processor_handle handle, amdsmi_
   QUERY(handle, info);
   *info = (amdsmi_vram_info_t){.vram_vendor = "AMD mock", .vram_size = g.total};
   for (size_t i = 0; i < sizeof types / sizeof *types; i++)
-    if (!strcmp(g.vram_type, types[i].name)) info->vram_type = types[i].type;
+    if (!strcasecmp(g.vram_type, types[i].name)) info->vram_type = types[i].type;
   return AMDSMI_STATUS_SUCCESS;
 }
 
