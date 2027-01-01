@@ -53,7 +53,7 @@ jobs:
       - run: go test -race -count=1 ./...
       # mknod needs root, so these packages skip their device tests above.
       - name: Device node tests as root
-        run: sudo "$(command -v go)" test -count=1 ./cmd/node-agent ./pkg/mockdriver ./pkg/sysfs
+        run: sudo FAKE_GPU_REQUIRE_ROOT=1 "$(command -v go)" test -count=1 ./cmd/node-agent ./cmd/nri-plugin ./pkg/mockdriver ./pkg/sysfs
       - name: AMD SMI library
         run: SMI_NATIVE=1 test/container/smi_abi/run.sh
       - name: HIP library
