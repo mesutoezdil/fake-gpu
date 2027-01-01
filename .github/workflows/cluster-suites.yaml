@@ -17,8 +17,12 @@ on:
         description: Load the images from the artifacts of build-images
         type: boolean
         default: false
-      image-cache-key:
-        description: Cache of the public images the suites pull, made by build-images
+      plugin-cache-key:
+        description: Cache of the device plugin image, made by build-images
+        type: string
+        default: ''
+      monitoring-cache-key:
+        description: Cache of the Prometheus and Grafana images, made by build-images
         type: string
         default: ''
 
@@ -60,11 +64,17 @@ jobs:
           pattern: image-${{ runner.arch }}-*
           path: tmp/images
           merge-multiple: true
+      # Only what the suite installs: see the categories in scripts/ci/cluster.sh.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: inputs.image-cache-key != ''
+        if: inputs.plugin-cache-key != '' && (matrix.job.allocator == 'device-plugin' || matrix.job.suite == 'profile')
         with:
-          path: tmp/image-cache
-          key: ${{ inputs.image-cache-key }}
+          path: tmp/image-cache/plugin
+          key: ${{ inputs.plugin-cache-key }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: inputs.monitoring-cache-key != '' && contains(fromJSON('["allocation", "demo", "partition", "telemetry"]'), matrix.job.suite)
+        with:
+          path: tmp/image-cache/monitoring
+          key: ${{ inputs.monitoring-cache-key }}
       - name: Log in to the registry
         if: inputs.published
         run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
@@ -78,7 +88,7 @@ jobs:
           PROFILE: ${{ matrix.job.profile }}
           PUBLISHED: ${{ inputs.published && '1' || '0' }}
           PREBUILT_IMAGES: ${{ inputs.prebuilt && format('{0}/tmp/images', github.workspace) || '' }}
-          IMAGE_CACHE: ${{ inputs.image-cache-key != '' && format('{0}/tmp/image-cache', github.workspace) || '' }}
+          IMAGE_CACHE: ${{ format('{0}/tmp/image-cache', github.workspace) }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

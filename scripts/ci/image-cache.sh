@@ -1,21 +1,20 @@
 #!/usr/bin/env bash
-# Keep the public images the CI jobs pull in a directory of docker save
-# archives, so a job loads them instead of asking a registry that limits
-# anonymous pulls. The directory is what CI caches.
+# Keep the Docker Hub images the cluster suites pull in a directory of
+# docker save archives, so a suite loads them instead of pulling them from a
+# registry that limits anonymous pulls. CI caches the directory. Other
+# registries are left alone: ECR and ghcr pull as fast as a load.
 #
-#   scripts/ci/image-cache.sh refs                    print "CATEGORY IMAGE" for every image the cluster suites pull
+#   scripts/ci/image-cache.sh refs [CATEGORY...]      print "CATEGORY IMAGE"
 #   scripts/ci/image-cache.sh fetch DIR               read such lines, save the missing images into DIR
-#   scripts/ci/image-cache.sh docker-load DIR CATEGORY...
 #   scripts/ci/image-cache.sh kind-load DIR CLUSTER CATEGORY...
 #
-# Categories: workloads (test pods), bundled (the chart's Prometheus and
-# Grafana), device-plugin, operator (kube-prometheus-stack), host (whatever
-# a job passes to fetch itself). An image this machine's architecture lacks
-# is left out. Needs docker, zstd, and for refs and kind-load helm and kind.
+# Categories: device-plugin, bundled (the chart's Prometheus and Grafana) and
+# operator (kube-prometheus-stack). An image this machine's architecture lacks
+# is left out. Needs docker and zstd, and for refs and kind-load helm and kind.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
-cmd=${1:?usage: image-cache.sh refs|fetch|docker-load|kind-load}
+cmd=${1:?usage: image-cache.sh refs|fetch|kind-load}
 shift
 
 archive() { printf '%s/%s.tar.zst' "$1" "$(printf %s "$2" | sha256sum | cut -c1-24)"; }
@@ -28,16 +27,16 @@ chart_images() {
 
 refs() {
     source scripts/release.env
-    grep -rhoE 'public\.ecr\.aws/[a-z0-9/._:-]+' deploy/workloads test/e2e | sort -u | sed 's/^/workloads /'
-    chart_images | sort -u | sed 's/^/bundled /'
-    chart_images --set dra.enabled=false --set devicePlugin.enabled=true | grep k8s-device-plugin | sort -u | sed 's/^/device-plugin /'
-    local version
-    # The first chart setup-monitoring.sh installs is the operator.
-    version=$(grep -oE -m1 -e '--version [0-9.]+' scripts/setup-monitoring.sh | cut -d' ' -f2)
-    helm template monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack --version "$version" \
-        --values deploy/metrics-exporter/monitoring-values.yaml --namespace monitoring --kube-version 1.37.0 |
-        grep -oE '(^\s*(- )?image: "?|--prometheus-config-reloader=)[^" ]+' | sed -E 's/.*(image: "?|reloader=)//' |
-        grep -v '/bats/' | sort -u | sed 's/^/operator /'
+    {
+        chart_images | sort -u | sed 's/^/bundled /'
+        chart_images --set dra.enabled=false --set devicePlugin.enabled=true | grep k8s-device-plugin | sort -u | sed 's/^/device-plugin /'
+        # The first chart setup-monitoring.sh installs is the operator.
+        local version
+        version=$(grep -oE -m1 -e '--version [0-9.]+' scripts/setup-monitoring.sh | cut -d' ' -f2)
+        helm template monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack --version "$version" \
+            --values deploy/metrics-exporter/monitoring-values.yaml --namespace monitoring --kube-version 1.37.0 |
+            grep -oE '^\s*(- )?image: "?[^" ]+' | sed -E 's/.*image: "?//' | grep -v '/bats/' | sort -u | sed 's/^/operator /'
+    } | grep -E ' docker\.io/' | { if [ $# -gt 0 ]; then grep -E "^($(IFS='|'; echo "$*")) "; else cat; fi; } || true
 }
 
 # pull IMAGE: 0 pulled, 1 this machine's architecture has none, 2 gave up.
@@ -92,28 +91,26 @@ each_cached() {
 }
 
 case $cmd in
-    refs) refs ;;
+    refs) refs "$@" ;;
     fetch) fetch "$1" ;;
-    docker-load)
-        dir=$1
-        shift
-        while read -r image; do
-            ! docker image inspect "$image" >/dev/null 2>&1 || continue
-            zstd -dc "$(archive "$dir" "$image")" | docker load >/dev/null
-            echo "loaded $image"
-        done < <(each_cached "$dir" "$@")
-        ;;
     kind-load)
         dir=$1 cluster=$2
         shift 2
         work=tmp/ci/image-cache
         mkdir -p "$work"
         trap 'rm -rf "$work"' EXIT
+        # Concurrently: unpacking Grafana takes most of the time. A failed load is not
+        # fatal, the kubelet then pulls the image.
+        n=0
         while read -r image; do
-            zstd -dc "$(archive "$dir" "$image")" > "$work/image.tar"
-            kind load image-archive --name "$cluster" "$work/image.tar" >/dev/null
-            echo "loaded $image"
+            n=$((n + 1))
+            (
+                zstd -dc "$(archive "$dir" "$image")" > "$work/$n.tar" &&
+                    kind load image-archive --name "$cluster" "$work/$n.tar" >/dev/null &&
+                    echo "loaded $image" || echo "could not load $image" >&2
+            ) &
         done < <(each_cached "$dir" "$@")
+        wait
         ;;
     *) echo "unknown command $cmd" >&2; exit 1 ;;
 esac

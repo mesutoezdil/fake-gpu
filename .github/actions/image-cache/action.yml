@@ -1,13 +1,16 @@
-# Saves public images as archives in tmp/image-cache and caches them, keyed by
-# the images and the week. The cache is written only by pushes and by pull
-# requests from this repository; a fork's pull request only reads, so it cannot
-# plant an archive for main to load.
+# Saves Docker Hub images as archives in tmp/image-cache/NAME and caches them,
+# keyed by the images and the week. The cache is written only by pushes and by
+# pull requests from this repository; a fork's pull request only reads, so it
+# cannot plant an archive for main to load.
 name: image-cache
-description: Restore or fill the cache of public images
+description: Restore or fill the cache of the images of some categories
 inputs:
-  refs:
-    description: Lines of "CATEGORY IMAGE". Without them, the images of the cluster suites.
-    default: ''
+  name:
+    description: Directory of the archives under tmp/image-cache
+    required: true
+  categories:
+    description: Categories of scripts/ci/image-cache.sh
+    required: true
 outputs:
   key:
     description: The cache key, for jobs that only restore it
@@ -19,23 +22,27 @@ runs:
       shell: bash
       run: |
         mkdir -p tmp
-        if [ -n "$REFS" ]; then printf '%s\n' "$REFS" > tmp/image-refs; else scripts/ci/image-cache.sh refs > tmp/image-refs; fi
-        echo "key=images-$RUNNER_ARCH-$(date +%G-%V)-$(sha256sum tmp/image-refs | cut -c1-32)" >> "$GITHUB_OUTPUT"
+        # shellcheck disable=SC2086
+        scripts/ci/image-cache.sh refs $CATEGORIES > tmp/image-refs
+        echo "key=images-$NAME-$RUNNER_ARCH-$(date +%G-%V)-$(sha256sum tmp/image-refs | cut -c1-32)" >> "$GITHUB_OUTPUT"
       env:
-        REFS: ${{ inputs.refs }}
+        NAME: ${{ inputs.name }}
+        CATEGORIES: ${{ inputs.categories }}
     - id: restore
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: tmp/image-cache
+        path: tmp/image-cache/${{ inputs.name }}
         key: ${{ steps.key.outputs.key }}
     - id: fetch
       if: steps.restore.outputs.cache-hit != 'true'
       shell: bash
-      run: scripts/ci/image-cache.sh fetch tmp/image-cache < tmp/image-refs
+      run: scripts/ci/image-cache.sh fetch "tmp/image-cache/$NAME" < tmp/image-refs
+      env:
+        NAME: ${{ inputs.name }}
     - if: >-
         steps.restore.outputs.cache-hit != 'true' && steps.fetch.outputs.complete == 'true' &&
         (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: tmp/image-cache
+        path: tmp/image-cache/${{ inputs.name }}
         key: ${{ steps.key.outputs.key }}

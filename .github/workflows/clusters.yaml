@@ -56,7 +56,8 @@ jobs:
       packages: read
     with:
       prebuilt: true
-      image-cache-key: ${{ needs.images-amd64.outputs.image-cache-key }}
+      plugin-cache-key: ${{ needs.images-amd64.outputs.plugin-cache-key }}
+      monitoring-cache-key: ${{ needs.images-amd64.outputs.monitoring-cache-key }}
       jobs: |
         [
           {"suite": "allocation", "allocator": "dra"},
@@ -97,7 +98,8 @@ jobs:
       packages: read
     with:
       prebuilt: true
-      image-cache-key: ${{ needs.images-arm64.outputs.image-cache-key }}
+      plugin-cache-key: ${{ needs.images-arm64.outputs.plugin-cache-key }}
+      monitoring-cache-key: ${{ needs.images-arm64.outputs.monitoring-cache-key }}
       jobs: |
         [{"suite": "telemetry", "allocator": "dra", "runner": "ubuntu-24.04-arm"}]
 
@@ -136,12 +138,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: ./.github/actions/image-cache
-        with:
-          refs: host public.ecr.aws/docker/library/busybox:1.36
-      - run: |
-          scripts/ci/image-cache.sh docker-load tmp/image-cache host
-          scripts/ci/pull.sh public.ecr.aws/docker/library/busybox:1.36
+      - run: scripts/ci/pull.sh public.ecr.aws/docker/library/busybox:1.36
       - run: test/container/dra_discovery/run.sh
       - run: test/container/dra_discovery/run.sh mi300x
         env:

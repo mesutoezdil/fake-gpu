@@ -20,8 +20,8 @@
 #                                 needs a docker login to its registry
 #   PREBUILT_IMAGES=DIR           load the images from DIR/NAME.tar.zst instead of
 #                                 building them; CI builds each of them once
-#   IMAGE_CACHE=DIR               load the public images the suite pulls from
-#                                 DIR, made by scripts/ci/image-cache.sh
+#   IMAGE_CACHE=DIR               load the Docker Hub images the suite pulls from
+#                                 the directories in DIR, made by scripts/ci/image-cache.sh
 #   KEEP_CLUSTER=1                leave the cluster running
 #   CLUSTER_NAME=fake-gpu         the demo suite needs the default
 #   IMAGE_REGISTRY=NAME           build and install images under another name,
@@ -72,7 +72,7 @@ else
     stack=none
 fi
 # The categories of scripts/ci/image-cache.sh this suite needs.
-cached=(workloads)
+cached=()
 [ "$allocator" != device-plugin ] || cached+=(device-plugin)
 [ "$stack" = none ] || cached+=("$stack")
 case $backend in
@@ -132,10 +132,12 @@ create_cluster() {
     [ "$suite-$published" != demo-1 ] || return 0
     section "Create the cluster"
     kind create cluster --name "$cluster" --image "$NODE_IMAGE" --config deploy/kind-node/kind-config.yaml
-    if [ -n "${IMAGE_CACHE:-}" ]; then
-        section "Load the cached images"
-        scripts/ci/image-cache.sh kind-load "$IMAGE_CACHE" "$cluster" "${cached[@]}"
-    fi
+    local dir
+    for dir in ${IMAGE_CACHE:+"$IMAGE_CACHE"/*/}; do
+        [ -s "$dir/index" ] || continue
+        section "Load the cached images of $dir"
+        scripts/ci/image-cache.sh kind-load "$dir" "$cluster" ${cached[@]+"${cached[@]}"}
+    done
     # What the test pods run. The registry limits anonymous pulls, and kubelet
     # waits minutes between its attempts.
     local image

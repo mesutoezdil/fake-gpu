@@ -8,28 +8,40 @@ on:
         type: string
         required: true
     outputs:
-      image-cache-key:
-        description: Cache key of the public images the cluster suites pull
-        value: ${{ jobs.image-cache.outputs.key }}
+      plugin-cache-key:
+        description: Cache key of the device plugin image
+        value: ${{ jobs.image-cache.outputs.plugin }}
+      monitoring-cache-key:
+        description: Cache key of the Prometheus and Grafana images
+        value: ${{ jobs.image-cache.outputs.monitoring }}
 
 permissions:
   contents: read
 
 jobs:
-  # The suites load these from a cache instead of pulling them, which keeps
-  # them clear of the registries' limits for anonymous pulls.
+  # The suites load these Docker Hub images from a cache instead of pulling
+  # them, which keeps them clear of the limit for anonymous pulls.
   image-cache:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 20
     outputs:
-      key: ${{ steps.cache.outputs.key }}
+      plugin: ${{ steps.plugin.outputs.key }}
+      monitoring: ${{ steps.monitoring.outputs.key }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: scripts/ci/install-tools.sh helm
-      - id: cache
+      - id: plugin
         uses: ./.github/actions/image-cache
+        with:
+          name: plugin
+          categories: device-plugin
+      - id: monitoring
+        uses: ./.github/actions/image-cache
+        with:
+          name: monitoring
+          categories: bundled operator
 
   build:
     name: ${{ matrix.part }}
