@@ -572,6 +572,12 @@ hipError_t hipDeviceTotalMem(size_t *bytes, hipDevice_t device) {
 #define DEFAULT_LDS_KIB 64
 #define DEFAULT_WAVE_SIZE 64
 
+// cdna is what ROCr reads from the GPU itself and the snapshot does not
+// carry: the memory bus and L2 of the architectures the profiles declare.
+static const struct {
+  int gfx_target, bus_width, l2_bytes;
+} cdna[] = {{90010, 4096, 8 << 20}, {90402, 8192, 4 << 20}, {90500, 8192, 4 << 20}};
+
 // fill_props builds the property struct of a card. Fields neither the snapshot,
 // the KFD topology nor HIP itself settles stay 0.
 static void fill_props(const gpu_t *g, hipDeviceProp_t *prop) {
@@ -593,6 +599,12 @@ static void fill_props(const gpu_t *g, hipDeviceProp_t *prop) {
       .pciBusID = g->bus,
       .pciDeviceID = g->device,
       .multiGpuBoardGroupID = g->device,
+      // hip_device.cpp: HMM, memory pools and stream priorities are on for every card.
+      .unifiedAddressing = 1,
+      .managedMemory = 1,
+      .streamPrioritiesSupported = 1,
+      .cooperativeLaunch = 1,
+      .memoryPoolsSupported = 1,
       // The rest is the same for every AMD device: hip_device.cpp sets it.
       .maxGridSize = {INT32_MAX, UINT16_MAX + 1, UINT16_MAX + 1},
       .concurrentKernels = 1,
@@ -613,6 +625,18 @@ static void fill_props(const gpu_t *g, hipDeviceProp_t *prop) {
                .hasThreadFenceSystem = 1,
                .has3dGrid = 1},
   };
+  // maxMemAllocSize is three quarters of the heap, and HIP caps it at INT32_MAX.
+  size_t max_alloc = g->total / 4 * 3 < INT32_MAX ? g->total / 4 * 3 : INT32_MAX;
+  prop->memPitch = prop->totalConstMem = max_alloc;
+  if (g->gfx_target / 10000 == 9) { // CDNA: 4 SIMDs, 8 waves each, 64 wide
+    prop->regsPerBlock = prop->regsPerMultiprocessor = 65536;
+    prop->maxThreadsPerMultiProcessor = 2048;
+  }
+  for (size_t i = 0; i < sizeof cdna / sizeof *cdna; i++)
+    if (cdna[i].gfx_target == (int)g->gfx_target) {
+      prop->memoryBusWidth = cdna[i].bus_width;
+      prop->l2CacheSize = prop->persistingL2CacheMaxSize = cdna[i].l2_bytes;
+    }
   snprintf(prop->name, sizeof(prop->name), "%s", g->name);
   if (g->unique_id) { // HIP stores the hex digits, not the number
     char hex[17];

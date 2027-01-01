@@ -380,6 +380,19 @@ static void links(void) {
   OK(amdsmi_get_gpu_metrics_info(gpu[0], &m));
   EQ(m.xgmi_link_status[0], UINT16_MAX);
   set_status("gpu0", "hive 0x22", "hive 0x11");
+
+  // Snapshots without a hive line belong to no hive, so no two of them are peers.
+  char saved[3][4096];
+  const char *names[] = {"gpu0", "gpu1", "gpu2"};
+  put("count", "3\n");
+  for (int i = 0; i < 3; i++) {
+    snprintf(saved[i], sizeof saved[i], "%s", get(names[i]));
+    set_status(names[i], "hive 0x11", "");
+    OK(amdsmi_get_gpu_metrics_info(gpu[i], &m));
+    for (int slot = 0; slot < AMDSMI_MAX_NUM_XGMI_LINKS; slot++) EQ(m.xgmi_link_status[slot], UINT16_MAX);
+  }
+  for (int i = 0; i < 3; i++) put(names[i], saved[i]);
+  put("count", "4\n");
 }
 
 // A crash leaves one fatal record and one uncorrectable error, read once per cursor and gone on recovery.
@@ -464,6 +477,21 @@ static void odd_files(void) {
     put("gpu0", broken[i]);
     EQ(amdsmi_get_gpu_asic_info(gpu[0], &asic), AMDSMI_STATUS_UNEXPECTED_DATA);
   }
+
+  // A negative counter is clamped, not a reason to refuse the snapshot.
+  put("gpu0", "-5 100 300 5 300 65536 0 500 1600\nname\nu\n0000:03:00.0\nhealthy 0 0\n");
+  amdsmi_gpu_metrics_t clamped;
+  OK(amdsmi_get_gpu_metrics_info(gpu[0], &clamped));
+  EQ(clamped.temperature_edge, 0);
+  EQ(clamped.average_gfx_activity, 5);
+
+  // A snapshot longer than the read buffer is refused, not cut short.
+  static char big[5000];
+  int used = snprintf(big, sizeof big, "40 100 300 5 300 65536 0 500 1600\nname\nu\n0000:03:00.0\nhealthy 0 0\n");
+  memset(big + used, '#', sizeof big - 1 - (size_t)used);
+  big[sizeof big - 1] = 0;
+  put("gpu0", big);
+  EQ(amdsmi_get_gpu_asic_info(gpu[0], &asic), AMDSMI_STATUS_UNEXPECTED_DATA);
   put("gpu0", saved);
 
   put("count", "3\n"); // the node moved to a smaller profile
