@@ -71,6 +71,11 @@ helm install fake-gpu charts/fake-gpu -n fake-gpu --create-namespace \
     --set monitoring.enabled=false --set metricsExporter.enabled=false
 ```
 
+The chart opens no node port, so the console is not on the host yet. Run
+`kubectl -n fake-gpu port-forward svc/fake-gpu-metrics 8080:8080`, or add
+`--set dashboard.enabled=true` to the install above to use the node port the kind
+configuration maps to [localhost:8080](http://localhost:8080).
+
 If the cluster node has a real `/dev/dri`, as on OrbStack and Docker Desktop
 (`docker exec fake-gpu-control-plane ls /dev/dri` prints something), the agent
 stops with `belongs to a real device` and restarts in a loop. Add

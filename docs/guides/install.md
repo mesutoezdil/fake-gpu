@@ -62,11 +62,22 @@ fake-gpu-metrics-exporter-txzxq        1/1     Running   0          4m33s
 fake-gpu-prometheus-65bfdc7c78-b6flm   1/1     Running   0          4m33s
 ```
 
-The kind configuration maps two node ports to your machine. The console is on
-[localhost:8080](http://localhost:8080), Grafana on
-[localhost:3000](http://localhost:3000) with user `admin` and password
-`fake-gpu`. kind cannot add ports to an existing cluster. For other ports, change
-`hostPort` in `deploy/kind-node/kind-config.yaml` before you create it.
+The chart opens no node port by default. Reach the console and Grafana with
+`kubectl port-forward`, as the notes of the release print. Grafana's password is
+generated:
+
+```bash
+kubectl -n fake-gpu port-forward svc/fake-gpu-metrics 8080:8080
+kubectl -n fake-gpu port-forward svc/fake-gpu-grafana 3000:3000
+kubectl -n fake-gpu get secret fake-gpu-grafana -o jsonpath='{.data.password}' | base64 -d
+```
+
+The kind configuration maps the node ports 30080 and 30300 to
+[localhost:8080](http://localhost:8080) and [localhost:3000](http://localhost:3000).
+To use them, install with `--set dashboard.enabled=true --set monitoring.grafana.nodePort=30300`;
+`demo/setup.sh` does, with the Grafana password `fake-gpu`. kind cannot add ports to an
+existing cluster. For other ports, change `hostPort` in
+`deploy/kind-node/kind-config.yaml` before you create it.
 
 Install one release per cluster. The chart refuses a second one, because two
 agents would write the same directory and device nodes.
@@ -109,7 +120,9 @@ lists every one, and `scripts/ci/check-repository.py` fails when a key of values
 | `imagePullSecrets` | none | Pull secrets for the agent, exporter, Prometheus, Grafana, device plugin and the hooks. They are looked up in the release namespace. The DRA driver takes `dra.imagePullSecrets` |
 | `tolerations` | `operator: Exists` | Tolerations of the agent, the device plugin, the exporter and the hooks |
 | `api.port` | `8080` | The port of the agent's API and console |
-| `dashboard.nodePort` | `30080` | The node port of the console. It must differ from `monitoring.grafana.nodePort` |
+| `dashboard.enabled` | `false` | Opens the console and the API on the node port below. Off, they are a ClusterIP Service |
+| `dashboard.nodePort` | `30080` | The node port of the console, when `dashboard.enabled`. It must differ from `monitoring.grafana.nodePort` |
+| `networkPolicy.enabled`, `networkPolicy.allowFrom` | `false`, none | A NetworkPolicy that limits the agent's API to the release namespace and to the peers in `allowFrom`, see [Security defaults](#security-defaults) |
 | `prometheus.serviceMonitor.enabled` | `false` | A ServiceMonitor for the agent's `/metrics` |
 | `prometheus.serviceMonitor.interval` | `15s` | Its scrape interval |
 | `metricsExporter.image` | the fake exporter image | The exporter image |
@@ -123,8 +136,8 @@ lists every one, and `scripts/ci/check-repository.py` fails when a key of values
 | `monitoring.prometheus.resources.limits` | `memory: 512Mi` | The limits of Prometheus |
 | `monitoring.grafana.enabled` | `true` | Grafana |
 | `monitoring.grafana.image` | `docker.io/grafana/grafana:13.2.3-distroless` | The image of the bundled Grafana |
-| `monitoring.grafana.nodePort` | `30300` | The node port of Grafana |
-| `monitoring.grafana.adminPassword` | `fake-gpu` | The password of the Grafana user `admin` |
+| `monitoring.grafana.nodePort` | `0`, none | The node port of Grafana. `0` keeps it a ClusterIP Service |
+| `monitoring.grafana.adminPassword` | empty, generated | The password of the Grafana user `admin`. Empty makes a random one once, kept in the Secret `<release>-grafana` |
 | `monitoring.grafana.resources.requests` | `cpu: 100m`, `memory: 256Mi` | What Grafana requests |
 | `monitoring.grafana.resources.limits` | `memory: 1Gi` | The limits of Grafana |
 | `devicePlugin.image` | `docker.io/rocm/k8s-device-plugin:1.31.0.12` | The device plugin image |
@@ -169,22 +182,29 @@ gets the adapter's node. See [troubleshooting](../troubleshooting.md#the-agent-c
 
 ### Security defaults
 
-The chart is for test clusters, and its defaults are open. The API and the console
-ask for no login, and anyone who can reach the node can inject faults and change
-the cards. The console is on NodePort 30080. Grafana is on NodePort 30300, with
-the user `admin` and the password `fake-gpu`. Close what you do not need:
+The API and the console ask for no login, and anyone who can reach the agent can
+inject faults and change the cards. So the chart opens nothing to the nodes by
+default:
+
+- `dashboard.enabled` is `false`: the agent's Service is a ClusterIP, so no node
+  port opens. The API still runs inside the cluster; reach it with
+  `kubectl port-forward`.
+- Grafana has no node port (`monitoring.grafana.nodePort` is `0`), and its
+  password is random, made at the first install and kept through upgrades and
+  rollbacks in the Secret `<release>-grafana`. `monitoring.grafana.adminPassword`
+  sets one of your own.
+- `networkPolicy.enabled=true` adds a NetworkPolicy that lets only the release
+  namespace reach the agent's port. Put a Prometheus operator's namespace or the
+  address a node port arrives from into `networkPolicy.allowFrom`, as
+  NetworkPolicyPeer entries. It needs a CNI that enforces NetworkPolicy.
 
 ```bash
 helm upgrade fake-gpu charts/fake-gpu -n fake-gpu --reuse-values \
-    --set dashboard.enabled=false \
-    --set monitoring.grafana.enabled=false
+    --set dashboard.enabled=true --set monitoring.grafana.nodePort=30300
 ```
 
-`dashboard.enabled=false` turns the console's service into a ClusterIP, so no node
-port opens; the API keeps running and is reachable inside the cluster, for example
-with `kubectl port-forward`. `monitoring.grafana.adminPassword` sets another
-Grafana password. Do not install the chart on a cluster that is open to people you
-do not trust.
+opens the two node ports again, as the demo does. There is no token for the API;
+do not open a node port on a cluster that is open to people you do not trust.
 
 ## Change the cards
 
@@ -234,9 +254,14 @@ privileged DaemonSet in the release namespace that removes, on every node:
   `cdi`, `hip`, `driver`), emptied; the directory itself may stay.
 - `amd.json` in `/etc/cdi` and `/var/run/cdi`, and the DRA driver's
   `k8s.gpu.amd.com-*.yaml` in `/var/run/cdi`.
+- With the DRA driver, `/var/lib/kubelet/plugins/gpu.amd.com` (its socket and
+  `checkpoint.json`) and `gpu.amd.com-reg.sock` in `/var/lib/kubelet/plugins_registry`.
+- With the device plugin, the socket `amd.com_gpu` in
+  `/var/lib/kubelet/device-plugins`. The hook also waits for the device plugin's
+  pods, which may run in another namespace.
 
 The hook needs the release namespace to allow a privileged pod, as the agent
-does, and RBAC to delete ResourceSlices. `helm uninstall --no-hooks` or
+does, RBAC to delete ResourceSlices, and a way to pull `registry.k8s.io/kubectl`. `helm uninstall --no-hooks` or
 `--set cleanup.enabled=false` at install skips it; a hook that fails leaves its
 Job and the DaemonSet `fake-gpu-cleanup-nodes` behind to look at.
 
@@ -248,16 +273,26 @@ kubectl delete resourceslices --field-selector spec.driver=gpu.amd.com
 rm -f /dev/kfd /dev/dri/card[1-9] /dev/dri/renderD129 /dev/dri/renderD13[0-5]
 rm -f /etc/cdi/amd.json /var/run/cdi/amd.json /var/run/cdi/k8s.gpu.amd.com-*.yaml
 rm -rf /var/lib/fake-gpu
+rm -rf /var/lib/kubelet/plugins/gpu.amd.com
+rm -f /var/lib/kubelet/plugins_registry/gpu.amd.com-reg.sock /var/lib/kubelet/device-plugins/amd.com_gpu
 ```
 
 Check `ls -l /dev/dri` first: the numbers above are those of the MI300X
 profile, and `card0` and `renderD128` are what a real adapter uses.
 
-What the hook does not touch: with the device plugin, the kubelet keeps the
-socket `amd.com_gpu` in its `device-plugins` directory and the file
-`plugins/gpu.amd.com/checkpoint.json`, and the node keeps the capacity
-`amd.com/gpu` with an allocatable count of 0 until the kubelet restarts. Delete
-the socket and restart the kubelet on a node that stays.
+What the hook cannot remove: after the device plugin, the node keeps the capacity
+`amd.com/gpu` with an allocatable count of 0. The kubelet remembers the plugin in
+`kubelet_internal_checkpoint` and writes the capacity back into the node's status
+after every patch, even after a restart. The hook does not stop the kubelet, so
+that stays to you. On a node that stays, as root:
+
+```bash
+systemctl stop kubelet
+rm /var/lib/kubelet/device-plugins/kubelet_internal_checkpoint
+systemctl start kubelet
+kubectl patch node NODE --subresource=status --type=merge \
+    -p '{"status":{"capacity":{"amd.com/gpu":null},"allocatable":{"amd.com/gpu":null}}}'
+```
 
 ## Users in the images
 

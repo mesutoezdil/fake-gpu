@@ -43,6 +43,29 @@ data:
 {{- $source := dict "name" "Prometheus" "uid" "prometheus" "type" "prometheus" "isDefault" true "url" (printf "http://%s:9090" $prometheus) }}
 {{- $folder := dict "name" "fake-gpu" "type" "file" "options" (dict "path" "/etc/grafana/provisioning/dashboards") }}
 {{- $board := include "fake-gpu.dashboard" $ }}
+{{- /* Without a password of its own the release makes one and keeps it through upgrades. */}}
+{{- $password := .adminPassword }}
+{{- if not $password }}
+{{- $kept := lookup "v1" "Secret" $ns $grafana }}
+{{- if and $kept (hasKey ($kept.data | default dict) "password") }}
+{{- $password = index $kept.data "password" | b64dec }}
+{{- else }}
+{{- $password = randAlphaNum 24 }}
+{{- end }}
+{{- end }}
+{{- $web := dict "name" $grafana "namespace" $ns "values" . "secrets" $.Values.imagePullSecrets "tags" $tags "nodeSelector" $mon.nodeSelector "tolerations" $mon.tolerations "stamp" (print $board .adminPassword)
+    "user" 472 "port" 3000 "ready" "/api/health"
+    "config" (dict "name" $grafana "items" (list
+      (dict "key" "source" "path" "datasources/prometheus.yaml")
+      (dict "key" "folder" "path" "dashboards/fake-gpu.yaml")
+      (dict "key" "board" "path" "dashboards/fake-gpu.json")))
+    "configPath" "/etc/grafana/provisioning" "dataPath" "/var/lib/grafana"
+    "env" (list
+      (dict "name" "GF_ANALYTICS_REPORTING_ENABLED" "value" "false")
+      (dict "name" "GF_SECURITY_ADMIN_PASSWORD" "valueFrom" (dict "secretKeyRef" (dict "name" $grafana "key" "password")))) }}
+{{- if .nodePort }}
+{{- $_ := set $web "nodePort" .nodePort }}
+{{- end }}
 ---
 apiVersion: v1
 kind: Secret
@@ -51,7 +74,7 @@ metadata:
   namespace: {{ $ns }}
   labels: {{- $tags | nindent 4 }}
 stringData:
-  password: {{ .adminPassword | quote }}
+  password: {{ $password | quote }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -64,16 +87,7 @@ data:
   folder: {{ dict "apiVersion" 1 "providers" (list $folder) | toJson | quote }}
   board: {{ toJson $board }}
 ---
-{{ include "fake-gpu.web" (dict "name" $grafana "namespace" $ns "values" . "secrets" $.Values.imagePullSecrets "tags" $tags "nodeSelector" $mon.nodeSelector "tolerations" $mon.tolerations "stamp" (print $board .adminPassword)
-    "user" 472 "port" 3000 "nodePort" .nodePort "ready" "/api/health"
-    "config" (dict "name" $grafana "items" (list
-      (dict "key" "source" "path" "datasources/prometheus.yaml")
-      (dict "key" "folder" "path" "dashboards/fake-gpu.yaml")
-      (dict "key" "board" "path" "dashboards/fake-gpu.json")))
-    "configPath" "/etc/grafana/provisioning" "dataPath" "/var/lib/grafana"
-    "env" (list
-      (dict "name" "GF_ANALYTICS_REPORTING_ENABLED" "value" "false")
-      (dict "name" "GF_SECURITY_ADMIN_PASSWORD" "valueFrom" (dict "secretKeyRef" (dict "name" $grafana "key" "password"))))) }}
+{{ include "fake-gpu.web" $web }}
 {{- end }}
 {{- end }}
 {{- end }}

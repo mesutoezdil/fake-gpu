@@ -1,4 +1,5 @@
-# Host ports. Everything below shares its keys with charts/fake-gpu.
+# Host ports. Everything below shares its keys with charts/fake-gpu, but
+# holds the demo cluster's choices: charts/fake-gpu opens no node port by default.
 hostPorts: {console: 8080, grafana: 3000}
 dashboard:
   enabled: true

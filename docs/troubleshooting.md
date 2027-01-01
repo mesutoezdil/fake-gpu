@@ -42,7 +42,8 @@ platforms and none was loaded. Load the images you built without it.
 kubectl -n fake-gpu logs ds/fake-gpu -c node-agent
 ```
 
-`/dev/dri/renderD128 belongs to a real device` means that the node has a GPU or
+`/dev/dri/renderD128 belongs to a real device` (the message ends with a hint for
+`keepRealNodes=true`) means that the node has a GPU or
 display adapter whose device nodes the mock needs too. kind on Docker Desktop
 or OrbStack is the common case, and any Linux host with a display adapter.
 Install, or upgrade, with `--set keepRealNodes=true` so that the agent keeps

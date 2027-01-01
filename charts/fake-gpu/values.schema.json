@@ -160,6 +160,21 @@
         }
       }
     },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "allowFrom": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
     "keepRealNodes": {
       "type": "boolean"
     },
@@ -597,7 +612,7 @@
             },
             "nodePort": {
               "type": "integer",
-              "minimum": 1,
+              "minimum": 0,
               "maximum": 65535
             },
             "adminPassword": {
