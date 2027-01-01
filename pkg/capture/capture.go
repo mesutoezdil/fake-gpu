@@ -326,7 +326,7 @@ func devices(gpus []*gpu, model uint32, keepIDs bool) ([]profile.Device, profile
 	roots := map[string]*profile.RootComplex{}
 	for i, g := range gpus {
 		d := profile.Device{
-			Index: i, BDF: g.bdf, RenderMinor: int(U32(g.props["drm_render_minor"])),
+			Index: i, BDF: g.bdf, RenderMinor: Int(g.props["drm_render_minor"]),
 			UUID:     fmt.Sprintf("GPU-amd-%04x-0000-0000-%012d", model, i),
 			UniqueID: fmt.Sprintf("0x%016x", 0xfa4e000000000000+uint64(i)+1),
 		}
@@ -374,6 +374,14 @@ func U32(v uint64) uint32 {
 		return 0
 	}
 	return uint32(v)
+}
+
+// Int is U32 for the numbers of nodes and devices.
+func Int(v uint64) int {
+	if v > math.MaxInt32 {
+		return 0
+	}
+	return int(v)
 }
 
 // ReadProps parses the "key value" lines of a KFD property file.

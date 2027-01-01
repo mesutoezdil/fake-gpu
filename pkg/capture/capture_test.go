@@ -289,6 +289,9 @@ func TestTooLargeIsUnknown(t *testing.T) {
 	if v, ok := g.scaled("subsystem_device", 1); v != 0 || !ok {
 		t.Errorf("attribute: %d %v", v, ok)
 	}
+	if n := Int(1<<32 + 7); n != 0 {
+		t.Errorf("device number: %d", n)
+	}
 	if mhz, _ := DPM("0: 4294967303Mhz *"); mhz[0] == 7 {
 		t.Errorf("clock: %v", mhz)
 	}
