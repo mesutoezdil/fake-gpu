@@ -358,6 +358,21 @@
                   "type": "string"
                 }
               }
+            },
+            "certificate": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "duration": {
+                  "type": "string"
+                },
+                "renewBefore": {
+                  "type": "string"
+                },
+                "reloader": {
+                  "type": "boolean"
+                }
+              }
             }
           }
         },
