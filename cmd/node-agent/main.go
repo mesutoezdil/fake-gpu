@@ -312,7 +312,7 @@ func switchDeviceNodes(p *profile.Profile, old []string, root string) error {
 		keep[name] = true
 	}
 	for _, name := range old {
-		if path := filepath.Join(root, "dev/dri", name); !keep[name] && !hasDriver(path) {
+		if path := filepath.Join(root, "dev/dri", name); !keep[name] && !realNode(path) {
 			os.Remove(path)
 		}
 	}
@@ -340,6 +340,12 @@ func createDeviceNodes(p *profile.Profile, root string) error {
 	return nil
 }
 
+// realNode reports whether path is a node on the host that belongs to a real
+// device. Nodes staged under another root are always the agent's own.
+var realNode = func(path string) bool {
+	return strings.HasPrefix(path, "/dev/") && hasDriver(path)
+}
+
 // hasDriver reports whether path is the node of a device the kernel registered
 // under that name, such as a card of this machine.
 func hasDriver(path string) bool {
@@ -355,7 +361,7 @@ func hasDriver(path string) bool {
 // mknod puts a character device at path, in place of anything but the node of
 // a real device.
 func mknod(path string, major, minor uint32) error {
-	if hasDriver(path) {
+	if realNode(path) {
 		log.Printf("warning: keeping %s: it belongs to a real device", path)
 		return nil
 	}

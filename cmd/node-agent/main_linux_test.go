@@ -89,6 +89,8 @@ func TestMknodKeepsRealDevices(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("mknod needs root")
 	}
+	defer func(f func(string) bool) { realNode = f }(realNode)
+	realNode = hasDriver
 	// 1:3 is the kernel's null device, so only a node of that name is its own.
 	for name, kept := range map[string]bool{"null": true, "renderD128": false} {
 		path := filepath.Join(t.TempDir(), name)

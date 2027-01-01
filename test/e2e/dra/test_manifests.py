@@ -9,7 +9,7 @@ CHART = ROOT / 'charts/fake-gpu/charts/k8s-gpu-dra-driver'
 
 class ManifestTest(unittest.TestCase):
     def test_failed_remap_emits_no_resources(self):
-        result = subprocess.run([ROOT / 'deploy/dra/sys-remap.sh'], text=True, capture_output=True,
+        result = subprocess.run([ROOT / 'deploy/dra/sys-remap.sh'], text=True, capture_output=True, check=False,
                                 input='kind: DaemonSet\nvolumes:\n  - name: dev\n    hostPath:\n      path: /sys\n')
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, '')
