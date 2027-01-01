@@ -202,17 +202,24 @@ func TestHIPMemoryTracksCurrentBaseline(t *testing.T) {
 	f, _ := mi300x(t)
 	s := seeded(f)
 	s.TrackHIP(t.TempDir())
-	held := map[int]uint64{0: 64 << 20}
+	f.trackHIP(map[int]uint64{0: 64 << 20})
 	must(t)(f.Busy(0, 90, 90))
-	s.hold(&f.gpus[0], held)
+	// The reset of a recovery or of the end of a workload lease keeps what the
+	// client holds at once, not from the next tick on.
+	if g, _ := f.Get(0); g.MemUsedMB != g.MemTotalMB*90/100+64 {
+		t.Fatalf("busy dropped the client's memory: %+v", g)
+	}
 	must(t)(f.Recover(0))
-	s.hold(&f.gpus[0], held)
-	if g := f.gpus[0]; g.MemUsedMB != 364 {
+	if g, _ := f.Get(0); g.MemUsedMB != 364 {
 		t.Fatalf("recovery restored stale baseline: %+v", g)
 	}
+	must(t)(f.Busy(0, 90, 0))
+	if g, err := f.Unload(0); err != nil || g.MemUsedMB != 364 {
+		t.Fatalf("unload dropped the client's memory: %+v, %v", g, err)
+	}
 	f.Switch("mi210")
-	s.hold(&f.gpus[0], held)
-	s.hold(&f.gpus[0], nil)
+	f.trackHIP(map[int]uint64{})
+	s.Step()
 	if g := f.gpus[0]; g.MemUsedMB != g.MemOutsideHIP() || g.MemUsedMB > g.MemTotalMB {
 		t.Fatalf("free restored old profile memory: %+v", g)
 	}

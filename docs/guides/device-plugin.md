@@ -62,9 +62,16 @@ nothing about the model; label the nodes, or use [DRA](dra.md), when a pod must
 have a certain card. Profiles with [DPX](partition-allocation.md) count every half
 of an MI300X as one GPU.
 
-`amd-smi` inside a workload pod works only when the NRI plugin is enabled
-(`--set nri.enabled=true`). Without it the pod gets the device nodes but no
-mock state, and `amd-smi` reports `no mock GPU state in /var/lib/fake-gpu/smi`.
+`amd-smi` and `rocm-smi` inside a workload pod work only when the NRI plugin is
+enabled (`--set nri.enabled=true`). It mounts them at
+`/opt/fake-gpu/driver/usr/bin` and puts that directory at the end of `PATH`, so
+any image will do, even busybox. [amd-smi.yaml](../../deploy/workloads/amd-smi.yaml)
+is a pod that runs it. Without NRI the pod gets the device nodes but neither the
+tools nor the mock state; an `amd-smi` copied into it reports
+`Unable to detect any GPU devices, check amdgpu version and module status (sudo
+modprobe amdgpu) Error code: -1`. The tools show only the cards whose render
+nodes the pod has, and keep the numbers the cards have on the node. See
+[HIP programs](hip.md#in-a-pod).
 
 Changing `gpu.profile` while GPU pods run leaves them on the old cards. Delete
 them first, then upgrade.

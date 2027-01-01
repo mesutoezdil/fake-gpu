@@ -28,8 +28,7 @@ type Simulator struct {
 	// it makes are ordered with the API's.
 	OnTick func(*GPU)
 
-	hipRoot string         // state directory of libfakehip clients; empty: off
-	hip     map[int]uint64 // their last readable usage; only Step touches it
+	hipRoot string // state directory of libfakehip clients; empty: off
 
 	mu   sync.Mutex
 	stop chan struct{}
@@ -43,7 +42,8 @@ func NewSimulator(f *Fleet) *Simulator {
 // TrackHIP counts device memory libfakehip clients hold under root as used VRAM.
 func (s *Simulator) TrackHIP(root string) {
 	s.fleet.Serialize(func() {
-		s.hipRoot, s.hip = root, nil
+		s.hipRoot = root
+		s.fleet.trackHIP(nil)
 	})
 }
 
@@ -84,7 +84,7 @@ func (s *Simulator) Step() {
 	s.fleet.Serialize(func() {
 		if s.hipRoot != "" {
 			if usage, ok := ReadHIPUsage(s.hipRoot); ok {
-				s.hip = usage
+				s.fleet.trackHIP(usage)
 			}
 		}
 		s.step()
@@ -104,7 +104,7 @@ func (s *Simulator) step() {
 	}
 	for _, g := range all {
 		if g.Status != Crashed {
-			s.hold(g, s.hip)
+			f.hold(g)
 			s.load(g)
 			if g.PowerCapW > 0 {
 				s.power(g, f)
@@ -116,17 +116,6 @@ func (s *Simulator) step() {
 			s.OnTick(g)
 		}
 	}
-}
-
-// hold stacks memory a HIP client holds on what was in use before it came,
-// and drops it again when the client goes.
-func (s *Simulator) hold(g *GPU, hip map[int]uint64) {
-	if s.hipRoot == "" || g.virtual {
-		return
-	}
-	base := min(g.memoryBase, g.MemTotalMB)
-	held := min(hip[g.Index]>>20, uint64(g.MemTotalMB-base))
-	g.MemUsedMB = base + int(held)
 }
 
 // load sets utilization, the input everything else follows: a held target

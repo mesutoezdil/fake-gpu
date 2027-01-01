@@ -110,6 +110,14 @@ func (p *plugin) addOverlay(adj *api.ContainerAdjustment, ctr *api.Container) {
 		}
 	}
 	adj.AddEnv("LD_LIBRARY_PATH", libraries)
+	// Last, so that a tool of the image itself wins.
+	path := "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	for _, kv := range ctr.GetEnv() {
+		if own, ok := strings.CutPrefix(kv, "PATH="); ok && own != "" {
+			path = own
+		}
+	}
+	adj.AddEnv("PATH", path+":"+filepath.Join(p.overlayMountPath, "driver/usr/bin"))
 	adj.AddEnv("FAKE_GPU_STATE_DIR", p.overlayMountPath)
 	adj.AddEnv("FAKE_GPU", "1")
 }

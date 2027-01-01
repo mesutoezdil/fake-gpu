@@ -71,6 +71,12 @@ helm install fake-gpu charts/fake-gpu -n fake-gpu --create-namespace \
     --set monitoring.enabled=false --set metricsExporter.enabled=false
 ```
 
+If the cluster node has a real `/dev/dri`, as on OrbStack and Docker Desktop
+(`docker exec fake-gpu-control-plane ls /dev/dri` prints something), the agent
+stops with `belongs to a real device` and restarts in a loop. Add
+`--set keepRealNodes=true` to the `helm install` command. The fake cards then sit
+beside the real device, which no pod asks for. `demo/setup.sh` does this by itself.
+
 `docker.io/rocm/k8s-gpu-dra-driver` is AMD's image and exists for amd64 only, so
 it does not run on an arm64 machine such as an Apple silicon Mac. There, build the
 driver image instead, load it and drop the two `dra.image` settings:
@@ -84,8 +90,15 @@ kind load docker-image ghcr.io/mesutoezdil/amd-gpu-dra-driver:v1.0.1-fake.1 --na
 images of a release for amd64 and arm64. The one exception inside them is AMD's
 exporter program, which is x86-64 only and runs under QEMU on arm64.
 
-After about a minute, `kubectl get resourceslices` lists eight GPUs. Now a pod can
-[ask for one](docs/guides/dra.md).
+After about a minute the agent is ready and `kubectl get resourceslices` lists eight
+GPUs. Check both, because the slices stay listed while a broken agent restarts:
+
+```bash
+kubectl -n fake-gpu rollout status ds/fake-gpu
+kubectl get resourceslices
+```
+
+Now a pod can [ask for one](docs/guides/dra.md).
 
 To delete the cluster: `kind delete cluster --name fake-gpu`
 

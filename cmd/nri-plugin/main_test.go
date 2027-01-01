@@ -95,6 +95,7 @@ func TestCreateContainerInjectsOverlayForAllocatedGPU(t *testing.T) {
 		}
 		wantEnv := map[string]string{
 			"LD_LIBRARY_PATH":    "/opt/fake-gpu/driver/usr/lib64",
+			"PATH":               "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/fake-gpu/driver/usr/bin",
 			"FAKE_GPU_STATE_DIR": "/opt/fake-gpu",
 			"FAKE_GPU":           "1",
 		}
@@ -198,13 +199,16 @@ func TestContainerHasGPU(t *testing.T) {
 
 func TestAllocatedEnvironmentIsPreserved(t *testing.T) {
 	ctr := gpuContainer()
-	ctr.Env = []string{"LD_LIBRARY_PATH=/custom/lib", "ROCR_VISIBLE_DEVICES=3"}
+	ctr.Env = []string{"LD_LIBRARY_PATH=/custom/lib", "PATH=/image/bin:/usr/bin", "ROCR_VISIBLE_DEVICES=3"}
 	adj, _, err := testPlugin().CreateContainer(context.Background(), &api.PodSandbox{Namespace: "default"}, ctr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	values := env(adj)
 	if values["LD_LIBRARY_PATH"] != "/opt/fake-gpu/driver/usr/lib64:/custom/lib" {
+		t.Fatal(values)
+	}
+	if values["PATH"] != "/image/bin:/usr/bin:/opt/fake-gpu/driver/usr/bin" {
 		t.Fatal(values)
 	}
 	if _, overwritten := values["ROCR_VISIBLE_DEVICES"]; overwritten {

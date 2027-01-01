@@ -227,6 +227,14 @@ func stage(root string, cuse bool) error {
 	} else {
 		os.Symlink("libamd_smi.so", filepath.Join(lib, "libamd_smi.so.27"))
 	}
+	// amd-smi is static, so it runs in any image; rocm-smi is the same program
+	// under its other name.
+	bin := filepath.Join(root, "driver/usr/bin")
+	if err := copyFile("/usr/local/bin/amd-smi", filepath.Join(bin, "amd-smi")); err != nil {
+		log.Printf("warning: amd-smi not staged: %v", err)
+	} else {
+		os.Symlink("amd-smi", filepath.Join(bin, "rocm-smi"))
+	}
 	// The HIP shim is optional: images without it run fine.
 	for src, dst := range map[string]string{
 		"/usr/lib64/libfakehip.so": filepath.Join(lib, "libfakehip.so"),

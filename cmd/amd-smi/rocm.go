@@ -264,6 +264,7 @@ func rocmSMI(dir string, args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("no mock GPU state in %s: %w", dir, err)
 	}
+	node = reachable(node)
 	cards := node
 	if has("device") {
 		cards = nil

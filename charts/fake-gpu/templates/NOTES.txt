@@ -40,8 +40,12 @@ helm uninstall removes the state on the nodes and the ResourceSlices with a
 hook. Device plugin files in the kubelet's directory stay, see the install guide.
 {{- end }}
 
-To switch cards, delete the pods that hold a GPU, then run
+{{- $other := "mi250x" }}
+{{- if eq .Values.gpu.profile "mi250x" }}{{ $other = "mi300x" }}{{ end }}
+{{- $published := eq .Values.image.repository "ghcr.io/mesutoezdil/fake-gpu" }}
 
-  helm upgrade {{ .Release.Name }} CHART -n {{ $ns }} --reuse-values --set gpu.profile=mi250x
+To switch cards (this release has {{ .Values.gpu.profile }}), delete the pods that hold a GPU, then run
 
---reuse-values keeps the allocator and images chosen for this install.
+  helm upgrade {{ .Release.Name }} {{ if $published }}oci://{{ .Values.image.repository }} --version {{ .Chart.Version }}{{ else }}charts/fake-gpu{{ end }} -n {{ $ns }} --reuse-values --set gpu.profile={{ $other }}{{ if and (eq (include "fake-gpu.partition" .) "DPX") (ne $other "mi300x") }} --set gpu.partition=SPX{{ end }}
+
+{{ if $published }}That is the published chart; if you installed from a checkout, give its path instead of the oci:// reference.{{ else }}Run it from the root of the checkout you installed from.{{ end }} --reuse-values keeps the allocator and images chosen for this install.
