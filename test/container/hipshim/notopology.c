@@ -12,6 +12,7 @@ int main(void) {
   assert(strlen(p.name) == 127);
   assert(p.multiProcessorCount == 304 && p.pciBusID == 3 && p.clockRate == 2100000);
   assert(p.warpSize == 64 && p.sharedMemPerBlock == 65536);
+  assert(p.memoryBusWidth == 0 && p.l2CacheSize == 0); // the snapshot states neither
   int v = -1;
   assert(hipDeviceGetAttribute(&v, hipDeviceAttributeWarpSize, 0) == hipSuccess && v == 64);
   assert(hipDeviceGetAttribute(&v, hipDeviceAttributeMaxSharedMemoryPerBlock, 0) == hipSuccess && v == 65536);

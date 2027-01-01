@@ -21,7 +21,11 @@
 //	gfx_min, mem_min                 MHz
 //	pcie_gen, pcie_max_gen           PCIe generation
 //	pcie_width, pcie_max_width       lanes
-//	visible_vram, gtt                bytes
+//	visible_vram, gtt                bytes; a snapshot without visible_vram
+//	                                 has all VRAM visible
+//	vram_bit_width                   memory bus width of the card, bits
+//	gpu_counter_freq                 kHz
+//	l2_cache_kb                      KiB of L2 cache HIP reports
 //	vram_type, driver                text without spaces
 //	subsystem <vendor> <device>      hex
 //	unique_id                        16 hex digits
@@ -89,6 +93,9 @@ func Write(dir string, g *fleet.GPU) error {
 		{"memory", cleanToken(g.MemoryPartition, "")},
 		{"visible_vram", number("%d", g.VisibleVRAM)},
 		{"gtt", number("%d", g.GTT)},
+		{"vram_bit_width", number("%d", uint64(g.VRAMBitWidth))},
+		{"gpu_counter_freq", number("%d", uint64(g.CounterKHz))},
+		{"l2_cache_kb", number("%d", uint64(g.L2KiB))},
 		{"unique_id", number("%016x", g.UniqueID)},
 		{"vram_type", cleanToken(g.VRAMType, "")},
 		{"driver", cleanToken(g.Driver, "")},

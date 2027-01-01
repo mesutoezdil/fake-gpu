@@ -20,6 +20,7 @@ device_defaults:
     simd_arrays_per_engine: 1
     cu_per_simd_array: 10
     lds_size_in_kb: 64
+    l2_cache_size_kb: 4096
     num_sdma_engines: 2
     num_sdma_xgmi_engines: 14
     num_cp_queues: 24
@@ -43,6 +44,7 @@ device_defaults:
     min_gfx_clk_mhz: 500 # estimate
     max_mem_clk_mhz: 1500
     min_mem_clk_mhz: 900 # estimate
+    gpu_counter_freq_khz: 100000
   pcie:
     max_gen: 5
     max_width: 16

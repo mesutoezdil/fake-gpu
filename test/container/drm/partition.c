@@ -64,7 +64,7 @@ static void check(const char *dir, const char *what, const char *snapshot, unsig
 static void detail(const char *dir) {
   static const char half[] = "40 100 750 5 300 98304 0 500 1300\nAMD Instinct MI300X\nU\n0000:05:00.0\nhealthy 0 0\n"
                              "29857 152 90402 131 2100 1300\nslice 1\ncard_cus 304\ncard_vram 196608\ncompute DPX\n"
-                             "visible_vram 51539607552\ngtt 274877906944\nvram_type HBM3E\n";
+                             "visible_vram 51539607552\ngtt 274877906944\nvram_type HBM3E\nvram_bit_width 8192\ngpu_counter_freq 100000\n";
   write_file(dir, "smi/gpu3", half);
   int fd = open("/dev/null", O_RDWR);
   uint32_t major, minor;
@@ -81,6 +81,8 @@ static void detail(const char *dir) {
   equal("detail vram_gtt", amdgpu_query_info(dev, AMDGPU_INFO_VRAM_GTT, sizeof size, &size), 0);
   equal("detail memory", amdgpu_query_info(dev, AMDGPU_INFO_MEMORY, sizeof memory, &memory), 0);
   equal("family_id", gpu.family_id, AMDGPU_FAMILY_AI);
+  equal("vram_bit_width", gpu.vram_bit_width, 8192);
+  equal("gpu_counter_freq", gpu.gpu_counter_freq, 100000);
   equal("max_engine_clk", gpu.max_engine_clk, 2100000);
   equal("max_memory_clk", gpu.max_memory_clk, 1300000);
   equal("vram_type", gpu.vram_type, AMDGPU_VRAM_TYPE_HBM);
@@ -103,6 +105,9 @@ static void detail(const char *dir) {
     equal("sparse snapshot gpu info", amdgpu_query_gpu_info(dev, &gpu), 0);
     equal("sparse snapshot memory", amdgpu_query_info(dev, AMDGPU_INFO_MEMORY, sizeof memory, &memory), 0);
     equal("sparse total_heap_size", memory.vram.total_heap_size, 96ULL << 30);
+    equal("sparse vram_bit_width", gpu.vram_bit_width, 0);
+    equal("sparse gpu_counter_freq", gpu.gpu_counter_freq, 0);
+    equal("sparse visible heap", memory.cpu_accessible_vram.total_heap_size, 96ULL << 30);
     amdgpu_device_deinitialize(dev);
     close(fd);
   }

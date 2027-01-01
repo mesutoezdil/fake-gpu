@@ -952,18 +952,62 @@ func TestValidationClampingAndHostSwitch(t *testing.T) {
 }
 
 // A card whose root complex has numa_node -1 gets one CPU node and -1 in sysfs.
-func TestNoNUMAAffinity(t *testing.T) {
-	p := *catalog(t).Profiles["mi300a"]
+func withoutNUMA(p profile.Profile) *profile.Profile {
 	roots := slices.Clone(p.Topology.RootComplexes)
 	for i := range roots {
 		roots[i].NUMA = -1
 	}
 	p.Topology.RootComplexes = roots
-	_, read := rendered(t, &p)
+	return &p
+}
+
+// An APU is part of its own CPU node, so four of them make four nodes of 24
+// cores and 128 GiB, each linked to its card and back.
+func TestNoNUMAAffinityAPU(t *testing.T) {
+	p := withoutNUMA(*catalog(t).Profiles["mi300a"])
+	_, read := rendered(t, p)
+	if cpus(p) != 4 {
+		t.Fatalf("%d CPU nodes, want 4", cpus(p))
+	}
+	for cpu := range 4 {
+		if cores := props(read(node(cpu) + "/properties"))["cpu_cores_count"]; cores != "24" {
+			t.Errorf("CPU node %d has %s cores, want 24", cpu, cores)
+		}
+		if size := props(read(node(cpu) + "/mem_banks/0/properties"))["size_in_bytes"]; size != strconv.FormatUint(128<<30, 10) {
+			t.Errorf("CPU node %d has %s bytes, want 128 GiB", cpu, size)
+		}
+		if got, want := read(fmt.Sprintf("sys/devices/system/node/node%d/cpulist", cpu)), fmt.Sprintf("%d-%d\n", cpu*24, cpu*24+23); got != want {
+			t.Errorf("cpulist of node %d is %q, want %q", cpu, got, want)
+		}
+	}
 	for _, d := range p.Devices {
 		if read("sys/bus/pci/devices/"+d.BDF+"/numa_node") != "-1\n" {
 			t.Fatalf("%s: numa_node not -1", d.BDF)
 		}
+		gpu := gpuAt(p, d)
+		up := props(read(fmt.Sprintf("%s/io_links/0/properties", node(gpu))))
+		if up["node_to"] != strconv.Itoa(d.Index) {
+			t.Fatalf("%s: link to CPU node %s, want %d", d.BDF, up["node_to"], d.Index)
+		}
+		// The CPU node links to every other CPU node first, then to its card.
+		back := props(read(fmt.Sprintf("%s/io_links/3/properties", node(d.Index))))
+		if back["node_from"] != strconv.Itoa(d.Index) || back["node_to"] != strconv.Itoa(gpu) {
+			t.Fatalf("%s: link back %v, want node %d to %d", d.BDF, back, d.Index, gpu)
+		}
+		if got := props(read(node(d.Index) + "/properties"))["io_links_count"]; got != "4" {
+			t.Fatalf("CPU node %d has %s io links, want 4", d.Index, got)
+		}
+	}
+	if got := props(read(node(4) + "/properties"))["simd_count"]; got == "0" {
+		t.Fatal("node 4 is a CPU, want the first GPU")
+	}
+}
+
+// A discrete card has no CPU of its own: without NUMA nodes the host is one.
+func TestNoNUMAAffinity(t *testing.T) {
+	p := withoutNUMA(*catalog(t).Profiles["mi300x"])
+	_, read := rendered(t, p)
+	for _, d := range p.Devices {
 		if up := props(read(fmt.Sprintf("%s/io_links/0/properties", node(1+d.Index)))); up["node_to"] != "0" {
 			t.Fatalf("%s: link to CPU node %s, want 0", d.BDF, up["node_to"])
 		}

@@ -48,9 +48,26 @@ func xcp(index int) string { return fmt.Sprintf("sys/devices/platform/amdgpu_xcp
 func cpus(p *profile.Profile) int {
 	n := 1
 	for _, d := range p.Devices {
-		n = max(n, p.NUMA(d.BDF)+1)
+		n = max(n, cpuNodeOf(p, d)+1)
 	}
 	return n
+}
+
+// cpuNodeOf is the CPU node nearest to a card. A root complex without a NUMA
+// node puts it on node 0, except for an APU, which brings the node it is part
+// of: one per card, in the order of the cards.
+func cpuNodeOf(p *profile.Profile, d profile.Device) int {
+	if n := p.NUMA(d.BDF); n >= 0 || p.Card.Device != mi300a {
+		return max(n, 0)
+	}
+	seen := map[string]bool{}
+	for _, o := range p.Devices {
+		if o.BDF == d.BDF {
+			break
+		}
+		seen[o.BDF] = true
+	}
+	return len(seen)
 }
 
 // gpuAt is the KFD node of a card.
@@ -168,10 +185,10 @@ func cpuNode(l *layout, p *profile.Profile, cpu, n int) error {
 	var attached []profile.Device // the cards this CPU node is the nearest of
 	var hive uint64               // KFD puts a CPU wired to its GPU over xGMI in the hive too
 	for _, d := range p.Devices {
-		if max(p.NUMA(d.BDF), 0) == cpu {
+		if cpuNodeOf(p, d) == cpu {
 			attached = append(attached, d)
 		}
-		if p.Card.Device == mi300a && max(p.NUMA(d.BDF), 0) == cpu {
+		if p.Card.Device == mi300a && cpuNodeOf(p, d) == cpu {
 			var err error
 			if hive, err = hiveOf(p, d); err != nil {
 				return err
@@ -303,7 +320,7 @@ func gpuNode(l *layout, p *profile.Profile, d profile.Device) error {
 	)
 	// Link 0 leads to the CPU node next to the card, then one xGMI link per
 	// peer card. The APU reaches its CPU inside the package.
-	cpu := max(p.NUMA(d.BDF), 0)
+	cpu := cpuNodeOf(p, d)
 	l.file(dir+"/io_links/0/properties", cpuLink(p, gpuAt(p, d), cpu, true))
 	for i, peer := range links {
 		l.file(fmt.Sprintf("%s/io_links/%d/properties", dir, i+1), xgmiLink(p, d, peer, true))

@@ -21,6 +21,7 @@ device_defaults:
     simd_arrays_per_engine: 1
     cu_per_simd_array: 14
     lds_size_in_kb: 64
+    l2_cache_size_kb: 8192
     num_sdma_engines: 2
     num_sdma_xgmi_engines: 3
     num_cp_queues: 24

@@ -35,6 +35,9 @@ type GPU struct {
 	VisibleVRAM     uint64 `json:"-"` // bytes
 	GTT             uint64 `json:"-"` // bytes
 	VRAMType        string `json:"-"`
+	VRAMBitWidth    uint32 `json:"-"` // of the whole card
+	CounterKHz      uint32 `json:"-"`
+	L2KiB           uint32 `json:"-"`
 	PCIeGen         uint32 `json:"-"`
 	PCIeMaxGen      uint32 `json:"-"`
 	PCIeWidth       uint32 `json:"-"`
@@ -111,6 +114,9 @@ func FromProfile(p *profile.Profile, slug string) []GPU {
 			VisibleVRAM:     c.Memory.VisibleVRAM,
 			GTT:             c.Memory.GTT,
 			VRAMType:        c.Memory.Type,
+			VRAMBitWidth:    c.Memory.BusWidth,
+			CounterKHz:      c.Clocks.CounterKHz,
+			L2KiB:           c.Compute.L2KiB,
 			PCIeGen:         c.PCIe.Gen,
 			PCIeMaxGen:      c.PCIe.MaxGen,
 			PCIeWidth:       c.PCIe.Width,

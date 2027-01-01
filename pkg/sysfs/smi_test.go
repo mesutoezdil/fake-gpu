@@ -57,10 +57,16 @@ func TestSMIStateFollowsTheRenderedProfile(t *testing.T) {
 				fmt.Sprintf("pcie_max_width %d", p.Card.PCIe.MaxWidth),
 				fmt.Sprintf("gfx_min %d", p.Card.Clocks.GFXMin),
 				fmt.Sprintf("mem_min %d", p.Card.Clocks.MemMin),
+				fmt.Sprintf("vram_bit_width %d", p.Card.Memory.BusWidth),
+				fmt.Sprintf("l2_cache_kb %d", p.Card.Compute.L2KiB),
 			} {
 				if !strings.Contains(snapshot, "\n"+line+"\n") {
 					t.Errorf("gpu%d lacks %q:\n%s", d.Index, line, snapshot)
 				}
+			}
+			// A profile without a sourced counter frequency leaves the line out.
+			if got := strings.Contains(snapshot, "\ngpu_counter_freq "); got != (p.Card.Clocks.CounterKHz != 0) {
+				t.Errorf("gpu%d counter frequency line is %v for %d kHz", d.Index, got, p.Card.Clocks.CounterKHz)
 			}
 		}
 	}

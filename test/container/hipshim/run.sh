@@ -15,7 +15,7 @@ for ((i = 0; i < CPUS; i++)); do
   printf 'cpu_cores_count 8\nsimd_count 0\n' > "$FIXTURE/sys/class/kfd/kfd/topology/nodes/$i/properties"
 done
 for i in 0 1 2 3 4 5 6 7; do
-  printf '45 120 750 0 300 196608 0 500 1300\nAMD Instinct MI300X\n00000000-0000-0000-0000-00000000000%d\n0000:0%d:00.0\nhealthy 0 0\n29857 304 90402 %d 2100 1300\n' \
+  printf '45 120 750 0 300 196608 0 500 1300\nAMD Instinct MI300X\n00000000-0000-0000-0000-00000000000%d\n0000:0%d:00.0\nhealthy 0 0\n29857 304 90402 %d 2100 1300\nvram_bit_width 8192\nl2_cache_kb 4096\n' \
     "$i" "$((i + 1))" "$((128 + i))" > "$FIXTURE/smi/gpu$i"
   # Unique IDs are printed in decimal and exceed 2^63; in hex they are
   # 9c4f000000000000 to 9c4f000000000007.

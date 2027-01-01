@@ -44,6 +44,7 @@ typedef struct {
   int node;                           // KFD topology node; it and the rest are 0 without one
   uint64_t unique_id;
   int lds_kib, wave_size;
+  int bus_width, l2_kib;              // 0 when the snapshot has none
 } gpu_t;
 
 typedef struct block {
@@ -213,8 +214,10 @@ static int read_card(int card, gpu_t *g) {
                     &g->render_minor, &g->gfx_mhz, &g->mem_mhz);
   (void)rest; // older snapshots end earlier
   while (fgets(line, sizeof(line), f)) {
-    if (!strncmp(line, "other_vram ", 11) && number(line + 11, SIZE_MAX >> 20, &other))
-      break;
+    if (!strncmp(line, "other_vram ", 11))
+      number(line + 11, SIZE_MAX >> 20, &other);
+    else if (sscanf(line, "vram_bit_width %d", &g->bus_width) != 1)
+      sscanf(line, "l2_cache_kb %d", &g->l2_kib);
   }
   fclose(f);
   g->total = total << 20;
@@ -572,12 +575,6 @@ hipError_t hipDeviceTotalMem(size_t *bytes, hipDevice_t device) {
 #define DEFAULT_LDS_KIB 64
 #define DEFAULT_WAVE_SIZE 64
 
-// cdna is what ROCr reads from the GPU itself and the snapshot does not
-// carry: the memory bus and L2 of the architectures the profiles declare.
-static const struct {
-  int gfx_target, bus_width, l2_bytes;
-} cdna[] = {{90010, 4096, 8 << 20}, {90402, 8192, 4 << 20}, {90500, 8192, 4 << 20}};
-
 // fill_props builds the property struct of a card. Fields neither the snapshot,
 // the KFD topology nor HIP itself settles stay 0.
 static void fill_props(const gpu_t *g, hipDeviceProp_t *prop) {
@@ -632,11 +629,8 @@ static void fill_props(const gpu_t *g, hipDeviceProp_t *prop) {
     prop->regsPerBlock = prop->regsPerMultiprocessor = 65536;
     prop->maxThreadsPerMultiProcessor = 2048;
   }
-  for (size_t i = 0; i < sizeof cdna / sizeof *cdna; i++)
-    if (cdna[i].gfx_target == (int)g->gfx_target) {
-      prop->memoryBusWidth = cdna[i].bus_width;
-      prop->l2CacheSize = prop->persistingL2CacheMaxSize = cdna[i].l2_bytes;
-    }
+  prop->memoryBusWidth = g->bus_width;
+  prop->l2CacheSize = prop->persistingL2CacheMaxSize = g->l2_kib << 10;
   snprintf(prop->name, sizeof(prop->name), "%s", g->name);
   if (g->unique_id) { // HIP stores the hex digits, not the number
     char hex[17];
