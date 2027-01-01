@@ -250,6 +250,7 @@ case $suite in
         if [ "$allocator" = device-plugin ]; then
             sed -e '/^dra:/{n;s/true/false/;}' -e '/^devicePlugin:/{n;s/false/true/;}' demo/config.yaml > "$config"
         fi
+        if compgen -G '/dev/dri/card*' >/dev/null; then printf 'keepRealNodes: true\n' >> "$config"; fi
         section "Set the demo up"
         if [ "$published" = 1 ]; then
             KIND_NODE_REGISTRY_AUTH=1 demo/setup.sh --config "$config"
