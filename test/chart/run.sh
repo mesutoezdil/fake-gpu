@@ -23,6 +23,8 @@ rejects "'proflie' not allowed" --set gpu.proflie=mi210
 rejects "'devicePlugins' not allowed" --set devicePlugins.enabled=true
 rejects '/monitoring/grafana/nodePort' --set monitoring.grafana.nodePort=70000
 rejects '/mockRootDir' --set mockRootDir=relative
+rejects '/monitoring/grafana/resources' --set monitoring.grafana.resources.limit.memory=1Gi
+rejects '/monitoring/prometheus/resources/limits/memory' --set-json 'monitoring.prometheus.resources.limits.memory=[1]'
 pass "misspelt keys and malformed values are refused"
 
 render plugin "${PLUGIN[@]}"

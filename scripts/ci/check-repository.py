@@ -3,6 +3,7 @@
 
 - Workflows run third-party actions by commit, and take Go's version from go.mod.
 - Released images and charts are named with the versions in scripts/release.env.
+- Every key of the chart's values.yaml is in the install guide.
 - A script is executable exactly when it has a shebang.
 """
 import re
@@ -42,6 +43,26 @@ def mode_problems(entries):
             yield f'{name}: executable bit and shebang disagree'
 
 
+def leaf_keys(text):
+    """The dotted path of every key of values.yaml that has no keys below it."""
+    entries = []
+    for line in text.splitlines():
+        if match := re.match(r'^( *)([\w-]+):(?: (.*))?$', line):
+            entries.append((len(match[1]), match[2], (match[3] or '').split(' #')[0].strip()))
+    path = []
+    for i, (indent, key, value) in enumerate(entries):
+        del path[indent // 2:]
+        path.append(key)
+        if value or i + 1 == len(entries) or entries[i + 1][0] <= indent:
+            yield '.'.join(path)
+
+
+def values_problems(values, doc):
+    for key in leaf_keys(values):
+        if key not in doc:
+            yield f'docs/guides/install.md: {key} of charts/fake-gpu/values.yaml is not documented'
+
+
 def git_files():
     listing = subprocess.run(['git', 'ls-files', '-sz'], cwd=ROOT, check=True, capture_output=True, text=True).stdout
     for entry in filter(None, listing.split('\0')):
@@ -60,6 +81,7 @@ def main():
         *workflow_problems({n: t for n, t in texts.items() if n.startswith('.github/workflows/')}),
         *version_problems(texts, images, chart),
         *mode_problems(tracked),
+        *values_problems(texts['charts/fake-gpu/values.yaml'], texts['docs/guides/install.md']),
     ]
     print('\n'.join(problems) or f'{len(tracked)} files, no problems')
     return bool(problems)

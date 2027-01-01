@@ -5,7 +5,7 @@ name: release-images
 on:
   workflow_dispatch:
   pull_request:
-    paths: [.github/workflows/release-images.yaml, scripts/build-images.sh, scripts/release.env, "**/Dockerfile"]
+    paths: [.github/workflows/release-images.yaml, scripts/build-images.sh, scripts/release.env, pkg/mocksmi/**, deploy/metrics-exporter/entrypoint.sh, charts/**, "**/Dockerfile"]
 
 permissions:
   contents: read
