@@ -96,6 +96,9 @@
         }
       }
     },
+    "keepRealNodes": {
+      "type": "boolean"
+    },
     "kernelLog": {
       "type": "object",
       "additionalProperties": false,

@@ -99,7 +99,8 @@ Leave the chart off nodes with a GPU. The agent creates `/dev/kfd` and the nodes
 in `/dev/dri` that have the numbers of its cards. If a real device of any
 vendor, an NVIDIA card as much as an AMD one, already owns one of them, the
 agent stops with an error and leaves that node alone, because a pod given the
-fake card would get the real one.
+fake card would get the real one. `keepRealNodes=true` makes it keep that node
+and go on, which suits a display adapter that no pod asks for.
 
 ## Change the cards
 

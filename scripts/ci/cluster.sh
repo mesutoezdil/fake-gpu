@@ -42,6 +42,8 @@ if [ "$published" = 1 ]; then FAKE_GPU_CHART=oci://$IMAGE_REGISTRY/fake-gpu; fi
 # What the suite installs, and the images that takes.
 images=(node mock)
 values=()
+# A runner with a display adapter owns one of the card numbers the mock uses.
+if compgen -G '/dev/dri/card*' >/dev/null; then values+=(--set keepRealNodes=true); fi
 exporter=true # chart default: AMD exporter, Prometheus and Grafana
 case $suite in
     allocation | demo) ;;

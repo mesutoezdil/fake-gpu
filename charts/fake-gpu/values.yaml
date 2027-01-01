@@ -45,6 +45,11 @@ dashboard:
   enabled: true
   nodePort: 30080
 
+# Go on when a real device owns a node the mock needs, keeping that node.
+# Pods that get the mock card then get the real device's node, so leave this
+# off unless the real device is of no concern, such as a display adapter.
+keepRealNodes: false
+
 # Fault lines in the node's real kernel log.
 kernelLog:
   enabled: false

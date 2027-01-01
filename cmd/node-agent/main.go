@@ -32,6 +32,7 @@ import (
 
 type config struct {
 	profile, profiles, root, api, partition, backend, kernelLog, cuseDev string
+	keepRealNodes                                                        bool
 }
 
 func main() {
@@ -44,6 +45,7 @@ func main() {
 	flag.StringVar(&c.backend, "device-backend", "nodes", "device backend: nodes or cuse (requires optional driver image)")
 	flag.StringVar(&c.kernelLog, "kernel-log", "", "append a line per fault transition to this file; /dev/kmsg writes to the real kernel log")
 	flag.StringVar(&c.cuseDev, "cuse-host-dev", "/dev", "host device directory for the CUSE backend")
+	flag.BoolVar(&c.keepRealNodes, "keep-real-nodes", false, "keep the nodes of real devices and go on, so that pods asking for a mock card get the real device's nodes")
 	flag.Parse()
 	if err := run(c); err != nil {
 		log.Fatal(err)
@@ -54,6 +56,7 @@ func run(c config) error {
 	if c.backend != "nodes" && c.backend != "cuse" {
 		return fmt.Errorf("device-backend must be nodes or cuse")
 	}
+	keepRealNodes = c.keepRealNodes
 	// From here on a stop signal has to reach the deferred cleanup.
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
@@ -393,10 +396,17 @@ func hasDriver(path string) bool {
 // device, so the agent stops instead.
 var errRealDevice = errors.New("belongs to a real device")
 
+// keepRealNodes is the --keep-real-nodes flag.
+var keepRealNodes bool
+
 // mknod puts a character device at path. It refuses the node of a real device,
-// whatever its vendor.
+// whatever its vendor, unless --keep-real-nodes is set.
 func mknod(path string, major, minor uint32) error {
 	if realNode(path) {
+		if keepRealNodes {
+			log.Printf("warning: keeping %s: it belongs to a real device", path)
+			return nil
+		}
 		return fmt.Errorf("%s %w: keep the chart off nodes with a GPU, or use a profile whose card and render numbers are free", path, errRealDevice)
 	}
 	os.Remove(path)
