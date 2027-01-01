@@ -62,6 +62,16 @@ webhook:
   strategy:
     type: RollingUpdate
   podAnnotations: {}
+  # The webhook reads its certificate once, at start. Renewal reaches it only
+  # through a restart, which the settings below arrange.
+  certificate:
+    # cert-manager issues a new certificate this long before the old one
+    # expires; the pods restart when it arrives.
+    duration: 43800h
+    renewBefore: 720h
+    # Restart the webhook when its secret changes, through stakater Reloader.
+    # The annotation does nothing without Reloader running in the cluster.
+    reloader: true
   podSecurityContext: {}
   nodeSelector: {}
   tolerations: []
