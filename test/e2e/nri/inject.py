@@ -56,11 +56,13 @@ def main():
         assert amd_smi('annotated') == list(enumerate(addresses)), amd_smi('annotated')
         e2e.ok('amd-smi in it lists the GPUs of the node')
 
-        # A pod that holds the first card makes the next one's index differ from 0.
+        # The card must not be the first, or the index could not tell the node's
+        # from a renumbered one. DRA can ask for a card; the plugin gets it by
+        # a pod that holds the first.
         if dra:
-            k.apply(gpupod.claim('holder'))
-            k.apply(gpupod.claim('one'))
-        start('holder', **({'claim': 'holder'} if dra else {'gpus': 1}))
+            k.apply(gpupod.claim('one', gpupod.request('gpu', gpupod.at(addresses[3]))))
+        else:
+            start('holder', gpus=1)
         nodes, overlay = start('allocated', **({'claim': 'one'} if dra else {'gpus': 1}))
         card, = {int(node[4:]) for node in nodes if node.startswith('card')}
         assert card > 0 and nodes == gpupod.nodes_of([f'gpu-{card}-{128 + card}']) and overlay, (nodes, overlay)
@@ -69,7 +71,8 @@ def main():
         e2e.ok('a pod with an allocated GPU keeps to that one, and amd-smi lists only it, with its node index')
 
         k.delete('pod', 'allocated')
-        k.delete('pod', 'holder')
+        if not dra:
+            k.delete('pod', 'holder')
         for name, options, want in (('hip-one', {'claim': 'one'} if dra else {'gpus': 1}, 1),
                                     ('hip-all', {'annotations': {'fake-gpu.amd.com/devices': 'true'}}, len(fleet))):
             k.apply(gpupod.pod(name, image=PYTHON, **options))
