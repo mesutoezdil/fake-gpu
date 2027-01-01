@@ -260,7 +260,9 @@ func TestJSONHasAMDsShape(t *testing.T) {
 		{"topology", "1.links.0.bandwidth", fmt.Sprintf("0-%d", n.XGMI.LinkGBps*1000)},
 		{"xgmi", "xgmi_metric.0.1.link_metrics.max_bandwidth.value", float64(n.XGMI.LinkGBps * 8)},
 		{"xgmi", "link_status.1.link_status.6", "U"},
-		{"xgmi", "link_status.1.link_status.7", "X"},
+		{"xgmi", "link_status.1.link_status.7", "U"},
+		{"xgmi", "link_status.1.link_status.1", "X"},
+		{"xgmi", "link_status.1.link_status.0", "U"},
 		{"partition", "current_partition.1.accelerator_type", "SPX"},
 		{"partition", "memory_partition.1.current_memory_partition", "NPS1"},
 		{"version", "0.tool", "AMDSMI Tool"},
@@ -320,11 +322,11 @@ func TestTextAndCSV(t *testing.T) {
 		"metric -t -g 0":             fmt.Sprintf("HOTSPOT: %d °C\n", n.celsius(t, "temp2_input")),
 		"monitor":                    "GPU  XCP  POWER   GPU_T   MEM_T   GFX_CLK   GFX%   MEM%   ENC%   DEC%      VRAM_USAGE\n  0    0" + fmt.Sprintf("%5d W", gpu.PowerW),
 		"topology -t -g 0 1":         "LINK TYPE TABLE:\n             " + first + " " + second + "\n" + first + " SELF         XGMI",
-		"xgmi -l -g 0":               "GPU0   " + first + "  U  U  U  U  U  U  U  X  \n",
+		"xgmi -l -g 0":               "GPU0   " + first + "  X     U     U     U     U     U     U     U     \n",
 		"partition -c -g 0":          "\n0       NPS1    SPX   ",
 		"metric --help":              "--perf-level",
 		"--help":                     "bad-pages",
-		"":                           "| AMD-SMI fake-gpu mock ",
+		"":                           "| AMD-SMI 27.2.0+fake-gpu ",
 		"metric -c -g 0 --mem-usage": "    CLOCK:\n        GFX_0:\n            CLK: 500 MHz\n",
 	} {
 		if out := must(t, "amd-smi "+line); !strings.Contains(out, want) {
@@ -445,7 +447,9 @@ func TestPartitionedCards(t *testing.T) {
 		{"partition", "current_partition.1.partition_id", "1"},
 		{"xgmi", "link_status.1.gpu", 2.0},
 		{"xgmi", "link_status.1.link_status.6", "U"},
-		{"xgmi", "link_status.1.link_status.7", "X"},
+		{"xgmi", "link_status.1.link_status.7", "U"},
+		{"xgmi", "link_status.1.link_status.1", "X"},
+		{"xgmi", "link_status.1.link_status.0", "U"},
 	} {
 		if got := at(t, "amd-smi "+c.line+" --json", c.path); got != c.want {
 			t.Errorf("%s: %s is %v, want %v", c.line, c.path, got, c.want)
@@ -511,4 +515,89 @@ func TestMonitorVRAMPercent(t *testing.T) {
 	if out := must(t, "amd-smi monitor -v -g 0 --json"); !strings.Contains(out, `"value": 0.15,`) {
 		t.Errorf("VRAM%% of an idle MI300X: %s", out)
 	}
+}
+
+func TestMissingStateIsACodedError(t *testing.T) {
+	t.Setenv("FAKE_GPU_STATE_DIR", t.TempDir())
+	_, errOut, code := cli("amd-smi list --json")
+	if code == 0 || !strings.Contains(errOut, `"code": -1`) || !strings.Contains(errOut, "Unable to detect any GPU devices") {
+		t.Errorf("exit %d, %q", code, errOut)
+	}
+}
+
+func TestNoGPUsIsAnError(t *testing.T) {
+	n := state(t, "", nil)
+	if err := os.WriteFile(filepath.Join(n.root, "smi/count"), []byte("0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, code := cli("amd-smi list")
+	if code == 0 || !strings.Contains(errOut, "Unable to detect any GPU devices") {
+		t.Errorf("exit %d, %q", code, errOut)
+	}
+}
+
+func TestBadSnapshotFailsOnlyItsGPU(t *testing.T) {
+	n := state(t, "", nil)
+	if err := os.WriteFile(filepath.Join(n.root, "smi/gpu0"), []byte("garbage\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	must(t, "amd-smi metric -u -g 1")
+	_, errOut, code := cli("amd-smi metric -u -g 0")
+	if code == 0 || !strings.Contains(errOut, "GPU 0") {
+		t.Errorf("exit %d, %q", code, errOut)
+	}
+}
+
+func TestCrashedGPUIsLost(t *testing.T) {
+	state(t, "", func(gpus []fleet.GPU) { gpus[2].Status = fleet.Crashed })
+	if out := must(t, "amd-smi list"); !strings.Contains(out, "GPU: 2") {
+		t.Errorf("list does not show the crashed card:\n%s", out)
+	}
+	_, errOut, code := cli("amd-smi metric -g 2")
+	if code == 0 || !strings.Contains(errOut, "-3") {
+		t.Errorf("exit %d, %q", code, errOut)
+	}
+	must(t, "amd-smi metric -g 1")
+}
+
+func TestOptionsBeforeTheCommand(t *testing.T) {
+	state(t, "", nil)
+	if at(t, "amd-smi --json static", "gpu_data.0.gpu") != 0.0 {
+		t.Error("--json before the command")
+	}
+	for _, line := range []string{"amd-smi --json --csv list", "amd-smi list --json --csv"} {
+		if _, _, code := cli(line); code == 0 {
+			t.Errorf("%s: exit 0", line)
+		}
+	}
+	if out := must(t, "amd-smi -V"); !strings.HasPrefix(out, "AMDSMI Tool: 27.2.0") || !strings.Contains(out, "ROCm version: 10.2.0") {
+		t.Errorf("-V: %q", out)
+	}
+	must(t, "amd-smi static -C gfx")
+}
+
+func TestThrottleReportsTheLimit(t *testing.T) {
+	state(t, "", func(gpus []fleet.GPU) { gpus[1].Status, gpus[1].Throttled = fleet.Overheating, true })
+	if got := at(t, "amd-smi metric -v -g 1 --json", "gpu_data.0.throttle.socket_thermal_violation_status"); got != "ACTIVE" {
+		t.Errorf("socket_thermal status is %v", got)
+	}
+	if got := at(t, "amd-smi metric -T -g 0 --json", "gpu_data.0.throttle.ppt_violation_status"); got != "NOT ACTIVE" {
+		t.Errorf("ppt status is %v", got)
+	}
+}
+
+func TestROCmSMIOtherFlags(t *testing.T) {
+	n := state(t, "", nil)
+	for _, f := range strings.Fields("-m -b -s -l -r --showsclkrange --showmclkrange --showprofile --showrasinfo --showhw --showfwinfo --showpidgpus --showverbose") {
+		if _, errOut, code := cli("rocm-smi " + f); code != 0 {
+			t.Errorf("%s: exit %d, %s", f, code, errOut)
+		}
+	}
+	if !strings.Contains(must(t, "rocm-smi --showsclkrange -d 0"), "Valid sclk range: 500Mhz - 2100Mhz") {
+		t.Error("no sclk range")
+	}
+	if at(t, "rocm-smi --showtemp --json", "system.Driver version") == "" {
+		t.Error("no system key")
+	}
+	_ = n
 }

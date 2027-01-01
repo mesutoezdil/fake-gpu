@@ -6,7 +6,18 @@ on one port. In the Docker mode and on the example kind cluster that is
 the console itself; a change asked for by another origin gets
 403, and a page there cannot read the answers.
 
+The agent listens on `:8080`, every interface, because Prometheus and the console
+reach it over the pod network. Anyone who can connect can inject faults, so keep
+the port inside a trusted network: do not publish it, and restrict it with a
+NetworkPolicy or a firewall. The agent logs a warning at start when the address
+is not a loopback one. To serve one machine only, start it with
+`-api 127.0.0.1:8080`.
+
 ## Read
+
+`uuid` is the one `amd-smi` and the SMI library print for the card. The agent
+writes it in the form of the AMD GPU Agent, a version 8 UUID, and derives it from
+the card's own identity, so the API and the tools cannot differ.
 
 | Path | Answer |
 | --- | --- |
@@ -78,12 +89,12 @@ curl -X POST 'localhost:8080/api/actions/recover?gpu=1'
 
 | Call | Effect |
 | --- | --- |
-| `PATCH /api/gpus/N` | Sets readings from a JSON object such as `{"temperature_c": 70}`. Name, IDs, topology and total memory cannot be changed |
+| `PATCH /api/gpus/N` | Sets readings from a JSON object such as `{"temperature_c": 70}`. Name, IDs, status, topology and total memory cannot be changed: a different value, an unknown field or a null answers 400. Use an action for a status. A crashed card answers 409 |
 | `POST /api/workloads/start?gpu=N&lease=ID` | Load with `util` and `mem`, held until the same lease ends |
 | `POST /api/workloads/idle?gpu=N&lease=ID` | Ends that lease. The card is idle when the last one has ended |
 | `POST /api/profiles/switch?profile=NAME` | Replaces the cards of the running agent. The allocators [do not notice](../guides/install.md#change-the-cards) |
 | `POST /api/profiles/switch-tray?gpu=N&profile=NAME` | Shows another card in one position, in the API and the console only |
-| `POST /api/partitions/set?mode=MODE` | One of the modes `GET /api/partitions` lists for the model, in the API and the console only |
+| `POST /api/partitions/set?mode=MODE` | One of the modes `GET /api/partitions` lists for the model. The API, the console, the CDI spec, the nodes in `/dev` and the files of `amd-smi` follow. Sysfs and the allocators [do not](../guides/install.md#change-the-cards) |
 
 ## Errors
 
@@ -92,7 +103,7 @@ curl -X POST 'localhost:8080/api/actions/recover?gpu=1'
 | 400 | A parameter is unknown, missing or out of range. Nothing was changed |
 | 403 | The request comes from another website |
 | 404 | No such card or profile |
-| 405 | A change was sent with GET |
+| 405 | A change was sent with GET, or a card was sent DELETE. The `Allow` header names the methods |
 | 409 | The card has crashed, or the mode is fixed because the agent started in DPX |
 
 ## Metrics

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
 	"math"
 	"slices"
 	"strconv"
@@ -32,17 +33,23 @@ var commands = []command{
 	{name: "partition", help: "Compute and memory partitions", page: partitions, opts: partitionOptions},
 }
 
+// The versions the mocked library and its profiles report.
+const (
+	libVersion  = "27.2.0"
+	toolVersion = libVersion + "+fake-gpu"
+	rocmVersion = "10.2.0"
+)
+
 func version(r *request) (page, error) {
 	driver := any(na)
 	if len(r.node) > 0 {
 		driver = r.node[0].driver()
 	}
-	const tool = "fake-gpu mock"
 	return page{
-		rows: []obj{{{"tool", "AMDSMI Tool"}, {"version", tool}, {"amdsmi_library_version", na}, {"rocm_version", na},
+		rows: []obj{{{"tool", "AMDSMI Tool"}, {"version", toolVersion}, {"amdsmi_library_version", libVersion}, {"rocm_version", rocmVersion},
 			{"amdgpu_version", driver}, {"amd_hsmp_driver_version", na}}},
 		text: fmt.Sprintf("AMDSMI Tool: %s | AMDSMI Library version: %s | ROCm version: %s | amdgpu version: %v | amd_hsmp version: %s\n",
-			tool, na, na, driver, na),
+			toolVersion, libVersion, rocmVersion, driver, na),
 	}, nil
 }
 
@@ -194,7 +201,7 @@ var static = []section{
 	{opt{name: "clock", short: 'C', args: some, help: "Clock levels, of all clocks or those named"}, func(r *request, c *card) obj {
 		var o obj
 		for _, name := range clockNames {
-			if want := r.set["clock"]; len(want) > 0 && !slices.ContainsFunc(want, func(w string) bool { return strings.EqualFold(w, name) }) {
+			if want := r.set["clock"]; len(want) > 0 && !slices.ContainsFunc(want, func(w string) bool { n, _ := clockName(w); return n == name }) {
 				continue
 			}
 			mhz, current := c.clock(clockFiles[name])
@@ -218,6 +225,18 @@ var static = []section{
 
 var clockNames = strings.Fields("sys mem df soc dcef vclk0 vclk1 dclk0 dclk1")
 
+// clockAliases are the names the real tool takes for the same clocks.
+var clockAliases = map[string]string{"gfx": "sys", "gfx0": "sys", "sclk": "sys", "mclk": "mem", "fclk": "df", "socclk": "soc"}
+
+// clockName resolves a name of --clock to one of clockNames.
+func clockName(w string) (string, bool) {
+	w = strings.ToLower(w)
+	if a, ok := clockAliases[w]; ok {
+		w = a
+	}
+	return w, slices.Contains(clockNames, w)
+}
+
 var clockFiles = map[string]string{"sys": "sclk", "mem": "mclk", "df": "fclk", "soc": "socclk", "dcef": "dcefclk",
 	"vclk0": "vclk", "vclk1": "vclk1", "dclk0": "dclk", "dclk1": "dclk1"}
 
@@ -225,7 +244,7 @@ var clockFiles = map[string]string{"sys": "sclk", "mem": "mclk", "df": "fclk", "
 // option takes none.
 func checkClocks(r *request) error {
 	for _, w := range r.set["clock"] {
-		if !slices.Contains(clockNames, strings.ToLower(w)) {
+		if _, ok := clockName(w); !ok {
 			return failf(-5, "Value '%s' is not of valid type or format. Run 'amd-smi static -h' for more info.", w)
 		}
 	}
@@ -339,13 +358,26 @@ var metric = []section{
 		}
 		return obj{{"mem_usage", o}}
 	}},
-	{opt{name: "violation", short: 'v', as: "throttle", help: "Limits hit, as counters"}, func(*request, *card) obj {
+	{opt{name: "violation", short: 'v', as: "throttle", help: "Limits hit, as counters"}, func(_ *request, c *card) obj {
 		o := nothing("accumulation_counter")
 		reasons := "prochot ppt socket_thermal vr_thermal hbm_thermal gfx_clk_below_host_limit gfx_clk_below_host_limit_power " +
 			"gfx_clk_below_host_limit_thermal total_gfx_clk_below_host_limit low_utilization"
+		active := c.limit()
 		for _, kind := range strings.Fields("_accumulated _violation_status _violation_activity") {
 			for _, reason := range strings.Fields(reasons) {
-				o = append(o, pair{reason + kind, na})
+				var v any = na
+				switch {
+				case kind == "_accumulated":
+				case reason == active && kind == "_violation_status":
+					v = "ACTIVE"
+				case reason == active:
+					v = in(100, "%")
+				case kind == "_violation_status" && (reason == "ppt" || reason == "socket_thermal"):
+					v = "NOT ACTIVE"
+				case reason == "ppt" || reason == "socket_thermal":
+					v = in(0, "%")
+				}
+				o = append(o, pair{reason + kind, v})
 			}
 		}
 		return obj{{"throttle", o}}
@@ -557,9 +589,14 @@ var columns = []column{
 		return quantity{math.Round(float64(used)/float64(total)*1e4) / 100, "%"}
 	}},
 	{"pcie", "pcie_bw", "PCIE_BW", 12, true, unknown},
-	{"violation", "pviol", "PVIOL", 7, true, unknown},
-	{"violation", "tviol", "TVIOL", 7, true, unknown},
-	{"violation", "tviol_active", "TVIOL_ACTIVE", 14, true, unknown},
+	{"violation", "pviol", "PVIOL", 7, true, func(c *card) any { return limitShare(c, "ppt") }},
+	{"violation", "tviol", "TVIOL", 7, true, func(c *card) any { return limitShare(c, "socket_thermal") }},
+	{"violation", "tviol_active", "TVIOL_ACTIVE", 14, true, func(c *card) any {
+		if c.limit() == "socket_thermal" {
+			return "ACTIVE"
+		}
+		return "NOT ACTIVE"
+	}},
 	{"violation", "phot_tviol", "PHOT_TVIOL", 12, true, unknown},
 	{"violation", "vr_tviol", "VR_TVIOL", 10, true, unknown},
 	{"violation", "hbm_tviol", "HBM_TVIOL", 11, true, unknown},
@@ -743,8 +780,6 @@ var xgmiOptions = []opt{
 	{name: "link-status", short: 'l', help: "Which links are up"},
 }
 
-const maxLinks = 8 // that amdsmi reports per GPU
-
 func xgmiLinks(r *request) (page, error) {
 	// Only the first partition of a card has its links.
 	whole := func(all []*card) []*card {
@@ -759,21 +794,26 @@ func xgmiLinks(r *request) (page, error) {
 		fmt.Fprintf(&top, "%-13s", c.BDF)
 	}
 	bottom.WriteString("\nXGMI LINK STATUS:\n")
+	fmt.Fprintf(&bottom, "%-7s%-14s", "", "bdf")
+	for _, peer := range whole(r.node) {
+		fmt.Fprintf(&bottom, "%-6s", fmt.Sprintf("GPU%d", peer.Index))
+	}
+	bottom.WriteByte('\n')
 	for _, c := range cards {
 		speed, kind := any(na), na
 		var state []any
+		// Entry i is the link to GPU i; the card itself and the cards it has
+		// no link to are X.
 		for _, peer := range whole(r.node) {
 			l := c.to(peer)
-			if peer == c || !l.direct || len(state) == maxLinks {
+			if peer == c || !l.direct {
+				state = append(state, "X")
 				continue
 			}
 			if kind = "XGMI"; l.mbps > 0 {
 				speed = int(l.mbps * 8 / 1000)
 			}
 			state = append(state, map[bool]string{true: "U", false: "D"}[l.up])
-		}
-		for len(state) < maxLinks {
-			state = append(state, "X")
 		}
 		var links []any
 		for _, peer := range cards {
@@ -796,7 +836,7 @@ func xgmiLinks(r *request) (page, error) {
 		}
 		fmt.Fprintf(&bottom, "%-7s%-14s", name, c.BDF)
 		for _, s := range state {
-			fmt.Fprintf(&bottom, "%-3s", s)
+			fmt.Fprintf(&bottom, "%-6s", s)
 		}
 		bottom.WriteByte('\n')
 	}
@@ -884,7 +924,7 @@ func overview(r *request) (page, error) {
 	if len(r.cards) > 0 {
 		driver = r.cards[0].driver()
 	}
-	fmt.Fprintf(&b, "%s| AMD-SMI %-20s amdgpu version: %-8.8v ROCm version: %-8s |\n", edge, "fake-gpu mock", driver, na)
+	fmt.Fprintf(&b, "%s| AMD-SMI %-20s amdgpu version: %-8.8v ROCm version: %-8s |\n", edge, toolVersion, driver, rocmVersion)
 	fmt.Fprintf(&b, "| Platform: %-20s %46s|\n%s", "Linux (mock)", "", split)
 	b.WriteString("| BDF                        GPU-Name | Mem-Uti   Temp   UEC       Power-Usage |\n" +
 		"| GPU  HIP-ID  OAM-ID  Partition-Mode | GFX-Uti    Fan               Mem-Usage |\n" +
@@ -934,9 +974,28 @@ func overview(r *request) (page, error) {
 		running = []obj{}
 	}
 	return page{
-		json: []obj{{{"version_info", obj{{"amd-smi", "fake-gpu mock"}, {"amdgpu version", driver}, {"rocm version", na}}},
+		json: []obj{{{"version_info", obj{{"amd-smi", toolVersion}, {"amdgpu version", driver}, {"rocm version", rocmVersion}}},
 			{"gpu_info_list", gpus}, {"processes", running}}},
 		tables: [][]obj{gpus},
 		text:   b.String(),
 	}, nil
+}
+
+// limit is the reason the card is held back: a hot card hits the thermal
+// limit, any other throttled one the power limit.
+func (c *card) limit() string {
+	switch {
+	case c.Status == fleet.Overheating:
+		return "socket_thermal"
+	case c.Throttled || c.Status == fleet.Throttling:
+		return "ppt"
+	}
+	return ""
+}
+
+func limitShare(c *card, reason string) any {
+	if c.limit() == reason {
+		return quantity{100, "%"}
+	}
+	return quantity{0, "%"}
 }

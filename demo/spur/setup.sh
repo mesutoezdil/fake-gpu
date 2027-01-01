@@ -5,10 +5,15 @@
 #
 # Options and environment are those of demo/setup.sh.
 set -euo pipefail
+case " $* " in *" -h "* | *" --help "*)
+    sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"
+    exit
+    ;;
+esac
 cd "$(dirname "${BASH_SOURCE[0]}")"
 export CLUSTER_NAME=${CLUSTER_NAME:-amd-spur}
 ../setup.sh --config "$PWD/config.yaml" "$@"
-case " $* " in *" --teardown "* | *" -h "* | *" --help "*) exit ;; esac
+case " $* " in *" --teardown "*) exit ;; esac
 context=kind-$CLUSTER_NAME
 # The operator offers Spur only the nodes with this label.
 kubectl --context "$context" label nodes --all --overwrite spur.amd.com/managed=true

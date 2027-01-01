@@ -3,6 +3,12 @@
 #
 #   demo/spur/run.sh [CONTEXT]      default kind-amd-spur
 set -euo pipefail
+case ${1:-} in
+-h | --help)
+    sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"
+    exit
+    ;;
+esac
 cd "$(dirname "${BASH_SOURCE[0]}")"
 context=${1:-kind-amd-spur}
 

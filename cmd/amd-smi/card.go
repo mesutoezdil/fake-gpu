@@ -26,12 +26,13 @@ type card struct {
 	slice int                       // partition of the physical card
 	node  int                       // KFD node, 0 when the tree does not tell
 	links map[int]map[string]uint64 // KFD io_links by the node they lead to
+	bad   error                     // what is wrong with the snapshot, if anything
 }
 
 const kfdNodes = "sys/class/kfd/kfd/topology/nodes"
 
 func load(dir string) ([]*card, error) {
-	gpus, err := smistate.Read(dir)
+	gpus, bad, err := smistate.ReadEach(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +47,11 @@ func load(dir string) ([]*card, error) {
 	cards := make([]*card, len(gpus))
 	partitions := map[string]int{}
 	for i, g := range gpus {
-		c := &card{GPU: g, root: root, slice: partitions[g.BDF]}
+		c := &card{GPU: g, root: root, slice: partitions[g.BDF], bad: bad[i]}
+		if c.bad != nil {
+			cards[i] = c
+			continue
+		}
 		partitions[g.BDF]++
 		if d, ok := nodes[g.RenderMinor]; ok {
 			node, _ := strconv.ParseUint(filepath.Base(d), 10, 31)
@@ -56,6 +61,20 @@ func load(dir string) ([]*card, error) {
 		cards[i] = c
 	}
 	return cards, nil
+}
+
+// unusable is why a command cannot be answered for the cards it is about: a
+// snapshot that does not parse, or, when the user named the GPU, a lost one.
+func unusable(cards []*card, named bool) error {
+	for _, c := range cards {
+		if c.bad != nil {
+			return failf(-1, "Unable to read the state of GPU %d: %v", c.Index, c.bad)
+		}
+		if named && c.Status == fleet.Crashed {
+			return failf(-3, "Can not find a device: GPU '%d' has crashed and is not responding", c.Index)
+		}
+	}
+	return nil
 }
 
 // readLinks are the io_links of a KFD node, by the node they lead to.

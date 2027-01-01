@@ -84,8 +84,8 @@ separates the halves.
 - The mode is fixed when the agent starts. The API refuses to change it with
   status 409.
 - The selector "Split into" of the console, available on whole cards, changes what
-  the console and the API list. Sysfs, SMI and the allocators keep the whole
-  cards.
+  the console, the API, the CDI spec, the nodes in `/dev` and `amd-smi` list.
+  Sysfs and the allocators keep the whole cards.
 - AMD SMI counts ECC errors per card, on its first half. An error injected into
   the second half shows up as an unhealthy first half in the exporter.
 

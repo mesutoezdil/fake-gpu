@@ -54,7 +54,7 @@ var shows = []show{
 		return []pair{{c.powerKind() + " Graphics Package Power (W)", decimal(c.PowerW)}}
 	}},
 	{opt{name: "showuse", short: 'u', help: "Load"}, "% time GPU is busy", func(c *card) []pair { return []pair{{"GPU use (%)", c.Util}} }},
-	{opt{name: "showmemuse", help: "Memory in use, in percent"}, "Current Memory Use", func(c *card) []pair {
+	{opt{name: "showmemuse", short: 'm', help: "Memory in use, in percent"}, "Current Memory Use", func(c *card) []pair {
 		return []pair{{"GPU Memory Allocated (VRAM%)", vramPercent(c)}, {"GPU Memory Read/Write Activity (%)", c.number(1, "mem_busy_percent")}}
 	}},
 	{opt{name: "showmeminfo", args: many, help: "Memory in use, in bytes: vram, vis_vram, gtt or all"}, "Memory Usage (Bytes)", nil},
@@ -79,6 +79,45 @@ var shows = []show{
 	{opt{name: "showretiredpages", help: "Pages out of use"}, "Pages Info", pagesIn("R")},
 	{opt{name: "showpendingpages", help: "Pages to be taken out"}, "Pages Info", pagesIn("P")},
 	{opt{name: "showunreservablepages", help: "Pages that could not be taken out"}, "Pages Info", pagesIn("F")},
+	{opt{name: "showclkfrq", short: 's', help: "Clock levels"}, "Supported clock frequencies", func(c *card) []pair {
+		var out []pair
+		for _, table := range []string{"sclk", "mclk"} {
+			mhz, at := c.clock(table)
+			for i, v := range mhz {
+				mark := ""
+				if i == at {
+					mark = " *"
+				}
+				out = append(out, pair{fmt.Sprintf("%s level %d", table, i), fmt.Sprintf("%dMhz%s", v, mark)})
+			}
+		}
+		if out == nil {
+			return []pair{{"Supported clock frequencies", na}}
+		}
+		return out
+	}},
+	{opt{name: "showbw", short: 'b', help: "PCIe bandwidth, which the mock has no counter for"}, "Measured PCIe Bandwidth", lacking("Estimated maximum PCIe bandwidth over the last second")},
+	{opt{name: "showprofile", short: 'l', help: "Power profiles, of which the mock has none"}, "Show Power Profiles", lacking("Available Power Profiles")},
+	{opt{name: "showsclkrange", help: "Range of the graphics clock"}, "Show Valid sclk Range", clockRange("sclk")},
+	{opt{name: "showmclkrange", help: "Range of the memory clock"}, "Show Valid mclk Range", clockRange("mclk")},
+	{opt{name: "showrasinfo", help: "Error counts"}, "RAS Info", func(c *card) []pair {
+		return []pair{{"Uncorrectable ECC errors", c.ECCErrors}, {"Correctable ECC errors", c.corrected()}}
+	}},
+	{opt{name: "showhw", help: "Hardware of the GPUs"}, "Hardware Info", func(c *card) []pair {
+		return []pair{{"NODE", c.nodeID()}, {"DID", hexID(known(c.DeviceID), 4)}, {"GUID", c.kfdID()}, {"GFX VER", c.target()},
+			{"VBIOS", na}, {"BUS", strings.ToUpper(c.BDF)}, {"PARTITION ID", c.slice}}
+	}},
+	{opt{name: "showfwinfo", help: "Firmware versions, of which the mock has none"}, "Firmware Information", lacking("Firmware version")},
+	{opt{name: "showpidgpus", args: some, help: "GPUs the processes run on"}, "GPUs Indexed by PID", func(c *card) []pair {
+		var out []pair
+		for _, p := range c.processes() {
+			out = append(out, pair{fmt.Sprintf("PID %d", p.pid), fmt.Sprintf("GPU %d", c.Index)})
+		}
+		if out == nil {
+			return []pair{{"PIDs", "No KFD PIDs currently running"}}
+		}
+		return out
+	}},
 	{opt{name: "showtoponuma", help: "NUMA nodes"}, "Numa Nodes", func(c *card) []pair {
 		node := c.number(1, "numa_node")
 		return []pair{{"(Topology) Numa Node", node}, {"(Topology) Numa Affinity", node}}
@@ -97,6 +136,16 @@ var lattices = []struct {
 	{opt{name: "showtopotype", help: "Type of the links"}, "Link Type between two GPUs", "Link type", 0, func(l link) any { return l.kind }},
 	{opt{name: "showtopoaccess", help: "Which GPUs reach each other directly"}, "Link accessibility between two GPUs", "Link accessibility", "True",
 		func(l link) any { return map[bool]string{true: "True", false: "False"}[l.direct] }},
+}
+
+func clockRange(table string) func(*card) []pair {
+	return func(c *card) []pair {
+		mhz, _ := c.clock(table)
+		if len(mhz) == 0 {
+			return []pair{{"Valid " + table + " range", na}}
+		}
+		return []pair{{"Valid " + table + " range", fmt.Sprintf("%dMhz - %dMhz", slices.Min(mhz), slices.Max(mhz))}}
+	}
 }
 
 func lacking(key string) func(*card) []pair {
@@ -158,6 +207,9 @@ func pagesIn(states ...string) func(*card) []pair {
 	}
 }
 
+// rocmSMIVersion is what ROCm 10.2 ships.
+const rocmSMIVersion = "4.0.0+fake-gpu"
+
 var heaps = []string{"vram", "vis_vram", "gtt"}
 
 func rocmSMI(dir string, args []string, out io.Writer) error {
@@ -168,6 +220,8 @@ func rocmSMI(dir string, args []string, out io.Writer) error {
 		{name: "showpids", args: some, help: "Processes on the GPUs"},
 		{name: "showtopo", help: "All about the links"},
 		{name: "version", short: 'V', help: "Version of this tool"},
+		{name: "showverbose", help: "Accepted: the output is always the same"},
+		{name: "resetclocks", short: 'r', help: "Accepted: the mock has no clocks to reset"},
 		{name: "json", help: "Print JSON"},
 		{name: "csv", help: "Print CSV"},
 		{name: "loglevel", args: one, help: "Accepted and ignored"},
@@ -199,9 +253,9 @@ func rocmSMI(dir string, args []string, out io.Writer) error {
 		return describe(out, opts)
 	}
 	if has("version") {
-		log.system = obj{{"ROCM-SMI version", "fake-gpu mock"}}
+		log.system = obj{{"ROCM-SMI version", rocmSMIVersion}}
 		if format == "" {
-			_, err := fmt.Fprintln(out, "ROCM-SMI version: fake-gpu mock")
+			_, err := fmt.Fprintln(out, "ROCM-SMI version: "+rocmSMIVersion)
 			return err
 		}
 		return log.flush()
@@ -223,10 +277,20 @@ func rocmSMI(dir string, args []string, out io.Writer) error {
 			}
 		}
 	}
+	if len(node) == 0 {
+		return errors.New(noGPUs)
+	}
+	if err := unusable(cards, has("device")); err != nil {
+		return err
+	}
 	asked := func(o opt) bool {
 		return has("showallinfo") || has(o.name) || has("showtopo") && strings.HasPrefix(o.name, "showtopo")
 	}
-	anything := has("showallinfo") || slices.ContainsFunc(opts, func(o opt) bool { return strings.HasPrefix(o.name, "show") && has(o.name) })
+	anything := has("showallinfo") || slices.ContainsFunc(opts, func(o opt) bool { return strings.HasPrefix(o.name, "show") && o.name != "showverbose" && has(o.name) })
+	if !anything && has("resetclocks") {
+		_, err := fmt.Fprintln(out, "Clocks are not reset: fake-gpu has no hardware to change")
+		return err
+	}
 	if !anything {
 		if format != "" {
 			return errors.New("the concise view has no JSON or CSV, add a --show option")
@@ -309,6 +373,13 @@ func rocmSMI(dir string, args []string, out io.Writer) error {
 		log.pids(node)
 	}
 	log.spacer(" End of ROCm SMI Log ")
+	if format == "json" && len(log.system) == 0 {
+		driver := any(na)
+		if len(node) > 0 {
+			driver = node[0].driver()
+		}
+		log.global("Driver version", driver, "")
+	}
 	return log.flush()
 }
 

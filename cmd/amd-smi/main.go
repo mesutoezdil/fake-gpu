@@ -7,8 +7,10 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,6 +45,10 @@ func run(args []string, out, errOut io.Writer) int {
 	format := ""
 	for _, a := range args[1:] {
 		if a = strings.ToLower(a); a == "--json" || a == "--csv" {
+			if format != "" && format != a[2:] {
+				format = "" // the error about both is plain text
+				break
+			}
 			format = a[2:]
 		}
 	}
@@ -63,6 +69,9 @@ func run(args []string, out, errOut io.Writer) int {
 	}
 	return 1
 }
+
+// noGPUs is what the real tool says when it finds no device.
+const noGPUs = "Unable to detect any GPU devices, check amdgpu version and module status (sudo modprobe amdgpu)"
 
 // command is one amd-smi subcommand.
 type command struct {
@@ -118,13 +127,42 @@ var watchOptions = []opt{
 // writes are commands of the real tool that change or follow the driver.
 var writes = []string{"set", "reset", "event", "profile", "ras"}
 
+// commandFirst moves the options that may come before the command, as
+// "amd-smi --json static" has them, behind it.
+func commandFirst(args []string) []string {
+	var before []string
+	i := 0
+	for ; i < len(args); i++ {
+		name, _, glued := strings.Cut(strings.ToLower(args[i]), "=")
+		if name != "--json" && name != "--csv" && name != "--file" && name != "--loglevel" {
+			break
+		}
+		before = append(before, args[i])
+		if (name == "--file" || name == "--loglevel") && !glued && i+1 < len(args) {
+			i++
+			before = append(before, args[i])
+		}
+	}
+	if i < len(args) && !strings.HasPrefix(args[i], "-") {
+		return slices.Concat(args[i:i+1], before, args[i+1:])
+	}
+	return slices.Concat(before, args[i:])
+}
+
 func amdSMI(dir string, args []string, out, errOut io.Writer) error {
 	name := "default"
-	if len(args) > 0 && args[0] != "--json" && args[0] != "--csv" {
-		name, args = strings.ToLower(args[0]), args[1:]
+	args = commandFirst(args)
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") || len(args) > 0 && slices.Contains([]string{"-h", "--help", "-V", "--version"}, args[0]) {
+		name, args = args[0], args[1:]
+		if !strings.HasPrefix(name, "-") {
+			name = strings.ToLower(name)
+		}
 	}
-	if name == "-h" || name == "--help" {
+	switch name {
+	case "-h", "--help":
 		return usage(out)
+	case "-V", "--version":
+		name = "version"
 	}
 	if slices.Contains(writes, name) {
 		return failf(-7, "Command '%s' is not supported on the system. Run '--help' for more info.", name)
@@ -164,11 +202,25 @@ func amdSMI(dir string, args []string, out, errOut io.Writer) error {
 	}
 	refresh := func() error {
 		// The version is worth printing without a running agent.
-		if r.node, err = load(dir); err != nil && cmd.name != "version" {
-			return fmt.Errorf("no mock GPU state in %s: %w", dir, err)
+		if r.node, err = load(dir); cmd.name == "version" {
+			r.cards = r.node
+			return nil
+		} else if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return failf(-1, "%s", noGPUs)
+			}
+			return failf(-1, "Unable to read the mock GPU state in %s: %v", dir, err)
 		}
-		r.cards, err = pick(r.node, set["gpu"], name)
-		return err
+		if len(r.node) == 0 {
+			return failf(-1, "%s", noGPUs)
+		}
+		if r.cards, err = pick(r.node, set["gpu"], name); err != nil {
+			return err
+		}
+		if cmd.name == "list" || cmd.name == "default" {
+			return unusable(r.cards, false)
+		}
+		return unusable(r.cards, len(set["gpu"]) > 0)
 	}
 	if err := refresh(); err != nil {
 		return err

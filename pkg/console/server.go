@@ -12,11 +12,14 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
+	"github.com/mesutoezdil/fake-gpu/pkg/smistate"
 	"github.com/mesutoezdil/fake-gpu/pkg/sysfs"
 )
 
@@ -287,6 +290,10 @@ func (s *Server) apply(g *fleet.GPU) error {
 	if s.tree == nil {
 		return nil
 	}
+	if g.Virtual() {
+		// A partition is display state for the tree, but the tools show it.
+		return smistate.Write(filepath.Join(s.tree.Root(), "smi"), g)
+	}
 	return s.tree.Apply(g)
 }
 
@@ -313,7 +320,8 @@ func (s *Server) gpu(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "a GPU is a number, as in /api/gpus/0", http.StatusBadRequest)
 		return
 	}
-	if r.Method != http.MethodPatch && r.Method != http.MethodPut {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodPost:
 		g, ok := s.fleet.Get(i)
 		if !ok {
 			fail(w, fleet.ErrNotFound)
@@ -321,10 +329,25 @@ func (s *Server) gpu(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, g)
 		return
+	case http.MethodPatch, http.MethodPut:
+	default:
+		w.Header().Set("Allow", "GET, HEAD, POST, PUT, PATCH")
+		http.Error(w, r.Method+" is not allowed on a GPU", http.StatusMethodNotAllowed)
+		return
 	}
 	var patch json.RawMessage
 	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
 		fail(w, fmt.Errorf("the body is not JSON: %w", err))
+		return
+	}
+	current, ok := s.fleet.Get(i)
+	if !ok {
+		fail(w, fleet.ErrNotFound)
+		return
+	}
+	patch, err = checkPatch(current, patch)
+	if err != nil {
+		fail(w, err)
 		return
 	}
 	g, err := s.fleet.Patch(i, patch)
@@ -341,6 +364,56 @@ func (s *Server) gpu(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, g)
+}
+
+// patchable lists the JSON names of a GPU.
+var patchable = func() map[string]bool {
+	names := map[string]bool{}
+	t := reflect.TypeFor[fleet.GPU]()
+	for i := range t.NumField() {
+		if name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ","); name != "" && name != "-" {
+			names[name] = true
+		}
+	}
+	return names
+}()
+
+// checkPatch refuses what fleet.Patch would take without complaint: a name
+// it does not know, a null, a rename, a status change that skips the fault
+// actions, and a change to a crashed GPU.
+func checkPatch(current fleet.GPU, patch json.RawMessage) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(patch, &fields); err != nil || fields == nil {
+		return nil, errors.New("the body must be a JSON object such as {\"temperature_c\": 70}")
+	}
+	for name, value := range fields {
+		switch {
+		case !patchable[name]:
+			return nil, fmt.Errorf("unknown field %q", name)
+		case string(value) == "null":
+			return nil, fmt.Errorf("%s cannot be null", name)
+		}
+	}
+	if raw, ok := fields["name"]; ok && !sameValue(raw, current.Name) {
+		return nil, errors.New("name is read-only, like the other identity fields")
+	}
+	if raw, ok := fields["status"]; ok && !sameValue(raw, string(current.Status)) {
+		return nil, errors.New("status changes through /api/actions/ACTION?gpu=N, not through a patch")
+	}
+	if current.Status == fleet.Crashed && len(fields) > 0 {
+		return nil, fleet.ErrCrashed
+	}
+	// The UUID the API shows is the tools' form of the fleet's own.
+	if raw, ok := fields["uuid"]; ok && sameValue(raw, smistate.UUID(current.UUID)) {
+		delete(fields, "uuid")
+		return json.Marshal(fields)
+	}
+	return patch, nil
+}
+
+func sameValue(raw json.RawMessage, current string) bool {
+	var v string
+	return json.Unmarshal(raw, &v) == nil && v == current
 }
 
 func (s *Server) system(w http.ResponseWriter, _ *http.Request) {
@@ -465,6 +538,22 @@ func (s *Server) setPartition(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		// The tools read the partitions as the API lists them.
+		shown, _ := s.fleet.All()
+		if err := smistate.Sync(filepath.Join(s.tree.Root(), "smi"), shown); err != nil {
+			http.Error(w, "state sync failed: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if s.OnProfile != nil {
+			split, err := profile.Split(s.tree.Profile(), m.Name, m.Slices)
+			if err == nil {
+				err = s.OnProfile(split)
+			}
+			if err != nil {
+				http.Error(w, "CDI sync failed: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
 	}
 	log.Printf("compute partition set to %s (%d per GPU)", m.Name, m.Slices)
 	gpus, sys := s.fleet.All()
@@ -534,7 +623,29 @@ func (s *Server) console(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(page))
 }
 
+// canonical gives a GPU the UUID the SMI library and amd-smi report for it,
+// so the API and the tools name a card alike.
+func canonical(g *fleet.GPU) { g.UUID = smistate.UUID(g.UUID) }
+
 func writeJSON(w http.ResponseWriter, v any) {
+	switch x := v.(type) {
+	case fleet.GPU:
+		canonical(&x)
+		v = x
+	case []fleet.GPU:
+		x = append([]fleet.GPU(nil), x...)
+		for i := range x {
+			canonical(&x[i])
+		}
+		v = x
+	case map[string]any:
+		if gpus, ok := x["gpus"].([]fleet.GPU); ok {
+			x["gpus"] = append([]fleet.GPU(nil), gpus...)
+			for i := range x["gpus"].([]fleet.GPU) {
+				canonical(&x["gpus"].([]fleet.GPU)[i])
+			}
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
 }
