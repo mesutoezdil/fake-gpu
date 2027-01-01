@@ -2,7 +2,7 @@
 # cluster where fake-gpu supplies the GPUs. That chart hard-codes the host's
 # /sys, so pipe the render through sys-remap.sh.
 image:
-  tag: v1.0.0
+  tag: v1.0.1
 kubeletPlugin:
   nodeSelector:
     fake-gpu.amd.com/type: sgpu

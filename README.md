@@ -67,7 +67,7 @@ kind load docker-image fake-gpu:dev --name fake-gpu
 
 helm install fake-gpu charts/fake-gpu -n fake-gpu --create-namespace \
     --set image.repository=fake-gpu --set image.tag=dev --set image.pullPolicy=Never \
-    --set dra.image.repository=docker.io/rocm/k8s-gpu-dra-driver --set dra.image.tag=v1.0.0 \
+    --set dra.image.repository=docker.io/rocm/k8s-gpu-dra-driver --set dra.image.tag=v1.0.1 \
     --set monitoring.enabled=false --set metricsExporter.enabled=false
 ```
 

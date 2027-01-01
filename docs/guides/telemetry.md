@@ -1,6 +1,6 @@
 # Telemetry
 
-AMD's metrics exporter v1.5.2 and the GPU Agent inside it run unmodified. The
+AMD's metrics exporter v1.5.4 and the GPU Agent inside it run unmodified. The
 agent process asks `libamd_smi.so` about the cards, and the library is the part
 that is replaced: it answers from the state of the mock.
 
@@ -38,7 +38,7 @@ kubectl -n fake-gpu port-forward svc/fake-gpu-prometheus 9090:9090
 
 ## Metrics
 
-The exporter v1.5.2 publishes these for every card:
+The exporter v1.5.4 publishes these for every card:
 
 | Metric | Meaning |
 | --- | --- |

@@ -38,7 +38,7 @@ tell one GPU from another and keeps offering all of them.
 
 ## With DRA
 
-AMD's DRA driver v1.0.0 does not act on GPU health. The metrics change as in
+AMD's DRA driver v1.0.1 does not act on GPU health. The metrics change as in
 the table, while a GPU with an ECC error, or a crashed one, stays in the
 ResourceSlice, where the scheduler can still pick it.
 

@@ -61,7 +61,7 @@ dra:
   mockSysPath: /var/lib/fake-gpu/sys
   image:
     repository: ghcr.io/mesutoezdil/amd-gpu-dra-driver
-    tag: v1.0.0-fake.1
+    tag: v1.0.1-fake.1
     pullPolicy: IfNotPresent
   kubeletPlugin:
     nodeSelector: {}
@@ -78,7 +78,7 @@ devicePlugin:
 # are healthy enough to schedule.
 metricsExporter:
   enabled: true
-  image: ghcr.io/mesutoezdil/amd-device-metrics-exporter:v1.5.2-fake.4
+  image: ghcr.io/mesutoezdil/amd-device-metrics-exporter:v1.5.4-fake.1
   imagePullPolicy: IfNotPresent
   # Raise it where the exporter runs under emulation.
   readinessTimeoutSeconds: 5

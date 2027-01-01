@@ -198,7 +198,7 @@ def fault(k, args):
             wait(f'allocatable went from {before} to {before - 1}', lambda: k.capacity() == before - 1, start=start)
             k.show_capacity()
         else:
-            why = ("AMD's DRA driver v1.0.0 does not act on GPU health" if k.allocator == 'dra'
+            why = ("AMD's DRA driver v1.0.1 does not act on GPU health" if k.allocator == 'dra'
                    else "AMD's exporter does not count this one as an unhealthy GPU")
             print(f'  The scheduler still has {k.capacity()} GPUs: {why}.')
         k.agent('fakegpuctl', 'list')

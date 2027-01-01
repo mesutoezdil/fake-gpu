@@ -1,10 +1,10 @@
 # amdsmi.h
 
 `amdsmi.h` is AMD's file, unmodified, under the MIT license in its first lines.
-It comes from https://github.com/ROCm/gpu-agent, tag `v1.5.2`, commit
-`4ce653089c09ae9be2503425d63d3e4452992813`, path
+It comes from https://github.com/ROCm/gpu-agent, tag `v1.5.4`, commit
+`49050ccfc6cdeff3e2834965a2cbb8f4e7a946db`, path
 `sw/nic/third-party/rocm/amd_smi_lib/include/amd_smi/amdsmi.h`, and has the
-SHA-256 `6179a07d1fd4a9aa709ed06241f76bb8f8835565e4ad5ef81b57917e1232b714`.
+SHA-256 `62c67e2e721ee51ca07d98f1a5cedcf6d099db1024f9271006be7293b6424ac9`.
 
 The tag has to match the GPU Agent in `deploy/metrics-exporter/Dockerfile`: the
 agent is built against this header, and the structures change between releases.
