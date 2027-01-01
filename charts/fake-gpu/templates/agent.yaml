@@ -53,6 +53,9 @@ spec:
             - --device-backend=cuse
             - --cuse-host-dev=/host-dev
             {{- end }}
+            {{- if .Values.keepRealNodes }}
+            - --keep-real-nodes
+            {{- end }}
             {{- if .Values.kernelLog.enabled }}
             - --kernel-log=/dev/kmsg
             {{- end }}

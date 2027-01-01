@@ -96,6 +96,9 @@
         }
       }
     },
+    "keepRealNodes": {
+      "type": "boolean"
+    },
     "kernelLog": {
       "type": "object",
       "additionalProperties": false,
@@ -148,6 +151,9 @@
       "properties": {
         "enabled": {
           "type": "boolean"
+        },
+        "featureGates": {
+          "type": "object"
         },
         "nameOverride": {
           "type": "string"

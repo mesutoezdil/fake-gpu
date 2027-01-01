@@ -42,6 +42,8 @@ if [ "$published" = 1 ]; then FAKE_GPU_CHART=oci://$IMAGE_REGISTRY/fake-gpu; fi
 # What the suite installs, and the images that takes.
 images=(node mock)
 values=()
+# A runner with a display adapter owns one of the card numbers the mock uses.
+if compgen -G '/dev/dri/card*' >/dev/null; then values+=(--set keepRealNodes=true); fi
 exporter=true # chart default: AMD exporter, Prometheus and Grafana
 case $suite in
     allocation | demo) ;;
@@ -248,6 +250,7 @@ case $suite in
         if [ "$allocator" = device-plugin ]; then
             sed -e '/^dra:/{n;s/true/false/;}' -e '/^devicePlugin:/{n;s/false/true/;}' demo/config.yaml > "$config"
         fi
+        if compgen -G '/dev/dri/card*' >/dev/null; then printf 'keepRealNodes: true\n' >> "$config"; fi
         section "Set the demo up"
         if [ "$published" = 1 ]; then
             KIND_NODE_REGISTRY_AUTH=1 demo/setup.sh --config "$config"

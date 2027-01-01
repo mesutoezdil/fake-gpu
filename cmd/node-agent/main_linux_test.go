@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -85,7 +86,7 @@ func TestRestartDropsStaleNodes(t *testing.T) {
 	}
 }
 
-func TestMknodKeepsRealDevices(t *testing.T) {
+func TestMknodRefusesRealDevices(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("mknod needs root")
 	}
@@ -97,8 +98,9 @@ func TestMknodKeepsRealDevices(t *testing.T) {
 		if err := unix.Mknod(path, unix.S_IFCHR|0o600, int(unix.Mkdev(1, 3))); err != nil {
 			t.Fatal(err)
 		}
-		if err := mknod(path, 226, 128); err != nil {
-			t.Fatal(err)
+		err := mknod(path, 226, 128)
+		if errors.Is(err, errRealDevice) != kept || (err != nil) != kept {
+			t.Fatalf("%s: mknod error %v, want a real device error: %v", name, err, kept)
 		}
 		var st unix.Stat_t
 		if err := unix.Stat(path, &st); err != nil {

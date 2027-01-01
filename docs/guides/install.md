@@ -95,8 +95,12 @@ lists the ones you change most.
 | `devicePlugin.image` | `docker.io/rocm/k8s-device-plugin:1.31.0.12` | The device plugin image |
 | `devicePlugin.namespace` | `kube-system` | Where the device plugin runs, see [device plugin](device-plugin.md) |
 
-Leave the chart off nodes with a real AMD GPU. The agent replaces `/dev/kfd` and
-the nodes in `/dev/dri` that have the numbers of its cards.
+Leave the chart off nodes with a GPU. The agent creates `/dev/kfd` and the nodes
+in `/dev/dri` that have the numbers of its cards. If a real device of any
+vendor, an NVIDIA card as much as an AMD one, already owns one of them, the
+agent stops with an error and leaves that node alone, because a pod given the
+fake card would get the real one. `keepRealNodes=true` makes it keep that node
+and go on, which suits a display adapter that no pod asks for.
 
 ## Change the cards
 

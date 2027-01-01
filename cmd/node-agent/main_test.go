@@ -162,3 +162,15 @@ func TestWarnExposed(t *testing.T) {
 		t.Fatalf("an open API did not warn: %q", logged.String())
 	}
 }
+
+func TestDeviceNodesStopOnRealDevice(t *testing.T) {
+	p, err := profile.Load("../../profiles/mi210.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func(f func(string) bool) { realNode = f }(realNode)
+	realNode = func(string) bool { return true }
+	if err := deviceNodes(p, nil, t.TempDir()); !errors.Is(err, errRealDevice) {
+		t.Fatalf("deviceNodes = %v, want errRealDevice", err)
+	}
+}
