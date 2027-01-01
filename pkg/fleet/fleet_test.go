@@ -353,7 +353,7 @@ func TestTrays(t *testing.T) {
 	if TraySize(4) != 4 || TraySize(8) != 8 || TraySize(16) != 8 {
 		t.Fatal("tray size")
 	}
-	if Splittable("AMD Instinct MI300X") || !Splittable("AMD Instinct MI210") {
+	if Splittable("AMD Instinct MI300X") || Splittable("AMD Instinct MI250X") || !Splittable("AMD Instinct MI210") {
 		t.Fatal("OAM baseboards cannot be split")
 	}
 }
@@ -384,6 +384,47 @@ func TestModes(t *testing.T) {
 	empty.SetMode("CPX")
 	if gpus, _ := empty.All(); len(gpus) != 0 || len(empty.Trays()) != 0 {
 		t.Fatal("an empty fleet grew entries")
+	}
+}
+
+// A mode shares out the card: the partitions add up to it, follow the startup
+// partitioning in memory mode and render minors, and keep the socket's power cap.
+func TestModesSplitTheCard(t *testing.T) {
+	for slug, p := range profiles(t).Profiles {
+		f := New(p, slug)
+		for _, m := range f.Modes() {
+			f.SetMode(m.Name)
+			gpus, _ := f.All()
+			whole := FromProfile(p, slug)
+			for c := range whole {
+				var cus uint32
+				for _, g := range gpus[c*m.Slices : (c+1)*m.Slices] {
+					cus += g.ComputeUnits
+					if g.PowerCapW != whole[c].PowerCapW || g.PCIeGen != p.Card.PCIe.Gen {
+						t.Errorf("%s %s: cap %d gen %d", slug, m.Name, g.PowerCapW, g.PCIeGen)
+					}
+					if m.Slices > 1 && g.RenderMinor != 128+g.Index {
+						t.Errorf("%s %s gpu%d: render minor %d", slug, m.Name, g.Index, g.RenderMinor)
+					}
+				}
+				if cus != p.Card.Compute.CUs {
+					t.Errorf("%s %s: %d CUs in card %d, want %d", slug, m.Name, cus, c, p.Card.Compute.CUs)
+				}
+			}
+		}
+	}
+	f, p := mi300x(t)
+	dpx, err := profile.Partition(p, "DPX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.SetMode("DPX")
+	if g, _ := f.Get(1); g.MemoryPartition != dpx.Card.Partition.Memory || g.MemoryPartition != "NPS2" {
+		t.Errorf("DPX memory mode %s, want %s", g.MemoryPartition, dpx.Card.Partition.Memory)
+	}
+	f.SetMode("CPX")
+	if g, _ := f.Get(1); g.MemoryPartition != p.Card.Partition.Memory {
+		t.Errorf("CPX memory mode %s", g.MemoryPartition)
 	}
 }
 

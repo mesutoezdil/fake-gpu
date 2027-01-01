@@ -257,7 +257,7 @@ static void sensors(void) {
   EQ(power.socket_power, 321);
   EQ(power.current_socket_power, 321);
   EQ(power.average_socket_power, UINT32_MAX);
-  EQ(power.power_limit, 375000000);
+  EQ(power.power_limit, 750000000);
   uint32_t count = 0, index[2] = {9, 9};
   amdsmi_power_cap_type_t type[2];
   amdsmi_power_cap_info_t cap;
@@ -265,7 +265,7 @@ static void sensors(void) {
   EQ(count, 1);
   EQ(type[0], AMDSMI_POWER_CAP_TYPE_PPT0);
   OK(amdsmi_get_power_cap_info(gpu[1], index[0], &cap));
-  EQ(cap.power_cap, 375000000);
+  EQ(cap.power_cap, 750000000);
 
   amdsmi_clk_info_t clock;
   OK(amdsmi_get_clock_info(gpu[1], AMDSMI_CLK_TYPE_GFX, &clock));
@@ -279,8 +279,9 @@ static void sensors(void) {
 
   amdsmi_pcie_info_t pcie;
   OK(amdsmi_get_pcie_info(gpu[1], &pcie));
-  EQ(pcie.pcie_static.max_pcie_speed, 32000);
-  EQ(pcie.pcie_metric.pcie_speed, 32000);
+  EQ(pcie.pcie_static.max_pcie_speed, 16000);
+  EQ(pcie.pcie_metric.pcie_speed, 16000);
+  EQ(pcie.pcie_static.pcie_interface_version, 4);
 
   amdsmi_engine_usage_t usage;
   OK(amdsmi_get_gpu_activity(gpu[1], &usage));

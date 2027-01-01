@@ -139,6 +139,7 @@ func TestSnapshotsMatchTheLibraryFixture(t *testing.T) {
 			Thermal:   profile.Thermal{Edge: 49},
 			Clocks:    profile.Clocks{GFXMin: 500, GFX: 600, GFXMax: 2100, MemMin: 900, Mem: 1300, MemMax: 1300},
 			Partition: profile.Modes{Compute: "SPX", Memory: "NPS1"},
+			PCIe:      profile.PCIe{Gen: 4, MaxGen: 4, Width: 16, MaxWidth: 16},
 		},
 		XGMI: profile.XGMI{Hive: "0x11"},
 		Devices: []profile.Device{

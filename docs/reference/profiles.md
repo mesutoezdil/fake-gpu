@@ -51,14 +51,19 @@ memory, and the number of xGMI SDMA engines of the MI300A, MI350X and MI355X.
 PCI addresses, NUMA nodes, serial numbers and unique IDs are invented. They are
 the same in every installation.
 
-`amd-smi` and the SMI library report PCIe Gen5 for every card, also for the MI210
-and MI250X; sysfs has the right generation.
+`amd-smi`, the SMI library and sysfs all report the PCIe generation of the
+profile: Gen4 for the MI210 and MI250X, Gen5 for the others.
+
+The simulated host has 128 cores and 512 GiB of memory, shared evenly by its NUMA
+nodes, and each card's GTT size is half of that. The MI300A is the exception: every
+APU has its own 24 cores, 96 in all.
 
 ## Partition modes
 
 Only `mi300x` can start partitioned, in [DPX](../guides/partition-allocation.md).
 Sysfs lists the modes each model has on real hardware: SPX, TPX and CPX for the
-MI300A, SPX, DPX, QPX and CPX for the later ones, none for MI210 and MI250X.
+MI300A, SPX, DPX, QPX and CPX for the later ones, none for MI210 and MI250X. A partitioned card keeps the power cap of the socket,
+and lists only the memory modes its compute mode allows: NPS1 and NPS2 in DPX.
 
 ## Copy your own card
 
