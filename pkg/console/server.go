@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
@@ -23,19 +24,37 @@ import (
 	"github.com/mesutoezdil/fake-gpu/pkg/sysfs"
 )
 
+const (
+	// DefaultLeaseTTL is how long a workload lease lives without a renewal.
+	DefaultLeaseTTL = 30 * time.Second
+	// MaxLeaseID is the longest lease ID the API takes.
+	MaxLeaseID = 128
+	// MaxLeasesPerGPU bounds the workloads one card holds at once.
+	MaxLeasesPerGPU = 64
+)
+
+type lease struct {
+	util, mem int
+	expires   time.Time
+}
+
 // Server is the API of one node. Its tree may be nil, then only the fleet
 // changes.
 type Server struct {
 	fleet     *fleet.Fleet
 	tree      *sysfs.Tree
 	mux       *http.ServeMux
-	workloads map[int]map[string][2]int
+	workloads map[int]map[string]*lease
+	now       func() time.Time
+	// LeaseTTL is how long a workload lasts without a renewal. A client that
+	// dies without ending its lease frees the card after this long.
+	LeaseTTL  time.Duration
 	OnProfile func(*profile.Profile) error
 }
 
 // New wires the routes.
 func New(f *fleet.Fleet, t *sysfs.Tree) *Server {
-	s := &Server{fleet: f, tree: t, mux: http.NewServeMux(), workloads: map[int]map[string][2]int{}}
+	s := &Server{fleet: f, tree: t, mux: http.NewServeMux(), workloads: map[int]map[string]*lease{}, now: time.Now, LeaseTTL: DefaultLeaseTTL}
 	reads := map[string]http.HandlerFunc{
 		"/api/gpus":         s.gpus,
 		"/api/gpus/":        s.gpu,
@@ -69,6 +88,7 @@ func New(f *fleet.Fleet, t *sysfs.Tree) *Server {
 		"/api/actions/xgmi-down":    fault(fleet.XGMIDown, func(i int, _ args) (fleet.GPU, error) { return f.XGMIDown(i) }),
 		"/api/workloads/start":      s.workload,
 		"/api/workloads/idle":       s.workload,
+		"/api/workloads/renew":      s.workload,
 		"/api/profiles/switch":      s.fixed(s.switchProfile),
 		"/api/profiles/switch-tray": s.fixed(s.switchTray),
 		"/api/partitions/set":       s.fixed(s.setPartition),
@@ -89,9 +109,24 @@ func (s *Server) workload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "?gpu=N&lease=ID required", http.StatusBadRequest)
 		return
 	}
+	if len(id) > MaxLeaseID {
+		http.Error(w, fmt.Sprintf("lease must be at most %d bytes", MaxLeaseID), http.StatusBadRequest)
+		return
+	}
+	if strings.HasSuffix(r.URL.Path, "/renew") {
+		l := s.workloads[i][id]
+		if l == nil {
+			http.Error(w, "no such lease; it ended or expired", http.StatusNotFound)
+			return
+		}
+		l.expires = s.now().Add(s.LeaseTTL)
+		g, _ := s.fleet.Get(i)
+		writeJSON(w, g)
+		return
+	}
 	loads := s.workloads[i]
 	if loads == nil {
-		loads = map[string][2]int{}
+		loads = map[string]*lease{}
 	}
 	if strings.HasSuffix(r.URL.Path, "/start") {
 		a, err := parse(r, util, mem)
@@ -99,7 +134,11 @@ func (s *Server) workload(w http.ResponseWriter, r *http.Request) {
 			fail(w, err)
 			return
 		}
-		loads[id] = [2]int{a["util"], a["mem"]}
+		if _, renewal := loads[id]; !renewal && len(loads) >= MaxLeasesPerGPU {
+			http.Error(w, fmt.Sprintf("GPU %d already holds %d workloads", i, MaxLeasesPerGPU), http.StatusTooManyRequests)
+			return
+		}
+		loads[id] = &lease{a["util"], a["mem"], s.now().Add(s.LeaseTTL)}
 	} else {
 		if _, present := loads[id]; !present {
 			// A recovery, crash or switch already ended this workload,
@@ -115,7 +154,7 @@ func (s *Server) workload(w http.ResponseWriter, r *http.Request) {
 	}
 	util, mem := 0, 0
 	for _, load := range loads {
-		util, mem = max(util, load[0]), max(mem, load[1])
+		util, mem = max(util, load.util), max(mem, load.mem)
 	}
 	g, err := s.fleet.Get(i)
 	if !err {
@@ -161,6 +200,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
+	s.fleet.Serialize(s.expire)
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -336,8 +376,13 @@ func (s *Server) gpu(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var patch json.RawMessage
-	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(&patch); err != nil {
 		fail(w, fmt.Errorf("the body is not JSON: %w", err))
+		return
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		fail(w, errors.New("the body has data after the JSON object"))
 		return
 	}
 	current, ok := s.fleet.Get(i)
@@ -648,4 +693,46 @@ func writeJSON(w http.ResponseWriter, v any) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
+}
+
+// Expire ends the leases nobody renewed, and idles their cards. The agent
+// calls it on a timer; every request calls it too.
+func (s *Server) Expire() { s.fleet.Serialize(s.expire) }
+
+func (s *Server) expire() {
+	now := s.now()
+	for i, loads := range s.workloads {
+		var ended bool
+		for id, l := range loads {
+			if !now.Before(l.expires) {
+				delete(loads, id)
+				ended = true
+			}
+		}
+		if !ended {
+			continue
+		}
+		g, ok := s.fleet.Get(i)
+		if !ok || g.Status == fleet.Crashed {
+			delete(s.workloads, i)
+			continue
+		}
+		var err error
+		if len(loads) == 0 {
+			delete(s.workloads, i)
+			g, err = s.fleet.Unload(i)
+		} else {
+			util, mem := 0, 0
+			for _, l := range loads {
+				util, mem = max(util, l.util), max(mem, l.mem)
+			}
+			g, err = s.fleet.Busy(i, util, mem)
+		}
+		if err == nil {
+			err = s.apply(&g)
+		}
+		if err != nil {
+			log.Printf("warning: expiring a workload of GPU %d: %v", i, err)
+		}
+	}
 }

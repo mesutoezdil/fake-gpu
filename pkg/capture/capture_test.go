@@ -1,10 +1,12 @@
 package capture
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,6 +14,12 @@ import (
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 	"github.com/mesutoezdil/fake-gpu/pkg/sysfs"
 )
+
+func sortedLinks(links []profile.XGMILink) []profile.XGMILink {
+	out := slices.Clone(links)
+	slices.SortFunc(out, func(a, b profile.XGMILink) int { return cmp.Or(cmp.Compare(a.A, b.A), cmp.Compare(a.B, b.B)) })
+	return out
+}
 
 // The renderer writes what amdgpu exposes, so capturing a rendered tree has
 // to give back the profile's hardware description.
@@ -72,6 +80,28 @@ func TestCaptureRoundTrip(t *testing.T) {
 				gotID, _ := profile.ParseID(d.UniqueID)
 				if wantID != gotID {
 					t.Fatalf("--keep-ids lost the unique ID of device %d", i)
+				}
+			}
+			if got.XGMI.GPUsPerHive != want.XGMI.GPUsPerHive || !reflect.DeepEqual(sortedLinks(got.XGMI.Links), sortedLinks(want.XGMI.Links)) {
+				t.Fatalf("hives of %d with links %v, want %d with %v", got.XGMI.GPUsPerHive, got.XGMI.Links, want.XGMI.GPUsPerHive, want.XGMI.Links)
+			}
+			for i, d := range want.Devices {
+				wantPeers, gotPeers := map[string]bool{}, map[string]bool{}
+				for _, peer := range want.Peers(d) {
+					wantPeers[peer.BDF] = true
+				}
+				for _, peer := range got.Peers(got.Devices[i]) {
+					gotPeers[peer.BDF] = true
+				}
+				if !reflect.DeepEqual(wantPeers, gotPeers) {
+					t.Fatalf("device %d peers %v, want %v", i, gotPeers, wantPeers)
+				}
+				for j, o := range want.Devices {
+					wl, wh := want.XGMIRoute(d, o)
+					gl, gh := got.XGMIRoute(got.Devices[i], got.Devices[j])
+					if wl != gl || wh != gh {
+						t.Fatalf("route %d to %d: %d links %d hops, want %d and %d", i, j, gl, gh, wl, wh)
+					}
 				}
 			}
 			hive, _ := profile.ParseID(want.XGMI.Hive)

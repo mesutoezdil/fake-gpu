@@ -13,13 +13,14 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // runExec runs a command and keeps one card busy for exactly as long as it
 // runs, so work that really happens on the CPU (a HIP-CPU build of a kernel,
 // a stand-in for a training job) shows up as GPU load. It returns the
 // command's exit code.
-func runExec(client *http.Client, api string, index int, opts, command []string, errOut io.Writer) (code int) {
+func runExec(client *http.Client, api string, index int, heartbeat time.Duration, opts, command []string, errOut io.Writer) (code int) {
 	query := url.Values{"gpu": {strconv.Itoa(index)}}
 	lease := make([]byte, 16)
 	if _, err := rand.Read(lease); err != nil {
@@ -70,6 +71,23 @@ func runExec(client *http.Client, api string, index int, opts, command []string,
 	}
 	done := make(chan struct{})
 	defer close(done)
+	if heartbeat > 0 {
+		// The agent frees the card when the renewals stop, as when this
+		// process is killed and cannot end its lease.
+		go func() {
+			tick := time.NewTicker(heartbeat)
+			defer tick.Stop()
+			for {
+				select {
+				case <-tick.C:
+					var g gpu
+					call(client, http.MethodPost, api+"/api/workloads/renew?"+query.Encode(), &g)
+				case <-done:
+					return
+				}
+			}
+		}()
+	}
 	go func() {
 		for {
 			select {

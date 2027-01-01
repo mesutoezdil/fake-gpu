@@ -46,6 +46,7 @@ type GPU struct {
 	Hive            string `json:"-"` // xGMI hive ID, empty for none
 	virtual         bool
 	memoryBase      int
+	maxCapW         int    // the profile's highest power cap; 0 when unknown
 	Slice           int    `json:"partition_index"`
 	MemoryPartition string `json:"memory_partition"`
 	Index           int    `json:"index"`
@@ -132,6 +133,7 @@ func FromProfile(p *profile.Profile, slug string) []GPU {
 			TempC:           int(c.Thermal.Edge),
 			PowerW:          int(c.Power.Socket),
 			PowerCapW:       int(defaultCap(c)),
+			maxCapW:         int(c.Power.MaxCap),
 			Util:            int(c.Utilization.GFX),
 			MemUsedMB:       int(c.Memory.VRAMUsed / mib),
 			MemTotalMB:      int(c.Memory.VRAM / mib),

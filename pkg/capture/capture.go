@@ -37,6 +37,14 @@ type gpu struct {
 	xgmi        uint32   // links to other cards
 	linkMBps    uint64   // bandwidth of the first of them
 	dirs        []string // PCI device, DRM cards, their hwmon devices
+	node        int      // KFD node number
+	links       []link   // xGMI links to other cards
+}
+
+// link is one xGMI io_link to another GPU node.
+type link struct {
+	to int
+	bw uint64 // MB/s; zero when the card is reached over others
 }
 
 // attr is the trimmed content of the first readable attribute. A runtime
@@ -91,16 +99,18 @@ func scan(sys string) []*gpu {
 			props: props,
 			bank:  ReadProps(filepath.Join(dir, "mem_banks/0/properties")),
 			bdf:   fmt.Sprintf("%04x:%02x:%02x.%x", props["domain"], loc>>8&0xff, loc>>3&0x1f, loc&7),
+			node:  nodeNumber(dir),
 		}
 		links, _ := filepath.Glob(filepath.Join(dir, "io_links/*/properties"))
-		for _, link := range links {
-			l := ReadProps(link)
+		for _, file := range links {
+			l := ReadProps(file)
 			to := ReadProps(filepath.Join(filepath.Dir(dir), strconv.FormatUint(l["node_to"], 10), "properties"))
 			if cpu := to["cpu_cores_count"] > 0 && to["simd_count"] == 0; l["type"] == xgmiType && !cpu { // an MI300A reaches its CPU over xGMI
 				if bw := l["max_bandwidth"]; g.xgmi == 0 || bw > 0 && (g.linkMBps == 0 || bw < g.linkMBps) {
 					g.linkMBps = bw // a link of one lane group; others are several of them
 				}
 				g.xgmi++
+				g.links = append(g.links, link{Int(l["node_to"]), l["max_bandwidth"]})
 			}
 		}
 		g.dirs = []string{filepath.Join(sys, "bus/pci/devices", g.bdf)}
@@ -173,17 +183,88 @@ func Capture(root string, o Options) (*profile.Profile, []string, error) {
 		p.Software.Driver = strings.TrimSpace(string(v)) // in-tree driver
 	}
 	c.card(&p.Card, o)
+	var hives []uint64
 	if hive := ref.props["hive_id"]; hive != 0 || ref.xgmi > 0 {
 		p.XGMI = profile.XGMI{LinksPerGPU: ref.xgmi, LinkType: xgmiType, LinkGBps: uint32(ref.linkMBps / 1000)}
+		var note string
+		hives, p.XGMI.GPUsPerHive, note = splitHives(gpus)
+		if note != "" {
+			c.notes = append(c.notes, note)
+		}
+		p.XGMI.Links = hiveLinks(gpus, p.XGMI.GPUsPerHive, ref.linkMBps)
 		switch {
 		case hive != 0 && o.KeepIDs:
-			p.XGMI.Hive = fmt.Sprintf("0x%016x", hive)
+			p.XGMI.Hive = fmt.Sprintf("0x%016x", hives[0])
 		case hive != 0:
 			p.XGMI.Hive = "0xfa4e100000000001"
 		}
 	}
 	p.Devices, p.Topology = devices(root, gpus, p.Card.Device, o.KeepIDs)
+	if len(hives) > 1 && o.KeepIDs {
+		for i := range p.Devices {
+			p.Devices[i].Hive = strconv.FormatUint(hives[i/int(p.XGMI.GPUsPerHive)], 10)
+		}
+	}
 	return p, c.notes, nil
+}
+
+// splitHives reads the hives of the cards, in order. Several equal hives,
+// each of consecutive cards, are what gpus_per_hive describes; anything else
+// is captured as one hive and noted.
+func splitHives(gpus []*gpu) (ids []uint64, perHive uint32, note string) {
+	var runs []int
+	for i, g := range gpus {
+		if id := g.props["hive_id"]; i == 0 || id != ids[len(ids)-1] {
+			ids = append(ids, id)
+			runs = append(runs, 0)
+		}
+		runs[len(runs)-1]++
+	}
+	if len(ids) == 1 {
+		return ids, 0, ""
+	}
+	seen := map[uint64]bool{}
+	for i, id := range ids {
+		if id == 0 || seen[id] || runs[i] != runs[0] {
+			return ids[:1], 0, "the cards are in hives of different sizes or order: captured as one hive"
+		}
+		seen[id] = true
+	}
+	return ids, uint32(runs[0]), ""
+}
+
+// hiveLinks lists the direct links of the first hive by position, with the
+// number of lanes groups each has. Empty means every pair has one, which is
+// what a profile takes it to be.
+func hiveLinks(gpus []*gpu, perHive uint32, linkMBps uint64) []profile.XGMILink {
+	n := int(perHive)
+	if n == 0 {
+		n = len(gpus)
+	}
+	if linkMBps == 0 || n < 2 {
+		return nil
+	}
+	pos := map[int]int{}
+	for i, g := range gpus[:n] {
+		pos[g.node] = i
+	}
+	var links []profile.XGMILink
+	uniform := true
+	for a, g := range gpus[:n] {
+		for _, l := range g.links {
+			b, ok := pos[l.to]
+			if !ok || b <= a || l.bw == 0 {
+				continue
+			}
+			count := int((l.bw + linkMBps/2) / linkMBps)
+			links = append(links, profile.XGMILink{A: a, B: b, Count: max(count, 1)})
+			uniform = uniform && count == 1
+		}
+	}
+	if uniform && len(links) == n*(n-1)/2 {
+		return nil
+	}
+	return links
 }
 
 // whole refuses partitioned cards. KFD has a node per partition and numbers

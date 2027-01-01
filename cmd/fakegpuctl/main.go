@@ -18,7 +18,7 @@ import (
 const usage = `usage: fakegpuctl [-api URL] list
        fakegpuctl [-api URL] <action> -gpu N [key=value ...]
        fakegpuctl [-api URL] run scenario.yaml
-       fakegpuctl [-api URL] exec -gpu N [util=90 mem=70] -- command [args ...]
+       fakegpuctl [-api URL] exec -gpu N [-heartbeat 10s] [util=90 mem=70] -- command [args ...]
 
 actions: crash recover busy idle overheat ecc-error throttle retire-page xgmi-down
 options: busy util=95 mem=70, overheat temp=105, ecc-error count=2, retire-page count=2
@@ -95,6 +95,7 @@ func run(args []string, out, errOut io.Writer) int {
 	sub := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	sub.SetOutput(errOut)
 	index := sub.Int("gpu", -1, "GPU index")
+	heartbeat := sub.Duration("heartbeat", 10*time.Second, "exec: how often to renew the lease; the agent frees the card after its -lease-ttl without one")
 	if err := sub.Parse(rest); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -107,7 +108,7 @@ func run(args []string, out, errOut io.Writer) int {
 			fmt.Fprintln(errOut, "fakegpuctl: exec needs -gpu N and a command after --")
 			return 2
 		}
-		return runExec(client, *api, *index, opts, command, errOut)
+		return runExec(client, *api, *index, *heartbeat, opts, command, errOut)
 	}
 	query := url.Values{}
 	for _, kv := range sub.Args() {

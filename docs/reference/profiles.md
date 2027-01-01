@@ -64,8 +64,10 @@ the same in every installation.
 profile: Gen4 for the MI210 and MI250X, Gen5 for the others.
 
 The simulated host has 128 cores and 512 GiB of memory, shared evenly by its NUMA
-nodes, and each card's GTT size is half of that. The MI300A is the exception: every
-APU has its own 24 cores, 96 in all.
+nodes, and each card's GTT size is half of that. A NUMA node is numbered below the
+number of root complexes of the profile. The MI300A is the exception: every NUMA node
+has its own 24 cores. The shipped profile has four, so 96 in all; a profile with
+fewer NUMA nodes has fewer cores.
 
 ## Partition modes
 

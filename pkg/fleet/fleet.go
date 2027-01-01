@@ -190,6 +190,9 @@ func (f *Fleet) Patch(i int, patch json.RawMessage) (GPU, error) {
 			g.ECCErrors < 0 || g.RetiredPages < 0 || g.RetiredPages > 1024 {
 			return errors.New("invalid GPU telemetry range")
 		}
+		if g.maxCapW > 0 && max(g.PowerW, g.PowerCapW) > g.maxCapW {
+			return fmt.Errorf("power_w and power_cap_w cannot exceed the profile's %d W", g.maxCapW)
+		}
 		switch g.Status {
 		case Healthy, Crashed, Overheating, ECCError, Throttling, PageRetired, XGMIDown:
 		default:

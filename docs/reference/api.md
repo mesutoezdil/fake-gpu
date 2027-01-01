@@ -4,7 +4,11 @@ The agent on every node serves an HTTP API, the console and a metrics endpoint
 on one port. In the Docker mode and on the example kind cluster that is
 `localhost:8080`. There is no authentication. Browsers may only change state from
 the console itself; a change asked for by another origin gets
-403, and a page there cannot read the answers.
+403, and a page there cannot read the answers. The check compares the page's origin
+with the `Host` header of the request, so it does not stop DNS rebinding: a page on a
+name that resolves to the agent is the same origin as the agent. The agent accepts
+any `Host`, because NodePorts, port-forwards, ingresses and service names all bring
+their own. Keep the port inside a trusted network, as below.
 
 The agent listens on `:8080`, every interface, because Prometheus and the console
 reach it over the pod network. Anyone who can connect can inject faults, so keep
@@ -37,7 +41,7 @@ A card:
     "partition_index": 0,
     "memory_partition": "NPS1",
     "index": 2,
-    "uuid": "faff74a1-0000-1000-804e-74a100000003",
+    "uuid": "5da3d389-71c7-890c-9fd7-78ce1533619f",
     "name": "AMD Instinct MI300X",
     "pci_bdf": "0000:47:00.0",
     "numa_node": 0,
@@ -90,8 +94,14 @@ curl -X POST 'localhost:8080/api/actions/recover?gpu=1'
 | Call | Effect |
 | --- | --- |
 | `PATCH /api/gpus/N` | Sets readings from a JSON object such as `{"temperature_c": 70}`. Name, IDs, status, topology and total memory cannot be changed: a different value, an unknown field or a null answers 400. Use an action for a status. A crashed card answers 409 |
-| `POST /api/workloads/start?gpu=N&lease=ID` | Load with `util` and `mem`, held until the same lease ends |
+| `POST /api/workloads/start?gpu=N&lease=ID` | Load with `util` and `mem`, held until the same lease ends or expires. Starting a lease again renews it. An ID is at most 128 bytes and a card holds at most 64 leases, or the answer is 400 or 429 |
+| `POST /api/workloads/renew?gpu=N&lease=ID` | Extends that lease by the lease TTL. 404 when it ended or expired |
 | `POST /api/workloads/idle?gpu=N&lease=ID` | Ends that lease. The card is idle when the last one has ended |
+
+A lease expires after the lease TTL, 30 seconds unless the agent runs with
+`-lease-ttl 1m` (a Go duration), so a client that is killed before it can end its
+lease does not keep the card busy. `fakegpuctl exec` renews its lease every 10
+seconds; `-heartbeat` changes that, and it has to stay well below the TTL.
 | `POST /api/profiles/switch?profile=NAME` | Replaces the cards of the running agent. The allocators [do not notice](../guides/install.md#change-the-cards) |
 | `POST /api/profiles/switch-tray?gpu=N&profile=NAME` | Shows another card in one position, in the API and the console only |
 | `POST /api/partitions/set?mode=MODE` | One of the modes `GET /api/partitions` lists for the model. The API, the console, the CDI spec, the nodes in `/dev` and the files of `amd-smi` follow. Sysfs and the allocators [do not](../guides/install.md#change-the-cards) |
@@ -135,7 +145,7 @@ The command line tool in the image is a client of this API:
 usage: fakegpuctl [-api URL] list
        fakegpuctl [-api URL] <action> -gpu N [key=value ...]
        fakegpuctl [-api URL] run scenario.yaml
-       fakegpuctl [-api URL] exec -gpu N [util=90 mem=70] -- command [args ...]
+       fakegpuctl [-api URL] exec -gpu N [-heartbeat 10s] [util=90 mem=70] -- command [args ...]
 ```
 
 It sends `set=1` with faults unless you write `set=0`. The address comes from
