@@ -35,6 +35,9 @@ spec:
         fake-gpu.amd.com/config: {{ $hash | quote }}
     spec:
       {{- include "fake-gpu.placement" . | nindent 6 }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
       automountServiceAccountToken: false
       containers:
         - name: node-agent

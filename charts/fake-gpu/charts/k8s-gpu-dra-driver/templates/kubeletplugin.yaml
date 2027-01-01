@@ -2,7 +2,7 @@
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
-  name: {{ include "k8s-gpu-dra-driver.fullname" . }}-kubeletplugin
+  name: {{ include "k8s-gpu-dra-driver.kubeletpluginName" . }}
   namespace: {{ include "k8s-gpu-dra-driver.namespace" . }}
   labels:
     {{- include "k8s-gpu-dra-driver.labels" . | nindent 4 }}

@@ -16,7 +16,7 @@ RUN set -eux; \
     gcc $cflags $(pkg-config --cflags libdrm) -fPIC -fvisibility=hidden -shared -Wl,-soname,libdrm_amdgpu.so.1 \
         -o /out/opt/fake-gpu/lib/libdrm_amdgpu.so.1 pkg/mockdriver/native/drm.c; \
     gcc $cflags $(pkg-config --cflags libdrm) -o /out/usr/local/bin/driver-probe test/e2e/driver/probe.c \
-        /out/opt/fake-gpu/lib/libdrm_amdgpu.so.1
+        -Wl,-rpath,/opt/fake-gpu/lib /out/opt/fake-gpu/lib/libdrm_amdgpu.so.1
 RUN cp pkg/mocksmi/libamd_smi.so pkg/hipshim/libfakehip.so /out/usr/lib64/ && \
     ln -s libamd_smi.so /out/usr/lib64/libamd_smi.so.27 && \
     ln -s amd-smi /out/usr/local/bin/rocm-smi && \
@@ -28,5 +28,8 @@ FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0
 # wget is how the tests and the docs reach the agent API from inside the pod.
 RUN apt-get update && apt-get install -y --no-install-recommends libfuse3-3 tini wget && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/ /
+# Same healthcheck and root user as the agent image, see the Dockerfile at the root.
+HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
+    CMD wget -q -O /dev/null "http://127.0.0.1:${FAKE_GPU_API_PORT:-8080}/healthz" || exit 1
 ENTRYPOINT ["tini", "--"]
 CMD ["node-agent"]

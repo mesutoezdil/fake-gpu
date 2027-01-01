@@ -42,5 +42,11 @@ COPY --from=programs /out/ /usr/local/bin/
 COPY profiles /etc/fake-gpu/profiles
 COPY examples/scenarios /usr/share/fake-gpu/scenarios
 COPY LICENSE* NOTICE /licenses/
+# The agent serves /healthz on its API port. Kubernetes ignores this and uses the
+# probes of the chart. The same image runs other commands, which have no such
+# port and report unhealthy; that is harmless. FAKE_GPU_API_PORT matches --api.
+# The agent stays root: it creates device nodes and state files on host paths.
+HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
+    CMD wget -q -O /dev/null "http://127.0.0.1:${FAKE_GPU_API_PORT:-8080}/healthz" || exit 1
 ENTRYPOINT ["tini", "--"]
 CMD ["node-agent"]

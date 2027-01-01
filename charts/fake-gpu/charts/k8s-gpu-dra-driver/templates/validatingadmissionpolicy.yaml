@@ -1,7 +1,7 @@
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: resourceslices-policy-{{ include "k8s-gpu-dra-driver.fullname" . }}
+  name: {{ include "k8s-gpu-dra-driver.policyName" . }}
 spec:
   failurePolicy: Fail
   matchConstraints:

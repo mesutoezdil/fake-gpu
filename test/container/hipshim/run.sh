@@ -37,7 +37,7 @@ CHECK='
   trap '\''rm -rf "$build"'\'' EXIT
   cd "$build"
   gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o libfakehip.so "$src/pkg/hipshim/fakehip.c" -lpthread
-  for test in alloc bounds visibility shared fork sticky unlisted busy props; do
+  for test in alloc bounds visibility shared fork sticky unlisted busy props notopology; do
     gcc -Wall -Wextra -Werror -I"$src/pkg/hipshim" "$src/test/container/hipshim/$test.c" -L. -lfakehip -o "$test"
   done
   g++ -Wall -Wextra -Werror -I"$src/pkg/hipshim" "$src/test/container/hipshim/typed.cpp" -L. -lfakehip -o typed
@@ -57,6 +57,10 @@ CHECK='
   ./visibility 0
   mv gpu7 "$FAKE_GPU_STATE_DIR/smi/gpu7"
   HIP_VISIBLE_DEVICES=5,2,4 ./props
+  mkdir -p nt/smi nt/hip
+  printf "1\n" > nt/smi/count
+  printf "45 120 750 0 300 196608 0 500 1300\n%0200d\nu\n0000:03:00.0\nhealthy 0 0\n29857 304 90402 0 2100 1300\n" 0 > nt/smi/gpu0
+  FAKE_GPU_STATE_DIR=$PWD/nt ./notopology
   ./fork
   env -u HIP_VISIBLE_DEVICES ./visibility 8
   HIP_VISIBLE_DEVICES= ./visibility 8

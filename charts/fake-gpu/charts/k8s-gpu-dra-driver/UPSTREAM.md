@@ -18,6 +18,14 @@ the Apache License 2.0 in `LICENSE`. Differences from the original:
   settings change and, through a stakater Reloader annotation, when cert-manager
   renews the secret. AMD's binary loads the certificate only at start and AMD's
   chart never restarts it.
+- Names are DNS-1035 safe and bounded: dots in the release name become
+  dashes, the DaemonSet is `<fullname cut to 48>-kubeletplugin`, the
+  admission policy and its binding `resourceslices-policy-<fullname cut to 41>`,
+  and the webhook Deployment shares the Service's name. AMD's templates
+  produce names of up to 78 characters. Names of releases shorter than these
+  limits are unchanged.
+- The ClusterRole and ClusterRoleBinding have no `metadata.namespace`, as
+  they are cluster-scoped. The binding's subject keeps its namespace.
 - A zero healthcheck port reaches the driver, and disabling DeviceClass
   creation skips DRA API discovery for that template.
 

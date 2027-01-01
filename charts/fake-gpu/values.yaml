@@ -1,6 +1,11 @@
 # Install one release per cluster. Unknown keys are rejected by
 # values.schema.json, so a typo fails instead of being ignored.
 
+# Replace the chart's name in resource names and labels, or the whole
+# fullname (which is cut to 37 characters). Empty uses the defaults.
+nameOverride: ""
+fullnameOverride: ""
+
 gpu:
   # A file name in profiles/, without .yaml.
   profile: mi300x
@@ -15,6 +20,12 @@ image:
   repository: ghcr.io/mesutoezdil/fake-gpu
   tag: "" # the chart's appVersion
   pullPolicy: IfNotPresent
+
+# Secrets for pulling the images of this chart's own pods: agent, exporter,
+# Prometheus, Grafana, device plugin and the DRA restart hook. The DRA driver's
+# pods take theirs from dra.imagePullSecrets.
+imagePullSecrets: []
+# - name: registry-credentials
 
 # Placement of the agent, the device plugin and the exporter. The DRA driver
 # has its own copy under dra.kubeletPlugin.
@@ -71,6 +82,10 @@ dra:
 # Allocator, choice two: AMD's device plugin, which serves amd.com/gpu.
 devicePlugin:
   enabled: false
+  # kube-system by default: the DaemonSet is system-node-critical, which clusters
+  # often allow only there, and it works in the kubelet's plugin directory.
+  # Change it only if your cluster needs another namespace.
+  namespace: kube-system
   image: docker.io/rocm/k8s-device-plugin:1.31.0.12
   imagePullPolicy: IfNotPresent
 

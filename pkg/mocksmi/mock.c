@@ -90,8 +90,8 @@ static bool parse_line(struct gpu *g, int row, const char *line) {
   case 1: snprintf(g->name, sizeof g->name, "%s", line); break;
   case 2: snprintf(g->uuid, sizeof g->uuid, "%s", line); break;
   case 3:
-    if (sscanf(line, "%x:%x:%x.%x", &domain, &bus, &dev, &fn) != 4) return false;
-    g->bdf = (amdsmi_bdf_t){.bdf = {fn & 7, dev & 31, bus & 255, domain}};
+    if (sscanf(line, "%x:%x:%x.%x", &domain, &bus, &dev, &fn) != 4 || fn > 7 || dev > 31 || bus > 255) return false;
+    g->bdf = (amdsmi_bdf_t){.bdf = {fn, dev, bus, domain}};
     break;
   case 4: {
     if (!*line) break; // older snapshots end after the BDF
@@ -223,7 +223,7 @@ amdsmi_status_t amdsmi_shut_down(void) {
   int n = atomic_load(&users);
   while (n > 0 && !atomic_compare_exchange_weak(&users, &n, n - 1)) {
   }
-  return AMDSMI_STATUS_SUCCESS;
+  return n > 0 ? AMDSMI_STATUS_SUCCESS : AMDSMI_STATUS_NOT_INIT;
 }
 
 amdsmi_status_t amdsmi_get_lib_version(amdsmi_version_t *version) {

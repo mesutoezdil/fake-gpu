@@ -28,7 +28,7 @@ metadata:
 data:
   prometheus.yml: {{ toJson $scrape }}
 ---
-{{ include "fake-gpu.web" (dict "name" $prometheus "namespace" $ns "values" .prometheus "stamp" $scrape
+{{ include "fake-gpu.web" (dict "name" $prometheus "namespace" $ns "values" .prometheus "secrets" $.Values.imagePullSecrets "stamp" $scrape
     "user" 65534 "port" 9090 "ready" "/-/ready"
     "config" (dict "name" $prometheus) "configPath" "/etc/prometheus" "dataPath" "/prometheus"
     "args" (list "--config.file=/etc/prometheus/prometheus.yml" "--storage.tsdb.path=/prometheus" "--storage.tsdb.retention.time=24h")) }}
@@ -58,7 +58,7 @@ data:
   folder: {{ dict "apiVersion" 1 "providers" (list $folder) | toJson | quote }}
   board: {{ toJson $board }}
 ---
-{{ include "fake-gpu.web" (dict "name" $grafana "namespace" $ns "values" . "stamp" (print $board .adminPassword)
+{{ include "fake-gpu.web" (dict "name" $grafana "namespace" $ns "values" . "secrets" $.Values.imagePullSecrets "stamp" (print $board .adminPassword)
     "user" 472 "port" 3000 "nodePort" .nodePort "ready" "/api/health"
     "config" (dict "name" $grafana "items" (list
       (dict "key" "source" "path" "datasources/prometheus.yaml")
