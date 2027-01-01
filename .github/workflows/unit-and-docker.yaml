@@ -13,7 +13,27 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Docs-only pull requests skip the suites. Skipped jobs count as passed, so
+  # the result job still reports.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.changed.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: changed
+        run: scripts/ci/changed.sh unit
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+
   unit:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -40,6 +60,8 @@ jobs:
         run: HIPSHIM_NATIVE=1 test/container/hipshim/run.sh
 
   docker:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -54,3 +76,13 @@ jobs:
         with:
           persist-credentials: false
       - run: ${{ matrix.check }}
+
+  # The one check to require: a skipped job is fine, a failed or cancelled one is not.
+  unit-and-docker-result:
+    if: always()
+    needs: [changes, unit, docker]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1

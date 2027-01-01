@@ -13,6 +13,10 @@ on:
         description: Test the published release instead of this checkout
         type: boolean
         default: false
+      prebuilt:
+        description: Load the images from the artifacts of build-images
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -43,9 +47,15 @@ jobs:
         run: sudo modprobe cuse
       # AMD ships its exporter for amd64 only; the image build runs amd64 steps.
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        if: runner.arch == 'ARM64' && !inputs.published
+        if: runner.arch == 'ARM64' && !inputs.published && !inputs.prebuilt
         with:
           platforms: amd64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.prebuilt
+        with:
+          pattern: image-${{ runner.arch }}-*
+          path: tmp/images
+          merge-multiple: true
       - name: Log in to the registry
         if: inputs.published
         run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
@@ -58,6 +68,7 @@ jobs:
           BACKEND: ${{ matrix.job.backend }}
           PROFILE: ${{ matrix.job.profile }}
           PUBLISHED: ${{ inputs.published && '1' || '0' }}
+          PREBUILT_IMAGES: ${{ inputs.prebuilt && format('{0}/tmp/images', github.workspace) || '' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

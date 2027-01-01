@@ -3,22 +3,8 @@
 name: clusters
 on:
   pull_request:
-    paths-ignore: &elsewhere
-      - '**.md'
-      - 'docs/**'
-      - 'mkdocs.yml'
-      - 'scripts/docs/**'
-      - 'scripts/check-links.py'
-      - 'demo/openshift-local/**'
-      - 'demo/spur/**'
-      - 'examples/captured/**'
-      - 'examples/hip-cpu/**'
-      - 'LICENSE*'
-      - 'LICENSES/**'
-      - 'NOTICE'
   push:
     branches: [main]
-    paths-ignore: *elsewhere
   workflow_dispatch:
 
 permissions:
@@ -30,13 +16,46 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Docs-only pull requests skip everything below. Skipped jobs count as
+  # passed, so the result job still reports.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.changed.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: changed
+        run: scripts/ci/changed.sh clusters
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+
+  images-amd64:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    uses: ./.github/workflows/build-images.yaml
+    with:
+      runner: ubuntu-24.04
+
+  images-arm64:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    uses: ./.github/workflows/build-images.yaml
+    with:
+      runner: ubuntu-24.04-arm
+
   cluster:
+    needs: images-amd64
     uses: ./.github/workflows/cluster-suites.yaml
     permissions:
       contents: read
       packages: read
-    # arm device-plugin telemetry is omitted: rocm/k8s-device-plugin:1.31.0.12 is amd64 only
     with:
+      prebuilt: true
       jobs: |
         [
           {"suite": "allocation", "allocator": "dra"},
@@ -54,7 +73,6 @@ jobs:
           {"suite": "partition"},
           {"suite": "telemetry", "allocator": "dra"},
           {"suite": "telemetry", "allocator": "device-plugin"},
-          {"suite": "telemetry", "allocator": "dra", "runner": "ubuntu-24.04-arm"},
           {"suite": "demo", "allocator": "dra"},
           {"suite": "demo", "allocator": "device-plugin"},
           {"suite": "allocation", "allocator": "dra", "backend": "cuse"},
@@ -69,8 +87,22 @@ jobs:
           {"suite": "profile", "backend": "cuse", "profile": "mi355x"}
         ]
 
+  # arm device-plugin telemetry is omitted: rocm/k8s-device-plugin:1.31.0.12 is amd64 only
+  cluster-arm:
+    needs: images-arm64
+    uses: ./.github/workflows/cluster-suites.yaml
+    permissions:
+      contents: read
+      packages: read
+    with:
+      prebuilt: true
+      jobs: |
+        [{"suite": "telemetry", "allocator": "dra", "runner": "ubuntu-24.04-arm"}]
+
   # The CUSE driver without Kubernetes.
   native:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -90,6 +122,8 @@ jobs:
 
   # AMD's discovery code against the sysfs tree of every profile.
   discovery:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -103,3 +137,13 @@ jobs:
       - run: test/container/dra_discovery/run.sh mi300x
         env:
           PARTITION_MODE: DPX
+
+  # The one check to require: a skipped job is fine, a failed or cancelled one is not.
+  clusters-result:
+    if: always()
+    needs: [changes, images-amd64, images-arm64, cluster, cluster-arm, native, discovery]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
