@@ -12,7 +12,7 @@ in 1.34. Run the commands from the root of a checkout.
 
 Build the images from your checkout, so that they match the chart in it. The chart
 finds them on the node under their release names and pulls nothing from GHCR.
-The current release is 0.2.2, published as `oci://ghcr.io/mesutoezdil/fake-gpu`;
+The current release is 0.3.0, published as `oci://ghcr.io/mesutoezdil/fake-gpu`;
 see [Releases](releases.md) for which version to use.
 
 ```bash
