@@ -611,7 +611,7 @@ func TestPartitionProfiles(t *testing.T) {
 		{"mi250x", ""},
 		{"mi300x", "SPX:1:NPS1:8 DPX:2:NPS1,NPS2:4 QPX:4:NPS1,NPS4:2 CPX:8:NPS1,NPS4:1"},
 		{"mi300a", "SPX:1:NPS1:6 TPX:3:NPS1:2 CPX:6:NPS1:1"},
-		{"mi350x", "SPX:1:NPS1:8 DPX:2:NPS1,NPS2:4 QPX:4:NPS1,NPS2,NPS4:2 CPX:8:NPS1,NPS2,NPS4:1"},
+		{"mi350x", "SPX:1:NPS1:8 DPX:2:NPS1,NPS2:4 QPX:4:NPS1,NPS2:2 CPX:8:NPS1,NPS2:1"},
 	} {
 		p, err := profile.Load("../../profiles/" + c.file + ".yaml")
 		if err != nil {
@@ -637,6 +637,21 @@ func TestPartitionProfiles(t *testing.T) {
 		if strings.Join(got, " ") != c.want {
 			t.Errorf("%s: profiles %q, want %q", c.file, got, c.want)
 		}
+	}
+}
+
+// The table lists what the hardware supports, in any mode, while the card
+// offers fewer modes in sysfs, and the current one has its index.
+func TestPartitionProfileIndex(t *testing.T) {
+	state(t, "DPX", nil)
+	for path, want := range map[string]any{"current_partition.0.accelerator_profile_index": 1.0,
+		"current_partition.1.accelerator_profile_index": na} {
+		if got := at(t, "amd-smi partition -c --json", path); got != want {
+			t.Errorf("%s is %v, want %v", path, got, want)
+		}
+	}
+	if got := at(t, "amd-smi partition -m --json", "memory_partition.0.memory_partition_caps"); got != "NPS1,NPS2,NPS4" {
+		t.Errorf("memory caps %v", got)
 	}
 }
 

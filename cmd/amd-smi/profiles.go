@@ -37,20 +37,18 @@ func computeProfiles(xcc uint32, device, target uint32) []computeProfile {
 	return out
 }
 
-// memoryCaps are the memory modes a compute mode can run with. MI300A has no
-// NPS switch, and gfx950 (MI350 series) takes NPS2 in QPX and CPX as well.
+// memoryCaps are the memory modes a compute mode can run with: those of
+// __aqua_vanjaram_get_px_mode_info that the card supports. MI300A has no NPS
+// switch, and gfx950 (MI350 series) has NPS1 and NPS2 only, so QPX and CPX take
+// NPS2 there and NPS4 elsewhere.
 func memoryCaps(mode string, device, target uint32) string {
-	switch mode {
-	case "SPX":
-		return "NPS1"
-	case "DPX":
-		return "NPS1,NPS2"
-	}
 	switch {
-	case device == 0x74a0:
+	case mode == "SPX", device == 0x74a0 && mode != "DPX":
 		return "NPS1"
-	case mode != "TPX" && target >= 90500:
-		return "NPS1,NPS2,NPS4"
+	case mode == "DPX":
+		return "NPS1,NPS2"
+	case target >= 90500:
+		return "NPS1,NPS2"
 	}
 	return "NPS1,NPS4"
 }

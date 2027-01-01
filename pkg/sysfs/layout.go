@@ -4,6 +4,7 @@ import (
 	"crypto/md5"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
@@ -462,28 +463,29 @@ func drm(l *layout, p *profile.Profile, d profile.Device) error {
 	return nil
 }
 
-// partitions writes the current modes and those the driver offers: compute
-// modes by XCC count (amdgpu_xcp_update_supported_modes), limited to what the
-// current memory mode allows. NPS2 leaves DPX alone.
+// partitions writes the current modes and those the driver offers. The
+// compute modes are those of the XCC count that suit the current memory mode
+// (__aqua_vanjaram_is_valid_mode), so DPX with NPS2 offers DPX alone. The memory
+// modes are the ones the card supports (adev->gmc.supported_nps_modes), whatever
+// the compute mode: a switch the compute mode cannot take fails when requested.
 func partitions(l *layout, dir string, c profile.Card) {
 	l.line(dir+"/current_compute_partition", c.Partition.Compute)
 	l.line(dir+"/current_memory_partition", c.Partition.Memory)
-	compute, memory := "", ""
-	switch {
-	case c.Device == mi300a: // no NPS switch on the APU, so its list is empty
-		compute = "SPX, TPX, CPX"
+	memory := ""
+	switch { // MI300A has no NPS switch, so its list is empty
+	case c.Device == mi300a:
 	case c.GFXTarget >= 90500:
-		compute, memory = "SPX, DPX, QPX, CPX", "NPS1, NPS2"
+		memory = "NPS1, NPS2"
 	default:
-		compute, memory = "SPX, DPX, QPX, CPX", "NPS1, NPS2, NPS4"
+		memory = "NPS1, NPS2, NPS4"
 	}
-	if c.Partition.Memory == "NPS2" {
-		compute = c.Partition.Compute
+	var compute []string
+	for _, m := range c.ComputeModes() {
+		if slices.Contains(profile.MemoryModes(m.Name, c.GFXTarget >= 90500), c.Partition.Memory) {
+			compute = append(compute, m.Name)
+		}
 	}
-	if c.Partition.Compute == "DPX" && memory != "" {
-		memory = "NPS1, NPS2" // two partitions cannot be split four ways
-	}
-	l.line(dir+"/available_compute_partition", compute)
+	l.line(dir+"/available_compute_partition", strings.Join(compute, ", "))
 	l.line(dir+"/available_memory_partition", memory)
 }
 

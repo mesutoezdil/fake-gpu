@@ -443,6 +443,8 @@ func TestPartitionModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	nps4 := *c["mi300x"]
+	nps4.Card.Partition.Memory = "NPS4"
 	for _, x := range []struct {
 		p                                 *profile.Profile
 		current, compute, nps, memoryList string
@@ -450,7 +452,8 @@ func TestPartitionModes(t *testing.T) {
 		{c["mi300x"], "SPX", "SPX, DPX, QPX, CPX", "NPS1", "NPS1, NPS2, NPS4"},
 		{c["mi300a"], "SPX", "SPX, TPX, CPX", "NPS1", ""},
 		{c["mi355x"], "SPX", "SPX, DPX, QPX, CPX", "NPS1", "NPS1, NPS2"},
-		{dpx, "DPX", "DPX", "NPS2", "NPS1, NPS2"},
+		{dpx, "DPX", "DPX", "NPS2", "NPS1, NPS2, NPS4"},
+		{&nps4, "SPX", "QPX, CPX", "NPS4", "NPS1, NPS2, NPS4"},
 	} {
 		_, read := rendered(t, x.p)
 		for _, dir := range []string{card(0), bound + "/" + x.p.Devices[0].BDF} {

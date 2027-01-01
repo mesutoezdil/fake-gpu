@@ -867,11 +867,17 @@ var partitionOptions = []opt{
 func partitions(r *request) (page, error) {
 	var current, memory, profiles, resources []obj
 	for _, c := range r.cards {
+		list := computeProfiles(c.CardXCCs, c.DeviceID, c.GFXTarget)
+		index := any(na)
+		if c.slice == 0 {
+			if i := slices.IndexFunc(list, func(q computeProfile) bool { return q.mode == fmt.Sprint(c.mode("compute")) }); i >= 0 {
+				index = list[i].index
+			}
+		}
 		current = append(current, obj{{"gpu_id", c.Index}, {"memory", c.mode("memory")}, {"accelerator_type", c.mode("compute")},
-			{"accelerator_profile_index", na}, {"partition_id", strconv.Itoa(c.slice)}})
+			{"accelerator_profile_index", index}, {"partition_id", strconv.Itoa(c.slice)}})
 		caps := strings.ReplaceAll(c.device("available_memory_partition"), ", ", ",")
 		memory = append(memory, obj{{"gpu_id", c.Index}, {"memory_partition_caps", orNA(caps)}, {"current_memory_partition", c.mode("memory")}})
-		list := computeProfiles(c.CardXCCs, c.DeviceID, c.GFXTarget)
 		if len(list) == 0 {
 			profiles = append(profiles, obj{{"gpu_id", c.Index}, {"profile_index", na}, {"memory_partition_caps", na}, {"accelerator_type", na},
 				{"partition_id", "0"}, {"num_partitions", na}, {"num_resources", na}, {"resource_index", na}, {"resource_type", na},

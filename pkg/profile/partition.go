@@ -109,3 +109,19 @@ func (c *Card) ComputeModes() []ComputeMode {
 	}
 	return append(modes, ComputeMode{"CPX", n})
 }
+
+// MemoryModes are the memory modes a compute mode runs with, by
+// __aqua_vanjaram_get_px_mode_info. gfx950 (MI350 series) adds NPS2 to QPX
+// and CPX.
+func MemoryModes(mode string, gfx950 bool) []string {
+	switch mode {
+	case "SPX":
+		return []string{"NPS1"}
+	case "DPX":
+		return []string{"NPS1", "NPS2"}
+	}
+	if gfx950 {
+		return []string{"NPS1", "NPS4", "NPS2"}
+	}
+	return []string{"NPS1", "NPS4"}
+}
