@@ -12,7 +12,7 @@ RUN CGO_ENABLED=0 go build -o /out/usr/local/bin/ ./cmd/node-agent ./cmd/nri-plu
 RUN make -C pkg/mocksmi && make -C pkg/hipshim
 RUN set -eux; \
     cflags="-std=gnu11 -O2 -Wall -Wextra -Werror"; \
-    gcc $cflags -o /out/usr/local/bin/mock-device pkg/mockdriver/native/device.c $(pkg-config --cflags --libs fuse3); \
+    gcc $cflags -pthread -o /out/usr/local/bin/mock-device pkg/mockdriver/native/device.c $(pkg-config --cflags --libs fuse3); \
     gcc $cflags $(pkg-config --cflags libdrm) -fPIC -fvisibility=hidden -shared -Wl,-soname,libdrm_amdgpu.so.1 \
         -o /out/opt/fake-gpu/lib/libdrm_amdgpu.so.1 pkg/mockdriver/native/drm.c; \
     gcc $cflags $(pkg-config --cflags libdrm) -o /out/usr/local/bin/driver-probe test/e2e/driver/probe.c \

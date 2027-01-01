@@ -4,8 +4,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 	"golang.org/x/sys/unix"
@@ -22,7 +24,120 @@ func testProvider(t *testing.T) *Provider {
 		prefix:    "fake-gpu-test",
 		major:     testMajor,
 		endpoints: map[uint32]*endpoint{},
+		hidden:    map[uint32]bool{},
+		classDir:  t.TempDir(),
 		Errors:    make(chan error, 1),
+	}
+}
+
+// scriptedProvider runs a shell script as the helper: it registers itself in
+// the fake class directory like a CUSE device and then waits for the agent's
+// pipe to close, as mock-device does.
+func scriptedProvider(t *testing.T) *Provider {
+	t.Helper()
+	p := testProvider(t)
+	p.helper = filepath.Join(t.TempDir(), "helper.sh")
+	dir := p.classDir + "/$1"
+	script := "#!/bin/sh\nmkdir -p \"" + dir + "\" && echo \"" + strconv.Itoa(testMajor) + ":$3\" > \"" + dir + "/tmp\" && mv \"" + dir + "/tmp\" \"" + dir + "/dev\"\ncat <&3 >/dev/null\n"
+	if err := os.WriteFile(p.helper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func gpuProfile(n int) *profile.Profile {
+	prof := &profile.Profile{}
+	for i := 0; i < n; i++ {
+		prof.Devices = append(prof.Devices, profile.Device{Index: i, RenderMinor: firstRender + i})
+	}
+	return prof
+}
+
+func TestHelperExitsWhenAgentDies(t *testing.T) {
+	p := scriptedProvider(t)
+	if err := p.start(255, "kfd"); err != nil {
+		t.Fatal(err)
+	}
+	e := p.endpoints[255]
+	t.Cleanup(e.stop)
+	select {
+	case <-e.done:
+		t.Fatal("helper exited while the agent was alive")
+	case <-time.After(300 * time.Millisecond):
+	}
+	// What the kernel does to the pipe when the agent is killed.
+	_ = e.alive.Close()
+	select {
+	case <-e.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("helper outlived the agent")
+	}
+}
+
+func TestReconcileDropsNodesOfRemovedGPUs(t *testing.T) {
+	requireRoot(t)
+	p := scriptedProvider(t)
+	if err := p.Reconcile(gpuProfile(2)); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if err := p.Reconcile(gpuProfile(1)); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"dri/card1", "dri/renderD129"} {
+		for _, base := range []string{filepath.Join(p.root, "dev"), p.hostDev} {
+			if _, err := os.Lstat(filepath.Join(base, path)); !os.IsNotExist(err) {
+				t.Errorf("%s/%s left after the GPU went away: %v", base, path, err)
+			}
+		}
+	}
+}
+
+func TestReconcileKeepsCrashedGPUOffTheHost(t *testing.T) {
+	requireRoot(t)
+	p := scriptedProvider(t)
+	if err := p.Reconcile(gpuProfile(2)); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if err := p.RemoveDevice(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Reconcile(gpuProfile(2)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(p.hostDev, "dri/renderD129")); !os.IsNotExist(err) {
+		t.Fatalf("Reconcile put a crashed GPU back on the host: %v", err)
+	}
+	if err := p.RestoreDevice(1); err != nil {
+		t.Fatal(err)
+	}
+	charDevice(t, filepath.Join(p.hostDev, "dri/renderD129"))
+}
+
+func TestReconcileRecordsMajorBeforeFinishing(t *testing.T) {
+	p := scriptedProvider(t)
+	if err := p.start(255, "kfd"); err != nil {
+		t.Fatal(err)
+	}
+	defer p.endpoints[255].stop()
+	if data, err := os.ReadFile(p.majorFile()); err != nil || string(data) != "511\n" {
+		t.Fatalf("device-major = %q, %v", data, err)
+	}
+}
+
+func TestClosedProviderStartsNothing(t *testing.T) {
+	p := scriptedProvider(t)
+	p.Close()
+	if err := p.Reconcile(gpuProfile(1)); err == nil || len(p.endpoints) != 0 {
+		t.Fatalf("Reconcile after Close: %v, %d endpoints", err, len(p.endpoints))
+	}
+}
+
+func TestMountedAt(t *testing.T) {
+	table := "36 1 8:1 / / rw - ext4 /dev/sda1 rw\n41 36 0:5 /card0 /dev/with\\040space/card0 rw - devtmpfs dev rw\n"
+	if !mountedAt(table, "/dev/with space/card0") || !mountedAt(table, "/") || mountedAt(table, "/dev") {
+		t.Error("mountedAt misreads the table")
 	}
 }
 
