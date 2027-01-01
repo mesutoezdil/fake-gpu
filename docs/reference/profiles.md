@@ -53,10 +53,29 @@ All profiles report driver 6.19.4, ROCm 10.2.0 and AMD SMI 27.2.0.
   [kfd_device.c](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdkfd/kfd_device.c)
   and
   [amdgpu_discovery.c](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.c).
+- Memory bus width: 1024 bits per HBM stack, so 4096 for the four stacks of the
+  MI210 and MI250X (per die) and 8192 for the eight of the others.
+- L2 cache size (`l2_cache_size_kb`), as HIP reports it: 8 MiB for gfx90a, 4 MiB
+  for gfx942 and gfx950. AMD's CDNA 2, 3 and 4 architecture white papers give them.
+- GPU counter frequency (`gpu_counter_freq_khz`): amdgpu answers libdrm with
+  `amdgpu_asic_get_xclk() * 10`, and
+  [soc15_get_xclk](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/amdgpu/soc15.c)
+  returns a fixed 10000 for the SMU 13.0.6, 13.0.12 and 13.0.14 of the MI300A, MI300X,
+  MI325X, MI350X and MI355X: 100000 kHz. The MI210 and MI250X leave it out, because
+  their SMU 13.0.2 takes the value from the VBIOS clock table and none is published.
 
 Estimates are marked in the files with a comment: idle power and temperatures,
 temperature limits, lowest clocks, used memory at rest, the size of the host's
 memory, and the number of xGMI SDMA engines of the MI300A, MI350X and MI355X.
+
+The memory bus width, the L2 size and the counter frequency travel from the profile
+through the snapshot (`vram_bit_width`, `l2_cache_kb` and `gpu_counter_freq`) to
+`amdgpu_query_gpu_info` (`vram_bit_width`, `gpu_counter_freq`) and to `hipDeviceProp_t`
+(`memoryBusWidth`, `l2CacheSize`). A value a profile does not state is 0, as before.
+`family_id` is `AMDGPU_FAMILY_AI` for every gfx9 target; no profile uses another
+architecture, so there is no value for the others. A profile without
+`vis_vram_size_bytes`, and a snapshot without a `visible_vram` line, has all VRAM
+visible, in libdrm, AMD SMI and sysfs alike.
 
 PCI addresses, NUMA nodes, serial numbers and unique IDs are invented. They are
 the same in every installation.
@@ -69,6 +88,12 @@ nodes, and each card's GTT size is half of that. A NUMA node is numbered below t
 number of root complexes of the profile. The MI300A is the exception: every NUMA node
 has its own 24 cores. The shipped profile has four, so 96 in all; a profile with
 fewer NUMA nodes has fewer cores.
+
+An MI300A is part of its CPU node. A root complex with `numa_node: -1` therefore gets
+a CPU node of its own, numbered in the order of the cards, with 24 cores and its
+share of the host memory (128 GiB for four); `numa_node` set to a number keeps
+that node. KFD links each APU with its CPU node in both directions. Other cards
+with `numa_node: -1` sit next to node 0.
 
 ## Partition modes
 

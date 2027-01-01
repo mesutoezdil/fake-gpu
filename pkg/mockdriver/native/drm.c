@@ -29,7 +29,8 @@ struct amdgpu_device {
 struct gpu {
   char name[256];
   uint32_t device_id, compute_units; // of the whole card, see load
-  uint32_t gfx_target, gfx_max_mhz, mem_max_mhz, vram_type;
+  uint32_t gfx_target, gfx_max_mhz, mem_max_mhz, vram_type, vram_bit_width;
+  uint64_t counter_khz;
   uint64_t vram, used;          // bytes
   uint64_t visible, gtt;        // bytes, visible is of the whole card
 };
@@ -62,6 +63,8 @@ static int load(int index, struct gpu *g) {
   // the whole card on every partition node, which the key lines give.
   unsigned long long card_vram = 0, card_cus = 0, visible = 0, gtt = 0;
   unsigned render, target = 0;
+  unsigned long long counter = 0;
+  unsigned bit_width = 0;
   int rows = 0;
   for (; fgets(line, sizeof(line), f); rows++) {
     if (rows < 5)
@@ -75,6 +78,8 @@ static int load(int index, struct gpu *g) {
       sscanf(line, "visible_vram %llu", &visible);
       sscanf(line, "gtt %llu", &gtt);
       sscanf(line, "vram_type %15s", type);
+      sscanf(line, "vram_bit_width %u", &bit_width);
+      sscanf(line, "gpu_counter_freq %llu", &counter);
     }
   }
   fclose(f);
@@ -107,6 +112,8 @@ static int load(int index, struct gpu *g) {
     g->visible = g->vram;
   g->gtt = gtt;
   g->vram_type = vram_type(type);
+  g->vram_bit_width = bit_width;
+  g->counter_khz = counter;
   return 0;
 }
 
@@ -169,14 +176,17 @@ API int amdgpu_query_gpu_info(amdgpu_device_handle dev, struct amdgpu_gpu_info *
   int err = load(dev->index, &g);
   if (err)
     return err;
-  // Left zero, for want of a source in the snapshot: chip_rev, the shader
-  // engine and register fields, vram_bit_width and gpu_counter_freq.
+  // Left zero, for want of a source in the snapshot: chip_rev and the shader
+  // engine and register fields. vram_bit_width and gpu_counter_freq are zero
+  // for a profile that does not state them.
   *info = (struct amdgpu_gpu_info){.asic_id = g.device_id,
                                    .family_id = g.gfx_target / 10000 == 9 ? AMDGPU_FAMILY_AI : AMDGPU_FAMILY_UNKNOWN,
                                    .max_engine_clk = (uint64_t)g.gfx_max_mhz * 1000, // kHz
                                    .max_memory_clk = (uint64_t)g.mem_max_mhz * 1000,
                                    .cu_active_number = g.compute_units,
-                                   .vram_type = g.vram_type};
+                                   .vram_type = g.vram_type,
+                                   .vram_bit_width = g.vram_bit_width,
+                                   .gpu_counter_freq = g.counter_khz};
   return 0;
 }
 

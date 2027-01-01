@@ -130,6 +130,7 @@ int main(int argc, char **argv) {
   equal("cu_active_number", gpu.cu_active_number, atoll(argv[2]));
   equal("device ID present", gpu.asic_id != 0, 1);
   equal("family_id", gpu.family_id, AMDGPU_FAMILY_AI);
+  equal("vram_bit_width present", gpu.vram_bit_width > 0, 1);
   equal("max_engine_clk present", gpu.max_engine_clk > 0, 1);
   equal("max_memory_clk present", gpu.max_memory_clk > 0, 1);
   equal("vram_type", gpu.vram_type, AMDGPU_VRAM_TYPE_HBM);

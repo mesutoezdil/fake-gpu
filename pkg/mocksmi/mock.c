@@ -568,7 +568,8 @@ amdsmi_status_t amdsmi_get_gpu_vram_usage(amdsmi_processor_handle handle, amdsmi
 static uint64_t heap_size(const struct gpu *g, amdsmi_memory_type_t type) {
   switch (type) {
   case AMDSMI_MEM_TYPE_VRAM: return (uint64_t)g->total << 20;
-  case AMDSMI_MEM_TYPE_VIS_VRAM: return g->visible;
+  // A snapshot without visible_vram has all VRAM visible, as the profiles do.
+  case AMDSMI_MEM_TYPE_VIS_VRAM: return g->visible ? g->visible : (uint64_t)g->total << 20;
   case AMDSMI_MEM_TYPE_GTT: return g->gtt;
   }
   return 0;

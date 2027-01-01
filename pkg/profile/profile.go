@@ -79,6 +79,7 @@ type Compute struct {
 	XCCs             uint32 `yaml:"num_xcc"`
 	WavesPerSIMD     uint32 `yaml:"max_waves_per_simd"`
 	LDSKiB           uint32 `yaml:"lds_size_in_kb"`
+	L2KiB            uint32 `yaml:"l2_cache_size_kb"` // as HIP reports it for the device
 	GDSKiB           uint32 `yaml:"gds_size_in_kb"`
 	SDMAEngines      uint32 `yaml:"num_sdma_engines"`
 	SDMAXGMIEngines  uint32 `yaml:"num_sdma_xgmi_engines"`
@@ -120,6 +121,8 @@ type Clocks struct {
 	MemMax uint32 `yaml:"max_mem_clk_mhz"`
 	MemMin uint32 `yaml:"min_mem_clk_mhz"`
 	Mem    uint32 `yaml:"current_mem_clk_mhz"`
+	// CounterKHz is the GPU counter frequency libdrm reports, in kHz.
+	CounterKHz uint32 `yaml:"gpu_counter_freq_khz"`
 }
 
 type PCIe struct {
