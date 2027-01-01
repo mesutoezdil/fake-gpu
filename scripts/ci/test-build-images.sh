@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# build-images.sh --push must never replace a published tag, and must not
-# publish anything before every tag is known to be free. Runs against stand-ins
-# for docker, podman, skopeo and helm.
+# build-images.sh --push must never replace a published tag, must not publish
+# anything before every tag is known, may resume a release that stopped before
+# its git tag, and must refuse one that has it. Runs against stand-ins for
+# docker, podman, skopeo and helm, and a local git remote.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 source "$ROOT/test/lib/common.sh"
@@ -36,13 +37,20 @@ cat > "$WORK/helm" <<'STUB'
 echo "helm $*" >> "$CALLS"
 STUB
 chmod +x "$WORK/podman" "$WORK/docker" "$WORK/skopeo" "$WORK/helm"
+version=$(sed -n 's/^RELEASE_VERSION=//p' "$ROOT/scripts/release.env")
+git init -q --bare "$WORK/free"
+git init -q --bare "$WORK/released"
+git init -q "$WORK/seed"
+git -C "$WORK/seed" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m seed
+git -C "$WORK/seed" tag "v$version"
+git -C "$WORK/seed" push -q "$WORK/released" "v$version"
 export PATH="$WORK:$PATH" CALLS="$WORK/calls" CONTAINER_RUNTIME=podman
 
 # release TAKEN ANSWER PART...: TAKEN is a published tag, ANSWER what the
 # registry says about any other.
 release() {
     : > "$CALLS"
-    TAKEN=$1 REGISTRY_SAYS=$2 "$ROOT/scripts/build-images.sh" --push "${@:3}" > "$WORK/out" 2>&1
+    RELEASE_REMOTE=${REMOTE:-$WORK/free} TAKEN=$1 REGISTRY_SAYS=$2 "$ROOT/scripts/build-images.sh" --push "${@:3}" > "$WORK/out" 2>&1
 }
 changed_nothing() { ! grep -Eq 'build|push' "$CALLS"; }
 
@@ -63,9 +71,22 @@ if grep -q 'docker://\|^helm push' "$CALLS"; then fail 'published without --push
 grep -q 'manifest push.* dir:' "$CALLS" || fail 'the trial skipped the push' "$(cat "$CALLS")"
 pass 'a trial pushes to a directory, not to the registry'
 
-if release fake-gpu-driver: 'manifest unknown' mock driver; then fail 'a published tag was replaced' "$(cat "$CALLS")"; fi
-changed_nothing || fail 'built or pushed next to a published tag' "$(cat "$CALLS")"
-pass 'a published tag stops the release before anything is built'
+release fake-gpu-driver: 'manifest unknown' mock driver || fail 'an earlier partial publish could not be resumed' "$(cat "$WORK/out")"
+if grep -Eq '(build|push).*fake-gpu-driver' "$CALLS"; then fail 'a published image was rebuilt or pushed again' "$(cat "$CALLS")"; fi
+grep -q 'push.*fake-gpu:v' "$CALLS" || fail 'the missing image was not pushed' "$(cat "$CALLS")"
+pass 'a partial publish is resumed: published tags are kept, the rest is pushed'
+
+release ghcr.io 'manifest unknown' mock driver || fail 'a complete publish could not be repeated' "$(cat "$WORK/out")"
+changed_nothing || fail 'built or pushed when everything was published' "$(cat "$CALLS")"
+pass 'a complete publish without the git tag has nothing left to push'
+
+if REMOTE=$WORK/released release none 'manifest unknown' mock; then fail 'a released version was published again'; fi
+changed_nothing || fail 'built or pushed for a released version' "$(cat "$CALLS")"
+pass 'an existing git tag stops the release before anything is built'
+
+if REMOTE=$WORK/missing release none 'manifest unknown' mock; then fail 'published without knowing whether the git tag exists'; fi
+changed_nothing || fail 'built or pushed without an answer about the git tag' "$(cat "$CALLS")"
+pass 'an unclear answer about the git tag stops the release'
 
 if release none 'unauthorized' mock; then fail 'pushed without knowing whether the tag exists'; fi
 changed_nothing || fail 'built or pushed without an answer from the registry' "$(cat "$CALLS")"

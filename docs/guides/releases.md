@@ -9,7 +9,10 @@ before you upgrade.
 ## Which version to use
 
 Use the newest release, and name its version every time you install. A tag is
-never replaced, so the same version always installs the same thing.
+never replaced, so the same version always installs the same thing. A version
+counts as released once its git tag and GitHub release exist; the tag is created
+after the images and the chart, so an image of a version without a release is from a
+publish that is not finished yet.
 
 | What | Where |
 | --- | --- |

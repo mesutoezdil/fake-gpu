@@ -1,5 +1,7 @@
 # Publishes the versions in scripts/release.env. Started by hand, from main.
-# Refuses a version whose git tag exists, and tags and releases it afterwards.
+# Refuses a version whose git tag exists, and a commit whose required checks have
+# not passed. The git tag and release come last, so a run that stopped before
+# them can be started again: images already published are kept.
 # A pull request that changes the build gets the same build without the push.
 name: release-images
 on:
@@ -22,6 +24,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      checks: read
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -40,6 +43,11 @@ jobs:
           fi
         env:
           EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+      - name: Required checks passed on this commit
+        if: github.event_name == 'workflow_dispatch'
+        run: scripts/release/require-green.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+        env:
           GH_TOKEN: ${{ github.token }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:

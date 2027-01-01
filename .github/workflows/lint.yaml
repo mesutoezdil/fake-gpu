@@ -37,8 +37,12 @@ jobs:
         run: scripts/build-images.sh chart
       - name: Release version is the same everywhere
         run: scripts/release/bump.sh --check && scripts/ci/test-bump.sh
-      - name: Release script never replaces a tag
+      - name: Release script never replaces a tag, and can resume
         run: scripts/ci/test-build-images.sh
+      - name: Release needs green checks
+        run: scripts/ci/test-require-green.sh
+      - name: Which suites a pull request needs
+        run: scripts/ci/test-changed.sh
       - name: Kind node registry auth
         run: scripts/ci/test-node-registry-auth.sh
       - name: Test helpers

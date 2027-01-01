@@ -75,7 +75,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: scripts/ci/pull.sh public.ecr.aws/docker/library/gcc:14
+      - run: scripts/ci/pull.sh public.ecr.aws/docker/library/gcc:14 public.ecr.aws/docker/library/gcc:14@sha256:5a07fd96b737548c7e4a006560bbec0b7b9ee49903d23b25d0241def7d372567
       - run: ${{ matrix.check }}
 
   # The one check to require: a skipped job is fine, a failed or cancelled one is not.

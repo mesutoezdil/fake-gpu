@@ -32,7 +32,8 @@ RUN case "$TARGETARCH" in \
 
 FROM public.ecr.aws/docker/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 LABEL org.opencontainers.image.source=https://github.com/mesutoezdil/fake-gpu
-RUN apk add --no-cache tini \
+# Upgrade past the fixed packages the pinned base lacks.
+RUN apk upgrade --no-cache && apk add --no-cache tini \
     && mkdir -p /usr/lib64 \
     && ln -s libamd_smi.so /usr/lib64/libamd_smi.so.27 \
     && ln -s amd-smi /usr/local/bin/rocm-smi

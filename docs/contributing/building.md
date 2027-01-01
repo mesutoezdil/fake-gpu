@@ -60,9 +60,13 @@ README as quick start.
 
 ```bash
 python3 -m venv tmp/docs/venv
-tmp/docs/venv/bin/pip install -r scripts/docs/requirements.txt
+tmp/docs/venv/bin/pip install --require-hashes -r scripts/docs/requirements.txt
 tmp/docs/venv/bin/python scripts/docs/build.py --serve
 ```
+
+The requirements carry hashes. To change a version, edit
+`scripts/docs/requirements.in` and run `uv pip compile scripts/docs/requirements.in
+--generate-hashes --universal --python-version 3.12 -o scripts/docs/requirements.txt`.
 
 Without `--serve` it writes the site to `tmp/docs/site`, as CI does. The build
 takes only files git knows, so `git add` a new page first and give it a line in

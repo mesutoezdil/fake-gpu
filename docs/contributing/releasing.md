@@ -16,21 +16,26 @@ A release is one pull request and one workflow run.
     place that still names the old version fails the pull request. The pull request
     also builds every image without pushing.
 2. Merge it, then start the workflow `release-images` on `main`.
-3. The workflow refuses to start when the tag vX.Y.Z exists. Otherwise it builds and
-   pushes the images, and the chart to `oci://ghcr.io/mesutoezdil/fake-gpu`, then
-   creates the tag vX.Y.Z on the commit it built and a GitHub release with generated
-   notes. `scripts/build-images.sh` stops when any image or the chart is already
-   published, so nothing is replaced.
+3. The workflow refuses to start when the tag vX.Y.Z exists, and when the checks
+   that `main` requires (`lint`, `unit-and-docker-result`, `clusters-result`) have
+   not passed on the commit it runs on. Otherwise it builds and pushes the images,
+   and the chart to `oci://ghcr.io/mesutoezdil/fake-gpu`, then creates the tag
+   vX.Y.Z on the commit it built and a GitHub release with generated notes. The
+   tag comes last, so nothing is final before every image and the chart are out.
+   `scripts/build-images.sh` never replaces a published tag.
 4. Read the generated notes and edit them on GitHub: say what users must do when an
    upgrade needs more than `helm upgrade`.
 5. Start `driver-backend-published`, which installs what users get.
 
-A published version is final. If a release is wrong, bump to the next version; never
-move a tag. If the images are published but the release step failed, create the
-release by hand for the same commit:
+A version is final once its git tag exists; never move a tag. If a release is wrong,
+bump to the next version. The repository protects `v*` tags from deletion and
+updates.
 
-```bash
-gh release create vX.Y.Z --target <commit> --generate-notes
-```
+If the run fails before the tag, for example while pushing the last image or
+creating the release, start `release-images` again on the same commit, or rerun the
+failed jobs. `scripts/build-images.sh --push` keeps every image and the chart that
+the registry already has for this version, prints their digests, and builds and
+pushes only the rest. Check those digests against the first run's log. If the code
+changed after a partial publish, bump the version instead of resuming.
 
 The workflow never pushes a `latest` tag, see [Releases](../guides/releases.md).
