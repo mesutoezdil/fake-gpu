@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 enum { MAX_GPUS = 64, UW_PER_W = 1000000, PAGE = 4096, FIRST_BAD_PAGE = 0x1000, MAX_BAD_PAGES = 1024 };
@@ -71,11 +72,22 @@ static bool decimal(const char **text, uint64_t max, uint64_t *value) {
   return true;
 }
 
+// signed_decimal reads a counter the agent wrote with %d. A negative reading is
+// no measurement, so it is clamped to zero instead of failing the snapshot.
+static bool signed_decimal(const char **text, uint64_t max, uint64_t *value) {
+  const char *start = *text + strspn(*text, " \t");
+  if (*start != '-') return decimal(text, max, value);
+  *text = start + 1;
+  if (!decimal(text, UINT64_MAX, value)) return false;
+  *value = 0;
+  return true;
+}
+
 static bool parse_counters(struct gpu *g, const char *line) {
   unsigned *fields[] = {&g->temp, &g->power, &g->cap, &g->util, &g->used, &g->total, NULL, &g->gfx, &g->mem};
   for (size_t i = 0; i < sizeof fields / sizeof *fields; i++) {
     uint64_t value;
-    if (!decimal(&line, fields[i] ? UINT_MAX : UINT64_MAX, &value)) return false;
+    if (!signed_decimal(&line, fields[i] ? UINT_MAX : UINT64_MAX, &value)) return false;
     if (fields[i]) *fields[i] = (unsigned)value;
     else g->ecc = value;
   }
@@ -129,8 +141,11 @@ static amdsmi_status_t read_gpu(unsigned index, struct gpu *g) {
   snprintf(name, sizeof name, "gpu%u", index);
   FILE *f = open_state(name);
   if (!f) return AMDSMI_STATUS_NOT_FOUND;
-  text[fread(text, 1, sizeof text - 1, f)] = 0;
+  size_t n = fread(text, 1, sizeof text - 1, f);
+  bool truncated = n == sizeof text - 1 && fgetc(f) != EOF;
   fclose(f);
+  if (truncated) return AMDSMI_STATUS_UNEXPECTED_DATA;
+  text[n] = 0;
 
   *g = (struct gpu){.index = index, .render = 128 + index, .pcie_gen = 5, .pcie_max_gen = 5, .pcie_width = 16, .pcie_max_width = 16};
   int row = 0;
@@ -188,7 +203,8 @@ static bool links_down(const struct gpu *g) {
   return !strcmp(g->status, "xgmi_link_down") || !strcmp(g->status, "crashed");
 }
 
-// fill_links gives every other card of the hive one slot, up while both ends are. Slices
+// fill_links gives every other card of the hive one slot, up while both ends are. A
+// snapshot without a hive line is in none, so it has no peers. Slices
 // of a card share its links, so a peer card counts once, and is down if any of
 // its slices is. Slots without a card stay "not available", AMD's disabled.
 static void fill_links(const struct gpu *self, uint16_t link[AMDSMI_MAX_NUM_XGMI_LINKS]) {
@@ -197,7 +213,7 @@ static void fill_links(const struct gpu *self, uint16_t link[AMDSMI_MAX_NUM_XGMI
   for (int i = 0; i < count; i++) {
     struct gpu peer;
     if (read_gpu(i, &peer) != AMDSMI_STATUS_SUCCESS || peer.bdf.as_uint == self->bdf.as_uint ||
-        strcmp(peer.hive, self->hive))
+        !*self->hive || strcmp(peer.hive, self->hive))
       continue;
     int slot = 0;
     while (slot < cards && card[slot] != peer.bdf.as_uint) slot++;
@@ -352,8 +368,7 @@ amdsmi_status_t amdsmi_get_gpu_device_uuid(amdsmi_processor_handle handle, unsig
   unsigned need = strlen(g.uuid) + 1;
   if (*len < AMDSMI_GPU_UUID_SIZE || *len < need) return AMDSMI_STATUS_INVAL;
   memcpy(uuid, g.uuid, need);
-  *len = need;
-  return AMDSMI_STATUS_SUCCESS;
+  return AMDSMI_STATUS_SUCCESS; // *len stays as given, as in AMD's library
 }
 
 amdsmi_status_t amdsmi_get_gpu_device_bdf(amdsmi_processor_handle handle, amdsmi_bdf_t *bdf) {
@@ -540,7 +555,7 @@ amdsmi_status_t amdsmi_get_gpu_vram_info(amdsmi_processor_handle handle, amdsmi_
   QUERY(handle, info);
   *info = (amdsmi_vram_info_t){.vram_vendor = "AMD mock", .vram_size = g.total};
   for (size_t i = 0; i < sizeof types / sizeof *types; i++)
-    if (!strcmp(g.vram_type, types[i].name)) info->vram_type = types[i].type;
+    if (!strcasecmp(g.vram_type, types[i].name)) info->vram_type = types[i].type;
   return AMDSMI_STATUS_SUCCESS;
 }
 

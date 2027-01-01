@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 
@@ -28,7 +29,9 @@ struct amdgpu_device {
 struct gpu {
   char name[256];
   uint32_t device_id, compute_units; // of the whole card, see load
-  uint64_t vram, used;               // bytes
+  uint32_t gfx_target, gfx_max_mhz, mem_max_mhz, vram_type;
+  uint64_t vram, used;          // bytes
+  uint64_t visible, gtt;        // bytes, visible is of the whole card
 };
 
 static FILE *open_state(const char *file) {
@@ -38,31 +41,51 @@ static FILE *open_state(const char *file) {
   return n < (int)sizeof(path) ? fopen(path, "re") : NULL;
 }
 
+static uint32_t vram_type(const char *name) {
+  // Profiles write the type as HBM3E or GDDR6.
+  if (!strncasecmp(name, "hbm", 3))
+    return AMDGPU_VRAM_TYPE_HBM;
+  return !strcasecmp(name, "gddr6") ? AMDGPU_VRAM_TYPE_GDDR6 : AMDGPU_VRAM_TYPE_UNKNOWN;
+}
+
 // load fills g, or fails with ENODEV for a GPU that is absent or has a fatal
-// fault, and EIO for a snapshot it cannot parse.
+// fault, and EIO for a snapshot it cannot parse. It accepts what the AMD SMI
+// mock accepts: four rows at least, and an empty or missing status row.
 static int load(int index, struct gpu *g) {
-  char file[32], row[6][256], line[256], status[32];
+  char file[32], row[5][256], line[256], status[32] = "", type[16] = "";
   snprintf(file, sizeof(file), "smi/gpu%d", index);
   FILE *f = open_state(file);
   if (!f)
     return -ENODEV;
-  int rows = 0;
-  while (rows < 6 && fgets(row[rows], sizeof(row[rows]), f))
-    rows++;
+  *g = (struct gpu){0};
   // The rows hold this partition. Like the real driver, libdrm answers with
   // the whole card on every partition node, which the key lines give.
-  unsigned long long card_vram = 0, card_cus = 0;
-  while (fgets(line, sizeof(line), f)) {
-    sscanf(line, "card_cus %llu", &card_cus);
-    sscanf(line, "card_vram %llu", &card_vram);
+  unsigned long long card_vram = 0, card_cus = 0, visible = 0, gtt = 0;
+  unsigned render, target = 0;
+  int rows = 0;
+  for (; fgets(line, sizeof(line), f); rows++) {
+    if (rows < 5)
+      memcpy(row[rows], line, sizeof(line));
+    else {
+      if (rows == 5)
+        sscanf(line, "%u %u %u %u %u %u", &g->device_id, &g->compute_units, &target, &render, &g->gfx_max_mhz,
+               &g->mem_max_mhz);
+      sscanf(line, "card_cus %llu", &card_cus);
+      sscanf(line, "card_vram %llu", &card_vram);
+      sscanf(line, "visible_vram %llu", &visible);
+      sscanf(line, "gtt %llu", &gtt);
+      sscanf(line, "vram_type %15s", type);
+    }
   }
   fclose(f);
+  g->gfx_target = target;
 
   unsigned long long used, total, uncorrectable;
-  if (rows < 6 || sscanf(row[0], "%*d %*d %*d %*d %llu %llu %llu", &used, &total, &uncorrectable) != 3 ||
-      sscanf(row[4], "%31s", status) != 1 || sscanf(row[5], "%u %u", &g->device_id, &g->compute_units) != 2 ||
+  if (rows < 4 || sscanf(row[0], "%*d %*d %*d %*d %llu %llu %llu", &used, &total, &uncorrectable) != 3 ||
       total > UINT64_MAX >> 20 || used > total)
     return -EIO;
+  if (rows > 4)
+    sscanf(row[4], "%31s", status);
   // The same rule as ras/fatal_error in the agent's sysfs tree.
   if (!strcmp(status, "crashed") || uncorrectable)
     return -ENODEV;
@@ -70,10 +93,20 @@ static int load(int index, struct gpu *g) {
   strcpy(g->name, row[1]);
   if (card_cus && card_cus <= UINT32_MAX)
     g->compute_units = (uint32_t)card_cus;
+  unsigned long long slice_vram = total;
   if (card_vram > total && card_vram <= UINT64_MAX >> 20)
     total = card_vram;
   g->vram = (uint64_t)total << 20;
   g->used = (uint64_t)used << 20;
+  // The snapshot gives the visible VRAM of the slice. A snapshot without it
+  // says nothing against a large BAR, which every profile card has.
+  g->visible = g->vram;
+  if (visible && slice_vram)
+    g->visible = (uint64_t)((unsigned __int128)visible * total / slice_vram);
+  if (g->visible > g->vram)
+    g->visible = g->vram;
+  g->gtt = gtt;
+  g->vram_type = vram_type(type);
   return 0;
 }
 
@@ -136,7 +169,14 @@ API int amdgpu_query_gpu_info(amdgpu_device_handle dev, struct amdgpu_gpu_info *
   int err = load(dev->index, &g);
   if (err)
     return err;
-  *info = (struct amdgpu_gpu_info){.asic_id = g.device_id, .cu_active_number = g.compute_units};
+  // Left zero, for want of a source in the snapshot: chip_rev, the shader
+  // engine and register fields, vram_bit_width and gpu_counter_freq.
+  *info = (struct amdgpu_gpu_info){.asic_id = g.device_id,
+                                   .family_id = g.gfx_target / 10000 == 9 ? AMDGPU_FAMILY_AI : AMDGPU_FAMILY_UNKNOWN,
+                                   .max_engine_clk = (uint64_t)g.gfx_max_mhz * 1000, // kHz
+                                   .max_memory_clk = (uint64_t)g.mem_max_mhz * 1000,
+                                   .cu_active_number = g.compute_units,
+                                   .vram_type = g.vram_type};
   return 0;
 }
 
@@ -146,7 +186,17 @@ API int amdgpu_query_firmware_version(amdgpu_device_handle dev, unsigned type, u
   return dev && version && feature ? -EOPNOTSUPP : -EINVAL;
 }
 
-// All VRAM is CPU visible, nothing is pinned, and there is no GTT.
+static struct drm_amdgpu_heap_info heap(uint64_t size, uint64_t used) {
+  return (struct drm_amdgpu_heap_info){
+      .total_heap_size = size,
+      .usable_heap_size = size,
+      .heap_usage = used < size ? used : size,
+      .max_allocation = size / 4 * 3, // amdgpu_kms.c: three quarters of the usable heap
+  };
+}
+
+// Nothing is pinned, so GTT is never in use. Like the kernel, an id this does
+// not answer is EINVAL.
 API int amdgpu_query_info(amdgpu_device_handle dev, unsigned id, unsigned size, void *value) {
   if (!dev || !value || !size)
     return -EINVAL;
@@ -163,20 +213,18 @@ API int amdgpu_query_info(amdgpu_device_handle dev, unsigned id, unsigned size, 
   switch (id) {
   case AMDGPU_INFO_VRAM_GTT:
     full = sizeof(reply.vram_gtt);
-    reply.vram_gtt.vram_size = reply.vram_gtt.vram_cpu_accessible_size = g.vram;
+    reply.vram_gtt.vram_size = g.vram;
+    reply.vram_gtt.vram_cpu_accessible_size = g.visible;
+    reply.vram_gtt.gtt_size = g.gtt;
     break;
   case AMDGPU_INFO_MEMORY:
     full = sizeof(reply.memory);
-    reply.memory.vram = (struct drm_amdgpu_heap_info){
-        .total_heap_size = g.vram,
-        .usable_heap_size = g.vram,
-        .heap_usage = g.used,
-        .max_allocation = g.vram / 4 * 3, // amdgpu_kms.c: three quarters of the usable heap
-    };
-    reply.memory.cpu_accessible_vram = reply.memory.vram;
+    reply.memory.vram = heap(g.vram, g.used);
+    reply.memory.cpu_accessible_vram = heap(g.visible, g.used);
+    reply.memory.gtt = heap(g.gtt, 0);
     break;
   default:
-    return -EOPNOTSUPP;
+    return -EINVAL;
   }
   memcpy(value, &reply, size < full ? size : full);
   return 0;

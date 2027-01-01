@@ -3,6 +3,7 @@
 #include "fakehip.h"
 
 #include <assert.h>
+#include <stdint.h>
 #include <string.h>
 
 // The struct in AMD's hip_runtime_api.h, 6.4.1 and 7.1.0, on arm64 and amd64.
@@ -22,7 +23,11 @@ int main(void) {
   assert(p.pciDomainID == 0 && p.pciBusID == 3 && p.pciDeviceID == 0);
   assert(p.sharedMemPerBlock == 65536 && p.warpSize == 64 && p.arch.hasDoubles && !p.arch.hasSurfaceFuncs);
   assert(!memcmp(p.uuid.bytes, "9c4f000000000002", 16));
-  assert(p.regsPerBlock == 0 && p.l2CacheSize == 0); // not known, so not made up
+  assert(p.regsPerBlock == 65536 && p.regsPerMultiprocessor == 65536 && p.maxThreadsPerMultiProcessor == 2048);
+  assert(p.l2CacheSize == 4 << 20 && p.persistingL2CacheMaxSize == 4 << 20 && p.memoryBusWidth == 8192);
+  assert(p.totalConstMem == INT32_MAX && p.memPitch == INT32_MAX); // three quarters of 192 GiB, capped as HIP does
+  assert(p.unifiedAddressing == 1 && p.managedMemory == 1 && p.streamPrioritiesSupported == 1);
+  assert(p.cooperativeLaunch == 1 && p.memoryPoolsSupported == 1);
   assert(p.maxThreadsPerBlock == 1024 && p.maxThreadsDim[0] == 1024);
   assert(hipGetDeviceProperties(NULL, 0) == hipErrorInvalidValue);
   assert(hipGetDeviceProperties(&p, 3) == hipErrorInvalidDevice);
@@ -43,8 +48,12 @@ int main(void) {
   assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)69, 1) == hipSuccess && v == 0);
   assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)8, 1) == hipSuccess && v == 1);
   assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)16, 1) == hipSuccess && v == 0);
-  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)19, 1) == hipSuccess && v == 0);
-  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)24, 1) == hipSuccess && v == 0);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)19, 1) == hipSuccess && v == 4 << 20);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)24, 1) == hipSuccess && v == 1);
+  v = -1;
+  assert(hipDeviceGetAttribute(&v, hipDeviceAttributeMemoryBusWidth, 1) == hipSuccess && v == 8192);
+  assert(hipDeviceGetAttribute(&v, hipDeviceAttributeStreamPrioritiesSupported, 1) == hipSuccess && v == 1);
+  assert(hipDeviceGetAttribute(&v, hipDeviceAttributeMaxThreadsPerMultiProcessor, 1) == hipSuccess && v == 2048);
   v = -1;
   assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)99999, 1) == hipErrorInvalidValue && v == -1);
   assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)64, 1) == hipErrorInvalidValue); // unused slot

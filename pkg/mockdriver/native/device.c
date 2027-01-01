@@ -9,10 +9,10 @@
 #include <cuse_lowlevel.h>
 
 #include <errno.h>
-#include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static void on_open(fuse_req_t req, struct fuse_file_info *file) {
@@ -65,7 +65,8 @@ int main(int argc, char **argv) {
       // and a caller with a bad pointer sees EFAULT instead of ENOTTY.
       .flags = CUSE_UNRESTRICTED_IOCTL,
   };
-  if (fcntl(3, F_GETFD) >= 0) {
+  struct stat agent;
+  if (fstat(3, &agent) == 0 && S_ISFIFO(agent.st_mode)) {
     pthread_t watcher;
     if (pthread_create(&watcher, NULL, watch_agent, NULL) != 0) {
       fprintf(stderr, "%s: cannot watch the agent\n", argv[0]);

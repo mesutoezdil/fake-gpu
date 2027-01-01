@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define GIB ((size_t)1 << 30)
@@ -47,7 +48,11 @@ int main(void) {
   assert(hipMalloc(&more, 150 * GIB) == hipErrorOutOfMemory);
   assert(hipFree(held) == hipSuccess && free_gib() == 192);
 
-  // A child that outlives its parent keeps none of the parent's memory.
+  // A child that outlives its parent keeps none of the parent's memory. The
+  // grandchild stays alive until main closes the pipe, and drops the inherited
+  // lock as soon as it is scheduled, so the release is awaited, not assumed.
+  int alive[2];
+  assert(pipe(alive) == 0);
   pid_t parent = fork();
   assert(parent >= 0);
   if (!parent) {
@@ -55,13 +60,22 @@ int main(void) {
     pid_t child = fork();
     assert(child >= 0);
     if (!child) {
-      sleep(3);
+      char byte;
+      close(alive[1]);
+      (void)!read(alive[0], &byte, 1);
       _exit(0);
     }
     _exit(0); // no exit handlers, as when killed
   }
   int status;
   assert(waitpid(parent, &status, 0) == parent && status == 0);
-  assert(free_gib() == 192);
+  close(alive[0]);
+  struct timespec start, now, pause = {0, 10000000};
+  assert(clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+  while (free_gib() != 192) {
+    assert(clock_gettime(CLOCK_MONOTONIC, &now) == 0 && now.tv_sec - start.tv_sec < 30);
+    nanosleep(&pause, NULL);
+  }
+  close(alive[1]); // the grandchild was alive for the whole check
   return 0;
 }

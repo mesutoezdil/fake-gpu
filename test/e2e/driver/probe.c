@@ -38,8 +38,10 @@ static void check_memory(amdgpu_device_handle dev, uint64_t vram) {
   struct drm_amdgpu_info_vram_gtt size;
   equal("VRAM_GTT query", amdgpu_query_info(dev, AMDGPU_INFO_VRAM_GTT, sizeof(size), &size), 0);
   equal("vram_size", size.vram_size, vram);
-  equal("vram_cpu_accessible_size", size.vram_cpu_accessible_size, vram);
-  equal("gtt_size", size.gtt_size, 0);
+  // The profile's own numbers are not known here: CPU visible VRAM is some of
+  // the VRAM, and there is GTT, as on real amdgpu.
+  equal("vram_cpu_accessible_size within VRAM", size.vram_cpu_accessible_size > 0 && size.vram_cpu_accessible_size <= vram, 1);
+  equal("gtt_size present", size.gtt_size > 0, 1);
 
   struct drm_amdgpu_memory_info memory;
   equal("MEMORY query", amdgpu_query_info(dev, AMDGPU_INFO_MEMORY, sizeof(memory), &memory), 0);
@@ -47,8 +49,9 @@ static void check_memory(amdgpu_device_handle dev, uint64_t vram) {
   equal("usable_heap_size", memory.vram.usable_heap_size, vram);
   equal("heap_usage within VRAM", memory.vram.heap_usage <= vram, 1);
   equal("max_allocation", memory.vram.max_allocation, vram / 4 * 3);
-  equal("cpu_accessible_vram total", memory.cpu_accessible_vram.total_heap_size, vram);
-  equal("gtt total", memory.gtt.total_heap_size, 0);
+  equal("cpu_accessible_vram total", memory.cpu_accessible_vram.total_heap_size, size.vram_cpu_accessible_size);
+  equal("gtt total", memory.gtt.total_heap_size, size.gtt_size);
+  equal("gtt max_allocation", memory.gtt.max_allocation, size.gtt_size / 4 * 3);
 
   // HAMi asks for the first heap only.
   struct {
@@ -73,7 +76,7 @@ static void check_refusals(int fd, amdgpu_device_handle dev) {
   amdgpu_device_handle other;
   equal("empty buffer", amdgpu_query_info(dev, AMDGPU_INFO_MEMORY, 0, buffer), -EINVAL);
   equal("no buffer", amdgpu_query_info(dev, AMDGPU_INFO_MEMORY, 8, NULL), -EINVAL);
-  equal("unknown query", amdgpu_query_info(dev, AMDGPU_INFO_TIMESTAMP, 8, buffer), -EOPNOTSUPP);
+  equal("unknown query", amdgpu_query_info(dev, AMDGPU_INFO_TIMESTAMP, 8, buffer), -EINVAL);
   equal("firmware query", amdgpu_query_firmware_version(dev, 0, 0, 0, &version, &feature), -EOPNOTSUPP);
   equal("query without a device", amdgpu_query_info(NULL, AMDGPU_INFO_MEMORY, 8, buffer), -EINVAL);
   equal("GPU info without a device", amdgpu_query_gpu_info(NULL, NULL), -EINVAL);
@@ -126,6 +129,10 @@ int main(int argc, char **argv) {
   equal("GPU info query", amdgpu_query_gpu_info(dev, &gpu), 0);
   equal("cu_active_number", gpu.cu_active_number, atoll(argv[2]));
   equal("device ID present", gpu.asic_id != 0, 1);
+  equal("family_id", gpu.family_id, AMDGPU_FAMILY_AI);
+  equal("max_engine_clk present", gpu.max_engine_clk > 0, 1);
+  equal("max_memory_clk present", gpu.max_memory_clk > 0, 1);
+  equal("vram_type", gpu.vram_type, AMDGPU_VRAM_TYPE_HBM);
   const char *name = amdgpu_get_marketing_name(dev);
   if (!name || strcmp(name, argv[4])) {
     printf("FAIL: marketing name = %s, want %s\n", name ? name : "(none)", argv[4]);

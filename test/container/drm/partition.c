@@ -6,6 +6,7 @@
 #include <amdgpu.h>
 #include <amdgpu_drm.h>
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +59,55 @@ static void check(const char *dir, const char *what, const char *snapshot, unsig
   close(fd);
 }
 
+// detail checks what the snapshot says about memory types and clocks, and the
+// snapshots that used to fail: a status row left empty, and no rows past the BDF.
+static void detail(const char *dir) {
+  static const char half[] = "40 100 750 5 300 98304 0 500 1300\nAMD Instinct MI300X\nU\n0000:05:00.0\nhealthy 0 0\n"
+                             "29857 152 90402 131 2100 1300\nslice 1\ncard_cus 304\ncard_vram 196608\ncompute DPX\n"
+                             "visible_vram 51539607552\ngtt 274877906944\nvram_type HBM3E\n";
+  write_file(dir, "smi/gpu3", half);
+  int fd = open("/dev/null", O_RDWR);
+  uint32_t major, minor;
+  amdgpu_device_handle dev;
+  if (amdgpu_device_initialize(fd, &major, &minor, &dev)) {
+    puts("FAIL: detail: initialize");
+    failures++;
+    return;
+  }
+  struct amdgpu_gpu_info gpu;
+  struct drm_amdgpu_info_vram_gtt size;
+  struct drm_amdgpu_memory_info memory;
+  equal("detail gpu info", amdgpu_query_gpu_info(dev, &gpu), 0);
+  equal("detail vram_gtt", amdgpu_query_info(dev, AMDGPU_INFO_VRAM_GTT, sizeof size, &size), 0);
+  equal("detail memory", amdgpu_query_info(dev, AMDGPU_INFO_MEMORY, sizeof memory, &memory), 0);
+  equal("family_id", gpu.family_id, AMDGPU_FAMILY_AI);
+  equal("max_engine_clk", gpu.max_engine_clk, 2100000);
+  equal("max_memory_clk", gpu.max_memory_clk, 1300000);
+  equal("vram_type", gpu.vram_type, AMDGPU_VRAM_TYPE_HBM);
+  equal("vram_cpu_accessible_size", size.vram_cpu_accessible_size, 2 * 51539607552ULL); // the whole card
+  equal("gtt_size", size.gtt_size, 274877906944ULL);
+  equal("cpu accessible total", memory.cpu_accessible_vram.total_heap_size, 2 * 51539607552ULL);
+  equal("gtt total", memory.gtt.total_heap_size, 274877906944ULL);
+  equal("gtt max_allocation", memory.gtt.max_allocation, 274877906944ULL / 4 * 3);
+  equal("gtt usage", memory.gtt.heap_usage, 0);
+  equal("unknown query", amdgpu_query_info(dev, AMDGPU_INFO_TIMESTAMP, 8, &size), -EINVAL);
+  amdgpu_device_deinitialize(dev);
+  close(fd);
+
+  static const char *const sparse[] = {"40 100 750 5 300 98304 0 500 1300\nAMD Instinct MI300X\nU\n0000:05:00.0\n\n",
+                                       "40 100 750 5 300 98304 0 500 1300\nAMD Instinct MI300X\nU\n0000:05:00.0\n"};
+  for (size_t i = 0; i < sizeof sparse / sizeof *sparse; i++) {
+    write_file(dir, "smi/gpu3", sparse[i]);
+    fd = open("/dev/null", O_RDWR);
+    equal("sparse snapshot initialize", amdgpu_device_initialize(fd, &major, &minor, &dev), 0);
+    equal("sparse snapshot gpu info", amdgpu_query_gpu_info(dev, &gpu), 0);
+    equal("sparse snapshot memory", amdgpu_query_info(dev, AMDGPU_INFO_MEMORY, sizeof memory, &memory), 0);
+    equal("sparse total_heap_size", memory.vram.total_heap_size, 96ULL << 30);
+    amdgpu_device_deinitialize(dev);
+    close(fd);
+  }
+}
+
 int main(void) {
   char dir[] = "./drm-partition.XXXXXX";
   if (!mkdtemp(dir)) {
@@ -82,6 +132,8 @@ int main(void) {
 
   snprintf(whole, sizeof whole, "%scard_cus 304\ncard_vram 196608\ncompute SPX\n", "40 100 750 5 300 196608 0 500 1300\nAMD Instinct MI300X\nU\n0000:05:00.0\nhealthy 0 0\n29857 304 90402 131 2100 1300\n");
   check(dir, "SPX card", whole, 304, 192ULL << 30);
+
+  detail(dir);
 
   snprintf(whole, sizeof whole, "rm -rf %s", dir);
   if (system(whole))
