@@ -22,10 +22,35 @@ int main(void) {
   assert(p.pciDomainID == 0 && p.pciBusID == 3 && p.pciDeviceID == 0);
   assert(p.sharedMemPerBlock == 65536 && p.warpSize == 64 && p.arch.hasDoubles && !p.arch.hasSurfaceFuncs);
   assert(!memcmp(p.uuid.bytes, "9c4f000000000002", 16));
-  assert(p.regsPerBlock == 0 && p.maxThreadsPerBlock == 0 && p.l2CacheSize == 0); // not known, so not made up
+  assert(p.regsPerBlock == 0 && p.l2CacheSize == 0); // not known, so not made up
+  assert(p.maxThreadsPerBlock == 1024 && p.maxThreadsDim[0] == 1024);
   assert(hipGetDeviceProperties(NULL, 0) == hipErrorInvalidValue);
   assert(hipGetDeviceProperties(&p, 3) == hipErrorInvalidDevice);
   assert(hipGetDeviceProperties(&p, -1) == hipErrorInvalidDevice);
+
+  // hipDeviceGetAttribute agrees with the struct, with the numbers of hip_runtime_api.h.
+  int v = -1;
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)87, 1) == hipSuccess && v == 64);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)63, 1) == hipSuccess && v == 304);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)5, 1) == hipSuccess && v == 2100000);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)60, 1) == hipSuccess && v == 1300000);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)23, 1) == hipSuccess && v == 9);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)61, 1) == hipSuccess && v == 4);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)56, 1) == hipSuccess && v == 1024);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)74, 1) == hipSuccess && v == 65536);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)67, 1) == hipSuccess && v == 3);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)68, 1) == hipSuccess && v == 0);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)69, 1) == hipSuccess && v == 0);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)8, 1) == hipSuccess && v == 1);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)16, 1) == hipSuccess && v == 0);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)19, 1) == hipSuccess && v == 0);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)24, 1) == hipSuccess && v == 0);
+  v = -1;
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)99999, 1) == hipErrorInvalidValue && v == -1);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)64, 1) == hipErrorInvalidValue); // unused slot
+  assert(hipDeviceGetAttribute(NULL, (hipDeviceAttribute_t)87, 1) == hipErrorInvalidValue);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)87, 3) == hipErrorInvalidDevice);
+  assert(hipDeviceGetAttribute(&v, (hipDeviceAttribute_t)87, -1) == hipErrorInvalidDevice);
 
   int peer = -1;
   assert(hipDeviceCanAccessPeer(&peer, 0, 2) == hipSuccess && peer == 1);

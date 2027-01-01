@@ -205,6 +205,7 @@ static int read_card(int card, gpu_t *g) {
     fclose(f);
     return 0;
   }
+  fscanf(f, "%*[^\n]"); // a name longer than the buffer must not leak into the next row
   int rest = fscanf(f, "%*s %x:%x:%x.%*x %31s %*d %*d %*d %d %d %d %d %d", (unsigned *)&g->domain,
                     (unsigned *)&g->bus, (unsigned *)&g->device, status, &g->cus, &g->gfx_target,
                     &g->render_minor, &g->gfx_mhz, &g->mem_mhz);
@@ -565,21 +566,22 @@ hipError_t hipDeviceTotalMem(size_t *bytes, hipDevice_t device) {
   LEAVE(hipSuccess);
 }
 
-// Fields neither the snapshot, the KFD topology nor HIP itself settles stay 0.
-hipError_t hipGetDeviceProperties(hipDeviceProp_t *prop, int device) {
-  ENTER();
-  if (!prop)
-    LEAVE(hipErrorInvalidValue);
-  if (device < 0 || device >= gpu_count)
-    LEAVE(hipErrorInvalidDevice);
-  const gpu_t *g = &gpus[device];
-  int lds = g->lds_kib << 10;
+// CDNA has 64 KiB of LDS and 64-wide waves; a snapshot without KFD topology says neither.
+#define DEFAULT_LDS_KIB 64
+#define DEFAULT_WAVE_SIZE 64
+
+// fill_props builds the property struct of a card. Fields neither the snapshot,
+// the KFD topology nor HIP itself settles stay 0.
+static void fill_props(const gpu_t *g, hipDeviceProp_t *prop) {
+  int lds = (g->lds_kib ? g->lds_kib : DEFAULT_LDS_KIB) << 10;
   *prop = (hipDeviceProp_t){
       .totalGlobalMem = g->total,
       .sharedMemPerBlock = lds,
       .sharedMemPerBlockOptin = lds,
       .maxSharedMemoryPerMultiProcessor = lds,
-      .warpSize = g->wave_size,
+      .warpSize = g->wave_size ? g->wave_size : DEFAULT_WAVE_SIZE,
+      .maxThreadsPerBlock = 1024,
+      .maxThreadsDim = {1024, 1024, 1024},
       .clockRate = g->gfx_mhz * 1000,
       .memoryClockRate = g->mem_mhz * 1000,
       .multiProcessorCount = g->cus,
@@ -617,6 +619,86 @@ hipError_t hipGetDeviceProperties(hipDeviceProp_t *prop, int device) {
   }
   if (g->gfx_target)
     snprintf(prop->gcnArchName, sizeof(prop->gcnArchName), "gfx%d%x%x", prop->major, prop->minor, g->gfx_target % 100);
+}
+
+hipError_t hipGetDeviceProperties(hipDeviceProp_t *prop, int device) {
+  ENTER();
+  if (!prop)
+    LEAVE(hipErrorInvalidValue);
+  if (device < 0 || device >= gpu_count)
+    LEAVE(hipErrorInvalidDevice);
+  fill_props(&gpus[device], prop);
+  LEAVE(hipSuccess);
+}
+
+// hipDeviceGetAttribute answers from the same data as the property struct. The
+// numbers are those of hipDeviceAttribute_t in hip_runtime_api.h.
+hipError_t hipDeviceGetAttribute(int *value, hipDeviceAttribute_t attr, int device) {
+  ENTER();
+  if (!value)
+    LEAVE(hipErrorInvalidValue);
+  if (device < 0 || device >= gpu_count)
+    LEAVE(hipErrorInvalidDevice);
+  hipDeviceProp_t p;
+  fill_props(&gpus[device], &p);
+  int v;
+  switch ((int)attr) {
+  case hipDeviceAttributeEccEnabled: v = p.ECCEnabled; break;
+  case hipDeviceAttributeAccessPolicyMaxWindowSize: v = p.accessPolicyMaxWindowSize; break;
+  case hipDeviceAttributeAsyncEngineCount: v = p.asyncEngineCount; break;
+  case hipDeviceAttributeCanMapHostMemory: v = p.canMapHostMemory; break;
+  case hipDeviceAttributeClockRate: v = p.clockRate; break;
+  case hipDeviceAttributeComputeMode: v = p.computeMode; break;
+  case hipDeviceAttributeConcurrentKernels: v = p.concurrentKernels; break;
+  case hipDeviceAttributeConcurrentManagedAccess: v = p.concurrentManagedAccess; break;
+  case hipDeviceAttributeCooperativeLaunch: v = p.cooperativeLaunch; break;
+  case hipDeviceAttributeCooperativeMultiDeviceLaunch: v = p.cooperativeMultiDeviceLaunch; break;
+  case hipDeviceAttributeDeviceOverlap: v = p.deviceOverlap; break;
+  case hipDeviceAttributeGlobalL1CacheSupported: v = p.globalL1CacheSupported; break;
+  case hipDeviceAttributeIntegrated: v = p.integrated; break;
+  case hipDeviceAttributeIsMultiGpuBoard: v = p.isMultiGpuBoard; break;
+  case hipDeviceAttributeKernelExecTimeout: v = p.kernelExecTimeoutEnabled; break;
+  case hipDeviceAttributeL2CacheSize: v = p.l2CacheSize; break;
+  case hipDeviceAttributeLocalL1CacheSupported: v = p.localL1CacheSupported; break;
+  case hipDeviceAttributeComputeCapabilityMajor: v = p.major; break;
+  case hipDeviceAttributeComputeCapabilityMinor: v = p.minor; break;
+  case hipDeviceAttributeManagedMemory: v = p.managedMemory; break;
+  case hipDeviceAttributeMaxBlocksPerMultiProcessor: v = p.maxBlocksPerMultiProcessor; break;
+  case hipDeviceAttributeMaxBlockDimX: v = p.maxThreadsDim[0]; break;
+  case hipDeviceAttributeMaxBlockDimY: v = p.maxThreadsDim[1]; break;
+  case hipDeviceAttributeMaxBlockDimZ: v = p.maxThreadsDim[2]; break;
+  case hipDeviceAttributeMaxGridDimX: v = p.maxGridSize[0]; break;
+  case hipDeviceAttributeMaxGridDimY: v = p.maxGridSize[1]; break;
+  case hipDeviceAttributeMaxGridDimZ: v = p.maxGridSize[2]; break;
+  case hipDeviceAttributeMaxThreadsPerBlock: v = p.maxThreadsPerBlock; break;
+  case hipDeviceAttributeMaxThreadsPerMultiProcessor: v = p.maxThreadsPerMultiProcessor; break;
+  case hipDeviceAttributeMaxPitch: v = (int)p.memPitch; break;
+  case hipDeviceAttributeMemoryBusWidth: v = p.memoryBusWidth; break;
+  case hipDeviceAttributeMemoryClockRate: v = p.memoryClockRate; break;
+  case hipDeviceAttributeMultiGpuBoardGroupID: v = p.multiGpuBoardGroupID; break;
+  case hipDeviceAttributeMultiprocessorCount: v = p.multiProcessorCount; break;
+  case hipDeviceAttributePageableMemoryAccess: v = p.pageableMemoryAccess; break;
+  case hipDeviceAttributePciBusId: v = p.pciBusID; break;
+  case hipDeviceAttributePciDeviceId: v = p.pciDeviceID; break;
+  case hipDeviceAttributePciDomainId: v = p.pciDomainID; break;
+  case hipDeviceAttributePersistingL2CacheMaxSize: v = p.persistingL2CacheMaxSize; break;
+  case hipDeviceAttributeMaxRegistersPerBlock: v = p.regsPerBlock; break;
+  case hipDeviceAttributeMaxRegistersPerMultiprocessor: v = p.regsPerMultiprocessor; break;
+  case hipDeviceAttributeMaxSharedMemoryPerBlock: v = (int)p.sharedMemPerBlock; break;
+  case hipDeviceAttributeSharedMemPerBlockOptin: v = (int)p.sharedMemPerBlockOptin; break;
+  case hipDeviceAttributeSharedMemPerMultiprocessor: v = (int)p.sharedMemPerMultiprocessor; break;
+  case hipDeviceAttributeStreamPrioritiesSupported: v = p.streamPrioritiesSupported; break;
+  case hipDeviceAttributeTextureAlignment: v = (int)p.textureAlignment; break;
+  case hipDeviceAttributeTotalConstantMemory: v = (int)p.totalConstMem; break;
+  case hipDeviceAttributeUnifiedAddressing: v = p.unifiedAddressing; break;
+  case hipDeviceAttributeWarpSize: v = p.warpSize; break;
+  case hipDeviceAttributeClockInstructionRate: v = p.clockInstructionRate; break;
+  case hipDeviceAttributeMaxSharedMemoryPerMultiprocessor: v = (int)p.maxSharedMemoryPerMultiProcessor; break;
+  case hipDeviceAttributeIsLargeBar: v = p.isLargeBar; break;
+  case hipDeviceAttributeAsicRevision: v = p.asicRevision; break;
+  default: LEAVE(hipErrorInvalidValue);
+  }
+  *value = v;
   LEAVE(hipSuccess);
 }
 

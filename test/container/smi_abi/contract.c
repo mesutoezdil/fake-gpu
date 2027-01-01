@@ -69,6 +69,7 @@ static void lifecycle(void) {
   OK(amdsmi_get_lib_version(&version));
   EQ(version.major, 27);
   EQ(amdsmi_get_lib_version(NULL), AMDSMI_STATUS_INVAL);
+  EQ(amdsmi_shut_down(), AMDSMI_STATUS_NOT_INIT);
   const char *text;
   OK(amdsmi_status_code_to_string(AMDSMI_STATUS_NOT_INIT, &text));
   SAME(text, "AMDSMI_STATUS_NOT_INIT");
@@ -409,7 +410,10 @@ static void odd_files(void) {
   static char lines[4000];
   memset(lines, 'x', sizeof lines - 1);
   const char *broken[] = {"", "1 2 3\nname\nu\nbdf\n", lines,
-                          "40 100 300 5 300 65536 0 500 1600\nname\nu\n0000:03:00.0\nhealthy 0 -1\n"};
+                          "40 100 300 5 300 65536 0 500 1600\nname\nu\n0000:03:00.0\nhealthy 0 -1\n",
+                          "40 100 300 5 300 65536 0 500 1600\nname\nu\nffffffffff:fff:ff.f\nhealthy 0 0\n",
+                          "40 100 300 5 300 65536 0 500 1600\nname\nu\n0000:03:20.0\nhealthy 0 0\n",
+                          "40 100 300 5 300 65536 0 500 1600\nname\nu\n0000:03:00.8\nhealthy 0 0\n"};
   for (size_t i = 0; i < sizeof broken / sizeof *broken; i++) {
     put("gpu0", broken[i]);
     EQ(amdsmi_get_gpu_asic_info(gpu[0], &asic), AMDSMI_STATUS_UNEXPECTED_DATA);
@@ -472,7 +476,7 @@ int main(void) {
   amdsmi_free_name_value_pairs(NULL);
   OK(amdsmi_shut_down());
   EQ(amdsmi_get_gpu_total_ecc_count(gpu[0], &(amdsmi_error_count_t){0}), AMDSMI_STATUS_NOT_INIT);
-  OK(amdsmi_shut_down());
+  EQ(amdsmi_shut_down(), AMDSMI_STATUS_NOT_INIT);
   if (failures) return 1;
   puts("contract holds");
   return 0;
