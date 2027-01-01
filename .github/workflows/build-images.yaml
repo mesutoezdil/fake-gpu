@@ -35,7 +35,12 @@ jobs:
           platforms: amd64
       - name: Build and save
         run: |
-          CONTAINER_RUNTIME=docker scripts/build-images.sh "$PART"
+          # Base images come from registries that limit anonymous pulls.
+          for attempt in 1 2 3 4; do
+              CONTAINER_RUNTIME=docker scripts/build-images.sh "$PART" && break
+              [ "$attempt" -lt 4 ] || exit 1
+              sleep $((attempt * 30))
+          done
           source scripts/release.env
           mkdir -p tmp/images
           case $PART in
