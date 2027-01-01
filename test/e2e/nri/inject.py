@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """With the NRI plugin on, pods start, and those that ask for it see the mock.
 
-Needs the chart with nri.enabled=true and the DRA driver, and one free GPU.
+Needs the chart with nri.enabled=true, either the DRA driver or the device
+plugin, and one free GPU. A pod that holds a GPU sees only that card in
+amd-smi, with the index it has on the node, whichever allocator gave it.
 """
 import json
 import sys
@@ -30,8 +32,8 @@ def start(name, **options):
 
 
 def amd_smi(name):
-    """PCI addresses amd-smi lists inside a pod."""
-    return [gpu['bdf'] for gpu in json.loads(k.exec(name, 'amd-smi', 'list', '--json').stdout)]
+    """(index, PCI address) of each GPU amd-smi lists inside a pod."""
+    return [(gpu['gpu'], gpu['bdf']) for gpu in json.loads(k.exec(name, 'amd-smi', 'list', '--json').stdout)]
 
 
 def hip_devices(name):
@@ -43,6 +45,7 @@ def hip_devices(name):
 def main():
     fleet = gpupod.agent('/api/gpus')['gpus']
     addresses = [g['pci_bdf'] for g in fleet]
+    dra = k.exists('deviceclass', 'gpu.amd.com', namespace=None)
     with e2e.scratch_namespace(k, NS, keep=e2e.env_flag('KEEP'), wait=True):
         assert start('plain') == (set(), False), 'a pod that wants no GPU was changed'
         e2e.ok('a pod without GPUs starts, unchanged')
@@ -50,18 +53,27 @@ def main():
         nodes, overlay = start('annotated', annotations={'fake-gpu.amd.com/devices': 'true'})
         assert nodes == {'kfd'} | {f'renderD{128 + g["index"]}' for g in fleet} and overlay, (nodes, overlay)
         e2e.ok(f'an annotated pod starts with /dev/kfd and all {len(fleet)} render nodes')
-        assert amd_smi('annotated') == addresses, amd_smi('annotated')
+        assert amd_smi('annotated') == list(enumerate(addresses)), amd_smi('annotated')
         e2e.ok('amd-smi in it lists the GPUs of the node')
 
-        k.apply(gpupod.claim('one'))
-        nodes, overlay = start('allocated', claim='one')
-        assert nodes == gpupod.nodes_of(gpupod.held(k, 'one')) and len(nodes) == 3 and overlay, (nodes, overlay)
-        mine = [addresses[int(name.split('-')[1])] for name in gpupod.held(k, 'one')]
-        assert amd_smi('allocated') == mine, (amd_smi('allocated'), mine)
-        e2e.ok('a pod with an allocated GPU keeps to that one, and amd-smi lists only it')
+        # The card must not be the first, or the index could not tell the node's
+        # from a renumbered one. DRA can ask for a card; the plugin gets it by
+        # a pod that holds the first.
+        if dra:
+            k.apply(gpupod.claim('one', gpupod.request('gpu', gpupod.at(addresses[3]))))
+        else:
+            start('holder', gpus=1)
+        nodes, overlay = start('allocated', **({'claim': 'one'} if dra else {'gpus': 1}))
+        card, = {int(node[4:]) for node in nodes if node.startswith('card')}
+        assert card > 0 and nodes == gpupod.nodes_of([f'gpu-{card}-{128 + card}']) and overlay, (nodes, overlay)
+        assert not dra or nodes == gpupod.nodes_of(gpupod.held(k, 'one')), (nodes, gpupod.held(k, 'one'))
+        assert amd_smi('allocated') == [(card, addresses[card])], (amd_smi('allocated'), card)
+        e2e.ok('a pod with an allocated GPU keeps to that one, and amd-smi lists only it, with its node index')
 
         k.delete('pod', 'allocated')
-        for name, options, want in (('hip-one', {'claim': 'one'}, 1),
+        if not dra:
+            k.delete('pod', 'holder')
+        for name, options, want in (('hip-one', {'claim': 'one'} if dra else {'gpus': 1}, 1),
                                     ('hip-all', {'annotations': {'fake-gpu.amd.com/devices': 'true'}}, len(fleet))):
             k.apply(gpupod.pod(name, image=PYTHON, **options))
             k.ready(name)

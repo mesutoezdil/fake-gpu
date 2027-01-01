@@ -56,15 +56,19 @@ func gpuProfile(n int) *profile.Profile {
 
 func TestHelperExitsWhenAgentDies(t *testing.T) {
 	p := scriptedProvider(t)
+	began := time.Now()
 	if err := p.start(255, "kfd"); err != nil {
 		t.Fatal(err)
 	}
 	e := p.endpoints[255]
 	t.Cleanup(e.stop)
+	// The helper is up once its node exists; it must then stay alive ten times
+	// as long as that took, and at least 300 ms.
+	window := max(10*time.Since(began), 300*time.Millisecond)
 	select {
 	case <-e.done:
 		t.Fatal("helper exited while the agent was alive")
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(window):
 	}
 	// What the kernel does to the pipe when the agent is killed.
 	_ = e.alive.Close()

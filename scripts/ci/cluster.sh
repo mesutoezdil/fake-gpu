@@ -10,7 +10,8 @@
 #   scripts/ci/cluster.sh profile        scheduling and faults for one PROFILE
 #   scripts/ci/cluster.sh switch         helm upgrade to other GPUs; with the
 #                                        plugin also GPU health
-#   scripts/ci/cluster.sh nri            pods the NRI plugin changes, and others
+#   scripts/ci/cluster.sh nri            pods the NRI plugin changes, and others; with
+#                                        either allocator
 #   scripts/ci/cluster.sh telemetry      AMD's exporter with Prometheus Operator
 #   scripts/ci/cluster.sh demo           the presenter demos
 #

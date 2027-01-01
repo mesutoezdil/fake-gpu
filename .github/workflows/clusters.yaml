@@ -71,6 +71,7 @@ jobs:
           {"suite": "upstream-dra"},
           {"suite": "switch", "allocator": "dra"},
           {"suite": "nri"},
+          {"suite": "nri", "allocator": "device-plugin"},
           {"suite": "profile", "profile": "mi210"},
           {"suite": "profile", "profile": "mi250x"},
           {"suite": "profile", "profile": "mi300a"},
