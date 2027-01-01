@@ -143,6 +143,49 @@ func TestKFDTopology(t *testing.T) {
 	}
 }
 
+// An MI250X hive is the eight GCDs of four packages: direct neighbours report
+// their links, the others the hops through them.
+func TestMI250XLinks(t *testing.T) {
+	p := catalog(t).Profiles["mi250x"]
+	tree, read := rendered(t, p)
+	cpus := 2
+	for _, x := range []struct {
+		from, to int
+		weight   string
+		maxMBps  string
+	}{
+		{0, 1, "15", "200000"}, {0, 4, "15", "100000"}, {0, 6, "15", "50000"},
+		{0, 2, "30", "0"}, {0, 3, "30", "0"}, {1, 6, "30", "0"}, {9, 10, "30", "0"}, {9, 8, "15", "200000"},
+	} {
+		from := p.Devices[x.from]
+		for i, peer := range peers(p, from) {
+			if peer.Index != x.to {
+				continue
+			}
+			for _, kind := range []string{"io_links", "p2p_links"} {
+				n := i
+				if kind == "io_links" {
+					n++ // link 0 leads to the CPU
+				}
+				k := props(read(fmt.Sprintf("%s/%s/%d/properties", node(cpus+x.from), kind, n)))
+				if k["node_to"] != strconv.Itoa(cpus+x.to) || k["weight"] != x.weight || k["max_bandwidth"] != x.maxMBps {
+					t.Errorf("GCD %d to %d %s: %v, want weight %s bandwidth %s", x.from, x.to, kind, k, x.weight, x.maxMBps)
+				}
+			}
+		}
+	}
+	for _, far := range []int{8, 15} { // another node is another hive
+		for _, peer := range peers(p, p.Devices[0]) {
+			if peer.Index == far {
+				t.Errorf("GCD 0 is linked to GCD %d of another hive", far)
+			}
+		}
+	}
+	if got := props(read(node(cpus) + "/properties"))["io_links_count"]; got != "8" || !exists(t, tree, node(cpus)+"/p2p_links/6/properties") {
+		t.Errorf("GCD 0 has io_links_count %s, want the CPU and seven GCDs", got)
+	}
+}
+
 // KFD prints every property in decimal, and libhsakmt stops at the first
 // value sscanf cannot read as one.
 func TestKFDPropertiesAreDecimal(t *testing.T) {

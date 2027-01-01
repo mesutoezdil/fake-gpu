@@ -50,9 +50,26 @@ device_defaults:
   ecc:
     enabled: true
 
+# Two nodes of four packages, as AMD documents one: the two GCDs of a package
+# share four links, and the packages are joined by single and double links.
+# Positions are the GCD numbers of AMD's MI250 node diagram.
 xgmi:
   hive_id: "2500000000000001"
+  gpus_per_hive: 8
   bandwidth_per_link_gbps: 50
+  links:
+    - {a: 0, b: 1, count: 4}
+    - {a: 2, b: 3, count: 4}
+    - {a: 4, b: 5, count: 4}
+    - {a: 6, b: 7, count: 4}
+    - {a: 0, b: 4, count: 2}
+    - {a: 2, b: 6, count: 2}
+    - {a: 0, b: 6, count: 1}
+    - {a: 1, b: 7, count: 1}
+    - {a: 2, b: 4, count: 1}
+    - {a: 3, b: 5, count: 1}
+    - {a: 1, b: 3, count: 1}
+    - {a: 5, b: 7, count: 1}
 
 # One card per address, numbered in this order.
 pcie_topology:
