@@ -1,0 +1,38 @@
+# Weekly, one pull request per ecosystem. Actions and base images stay pinned by
+# commit or digest: Dependabot rewrites the pin together with its version comment.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directories:
+      - /
+      - /deploy/dra/image
+      - /deploy/driver-mock
+      - /deploy/kind-node
+      - /deploy/metrics-exporter
+      - /examples/hip-cpu
+    schedule:
+      interval: weekly
+    groups:
+      images:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /scripts/docs
+    schedule:
+      interval: weekly
+    groups:
+      docs:
+        patterns: ["*"]

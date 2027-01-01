@@ -5,7 +5,7 @@
 ARG FAKE_GPU_IMAGE=fake-gpu:local
 FROM ${FAKE_GPU_IMAGE} AS tools
 
-FROM public.ecr.aws/docker/library/gcc:14
+FROM public.ecr.aws/docker/library/gcc:14@sha256:5a07fd96b737548c7e4a006560bbec0b7b9ee49903d23b25d0241def7d372567
 RUN apt-get update && apt-get install -y --no-install-recommends libtbb-dev \
     && rm -rf /var/lib/apt/lists/*
 # Header-only and archived upstream, so a pinned commit is all there is to track.
@@ -16,5 +16,7 @@ COPY saxpy.cpp /src/saxpy.cpp
 RUN g++ -std=c++17 -O2 '-DVALGRIND_STACK_REGISTER(a,b)=' -I/opt/hip-cpu/include /src/saxpy.cpp \
     -ltbb -pthread -o /usr/local/bin/saxpy
 COPY --from=tools /usr/local/bin/fakegpuctl /usr/local/bin/fakegpuctl
+RUN useradd --system --uid 10001 --no-create-home hip
+USER hip
 ENV FAKE_GPU_API=http://fake-gpu:8080
 ENTRYPOINT ["fakegpuctl", "exec", "-gpu", "0", "util=90", "--", "saxpy"]

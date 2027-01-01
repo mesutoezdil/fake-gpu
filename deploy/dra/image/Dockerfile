@@ -5,5 +5,7 @@ ARG UPSTREAM_COMMIT
 LABEL org.opencontainers.image.source=https://github.com/ROCm/k8s-gpu-dra-driver \
       org.opencontainers.image.revision=$UPSTREAM_COMMIT \
       org.opencontainers.image.licenses=Apache-2.0
+# Upgrade past the fixed packages the pinned base lacks.
+RUN apk upgrade --no-cache
 COPY LICENSE /licenses/LICENSE
 COPY gpu-kubeletplugin webhook /usr/bin/

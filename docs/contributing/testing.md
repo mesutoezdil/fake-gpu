@@ -134,7 +134,29 @@ Grafana, the device plugin) come from a cache of `docker save` archives, filled 
 pushes and by pull requests from this repository and only read by pull requests from forks,
 so a fork cannot change what `main` loads. The cache is renewed weekly and whenever the
 image list changes; see `scripts/ci/image-cache.sh`. The branch requires `lint`, `unit-and-docker-result`
-and `clusters-result`.
+and `clusters-result`; the ruleset on `main` requires the same three.
+
+Three cluster suites are slow and repeat what others cover, so a pull request runs
+them only in some cases:
+
+| Suite | Every pull request | Also |
+| --- | --- | --- |
+| `allocation` with DRA, `nodes` backend | no | yes |
+| `demo` with DRA | no | yes |
+| `demo` with the device plugin | no | yes |
+| every other suite and job of `clusters` | yes | yes |
+
+"Also" means a push to `main`, the weekly schedule, a manual run, and a pull request
+that has the label `full-ci` or changes `demo/`, `charts/`, `deploy/`,
+`test/e2e/demo/`, `test/e2e/dra/`, `scripts/setup-monitoring.sh`,
+`scripts/ci/cluster.sh`, `scripts/ci/image-cache.sh`, or the workflows and actions
+that build the images and run the suites. `scripts/ci/changed.sh` decides. Until then a
+pull request still runs `allocation` with DRA on the `cuse` backend, which runs the same
+checks, and `telemetry` with both allocators, which runs the bundled monitoring. When a
+change could break the demos, add the label `full-ci`; the run starts when the label is
+added. `clusters-result` passes when these jobs are skipped on purpose.
+
+Releases start from `main`, and the release workflow refuses a commit whose required checks did not pass.
 
 ## Write a test
 

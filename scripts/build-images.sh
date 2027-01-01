@@ -5,7 +5,10 @@
 #
 # Without names it builds everything. Versions come from scripts/release.env.
 # --push never replaces a tag: it checks every tag first and publishes only
-# after all builds have succeeded.
+# after all builds have succeeded. It can be run again after a partial publish:
+# a tag the registry already has is kept, with its digest printed, and only what
+# is missing is built and pushed. The git tag vX.Y.Z is what makes a version
+# final, so --push refuses once it exists; the release workflow creates it last.
 #
 #   CONTAINER_RUNTIME  podman (default when installed) or docker. Docker builds
 #                      either way. Publishing needs podman, which keeps both
@@ -14,6 +17,7 @@
 #   ARCHES             default "amd64 arm64" with podman, this machine's with docker
 #   IMAGE_REGISTRY     default ghcr.io/mesutoezdil
 #   REGISTRY_AUTHFILE  registry credentials for podman and helm
+#   RELEASE_REMOTE     git remote that holds the release tags, default origin
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$ROOT/scripts/release.env"
@@ -63,6 +67,21 @@ published() {
         *'manifest unknown'* | *'name unknown'*) return 1 ;;
         *) die "cannot tell whether $1 is published: $answer" ;;
     esac
+}
+
+# tag_released: the git tag of this version exists on the remote.
+tag_released() {
+    local out
+    if out=$(git -C "$ROOT" ls-remote --tags "${RELEASE_REMOTE:-origin}" "refs/tags/v$RELEASE_VERSION" 2>&1); then
+        [ -n "$out" ]
+    else
+        die "cannot tell whether tag v$RELEASE_VERSION exists: $out"
+    fi
+}
+
+# digest REF: the manifest digest the registry serves for the tag.
+digest() {
+    skopeo inspect --format '{{.Digest}}' "docker://$1"
 }
 
 # The chart must install the images this release builds.
@@ -144,13 +163,18 @@ build() {
     esac
 }
 
+if $push && tag_released; then
+    die "v$RELEASE_VERSION is released; raise the version with scripts/release/bump.sh"
+fi
+
 todo=()
 for part in "${parts[@]}"; do
     if [ "$part" = chart ]; then chart_matches_release; fi
     if $push && published "$(ref "$part")"; then
         # AMD's driver changes only with its pins, so its tag outlives releases.
-        [ "$part" = dra ] || die "$(ref "$part") is already published; raise its version in scripts/release.env"
-        echo "==> $DRA_IMAGE is already published, keeping it"
+        # Any other tag was pushed by an earlier run of this version that stopped
+        # before the git tag: keep what is there and finish the rest.
+        echo "==> $(ref "$part") is already published, keeping it ($(digest "$(ref "$part")"))"
         continue
     fi
     todo+=("$part")
