@@ -123,8 +123,12 @@ they show. The files in `demo/` have to keep working with it.
 | `docs-site` | This site |
 | `driver-backend-published`, `spur-demo`, `release-images` | By hand only |
 
-`lint` and `unit-and-docker` run on every pull request and on every push to
-`main`. The others skip changes that cannot affect them, such as text.
+All of them run on every pull request and every push to `main`, except `docs-site`
+and `release-images`, which look at their own files. `unit-and-docker` and `clusters`
+skip their jobs when a pull request changes only text, and still report through
+`unit-and-docker-result` and `clusters-result`. `clusters` builds each image once per
+architecture and the suites load it. The branch requires `lint`, `unit-and-docker-result`
+and `clusters-result`.
 
 ## Write a test
 
