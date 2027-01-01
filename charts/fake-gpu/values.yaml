@@ -73,7 +73,7 @@ devicePlugin:
 # are healthy enough to schedule.
 metricsExporter:
   enabled: true
-  image: ghcr.io/mesutoezdil/amd-device-metrics-exporter:v1.5.2-fake.3
+  image: ghcr.io/mesutoezdil/amd-device-metrics-exporter:v1.5.2-fake.4
   imagePullPolicy: IfNotPresent
   # Raise it where the exporter runs under emulation.
   readinessTimeoutSeconds: 5
