@@ -3,7 +3,6 @@
 
 Needs every GPU of a single-node cluster free.
 """
-import os
 import sys
 from pathlib import Path
 
@@ -13,7 +12,7 @@ import gpupod
 
 import e2e
 
-NS = os.environ.get('LIFECYCLE_NS', 'amd-dra-lifecycle')
+NS = 'fake-gpu-lifecycle'
 k = e2e.Kubectl(namespace=NS)
 
 

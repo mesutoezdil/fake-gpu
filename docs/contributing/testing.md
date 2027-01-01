@@ -118,13 +118,7 @@ they show. The files in `demo/` have to keep working with it.
 | --- | --- |
 | `lint` | Linters, chart, helpers, console, links |
 | `unit-and-docker` | Go and both libraries on amd64 and arm64, then the container scripts |
-| `dra-discovery` | AMD's discovery code on all profiles |
-| `dra-e2e` | Suites `allocation` and `switch` with DRA, `upstream-dra` and `nri` |
-| `profile-e2e` | Suite `profile` for each of the seven profiles, and `switch` with the device plugin |
-| `same-gpu-partition-allocation` | Suite `partition` |
-| `telemetry-e2e` | Suite `telemetry`, both allocators, amd64 and arm64 |
-| `demo-e2e` | Suite `demo` with both allocators |
-| `driver-backend` | `native.py` and the suites with CUSE nodes |
+| `clusters` | Every cluster suite above on a cluster of its own, `native.py`, and AMD's discovery code on all profiles |
 | `docs-site` | This site |
 | `driver-backend-published`, `spur-demo`, `release-images` | By hand only |
 

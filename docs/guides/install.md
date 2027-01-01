@@ -10,10 +10,9 @@ in 1.34. Run the commands from the root of a checkout.
 
 ## Images
 
-The images and the chart on `ghcr.io/mesutoezdil` are not public, and release
-0.1.0 is older than this documentation. Until the next release, build the images
-from your checkout. The chart then finds them on the node under their release
-names and pulls nothing from GHCR.
+Build the images from your checkout, so that they match the chart in it. The chart
+finds them on the node under their release names and pulls nothing from GHCR.
+Release 0.2.0 is published as `oci://ghcr.io/mesutoezdil/fake-gpu`.
 
 ```bash
 kind create cluster --name fake-gpu --image kindest/node:v1.37.0 \

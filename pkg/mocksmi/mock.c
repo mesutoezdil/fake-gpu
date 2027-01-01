@@ -564,15 +564,13 @@ amdsmi_status_t amdsmi_get_gpu_activity(amdsmi_processor_handle handle, amdsmi_e
 // Every model is a Gen5 x16 device here. Counters are not simulated.
 amdsmi_status_t amdsmi_get_pcie_info(amdsmi_processor_handle handle, amdsmi_pcie_info_t *info) {
   QUERY(handle, info);
+  enum { GEN = 5, LANES = 16, MT_PER_S = 32000 };
   memset(info, 0, sizeof *info);
-  info->pcie_static.max_pcie_width = 16;
-  info->pcie_static.max_pcie_speed = 32000;
-  info->pcie_static.pcie_interface_version = 5;
-  info->pcie_static.max_pcie_interface_version = 5;
-  info->pcie_static.slot_type = AMDSMI_CARD_FORM_FACTOR_PCIE;
   memset(&info->pcie_metric, 0xFF, sizeof info->pcie_metric);
-  info->pcie_metric.pcie_width = 16;
-  info->pcie_metric.pcie_speed = 32000;
+  info->pcie_static.slot_type = AMDSMI_CARD_FORM_FACTOR_PCIE;
+  info->pcie_static.pcie_interface_version = info->pcie_static.max_pcie_interface_version = GEN;
+  info->pcie_static.max_pcie_width = info->pcie_metric.pcie_width = LANES;
+  info->pcie_static.max_pcie_speed = info->pcie_metric.pcie_speed = MT_PER_S;
   return AMDSMI_STATUS_SUCCESS;
 }
 

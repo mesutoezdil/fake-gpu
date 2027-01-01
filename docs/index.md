@@ -12,8 +12,8 @@ that line is.
 
 ## Start
 
-- On one machine, without a cluster: the Docker commands at the top of the
-  [README](../README.md#one-minute-no-cluster).
+- On one machine, without a cluster: the Docker commands in the
+  [README](../README.md#try-it).
 - On a kind cluster, scheduling only: the [quick start](getting-started.md).
 - With Prometheus and Grafana, other cards or your own cluster:
   [Install on Kubernetes](guides/install.md).

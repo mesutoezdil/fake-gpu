@@ -24,11 +24,11 @@ diff <(from_config kind.yaml) <(grep -v '^#' "$ROOT/deploy/kind-node/kind-config
     fail "deploy/kind-node/kind-config.yaml is not the default configuration"
 pass "the static kind configuration is the default one"
 
-from_config runtime.json --set kind.grafanaPort=3100 --set-string monitoring.grafana.adminPassword=12345 > "$OUT/runtime"
+from_config runtime.json --set hostPorts.grafana=3100 --set-string monitoring.grafana.adminPassword=12345 > "$OUT/runtime"
 python3 - "$OUT/runtime" <<'E2' || fail "runtime.json" "$(cat "$OUT/runtime")"
 import json, sys
 got = json.load(open(sys.argv[1]))
-assert got["grafanaURL"] == "http://localhost:3100" and got["grafanaPassword"] == "12345" and got["mockDashboardEnabled"] is True
+assert got["grafanaURL"] == "http://localhost:3100" and got["grafanaPassword"] == "12345" and got["console"] is True
 E2
-if from_config kind.yaml --set kind.grafanaPort=8080 > /dev/null 2>&1; then fail "accepted one host port for two services"; fi
+if from_config kind.yaml --set hostPorts.grafana=8080 > /dev/null 2>&1; then fail "accepted one host port for two services"; fi
 pass "the demo script reads the ports and password from the same values"

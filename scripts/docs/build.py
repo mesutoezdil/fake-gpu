@@ -65,8 +65,7 @@ def relink(text, source, page, site):
 
 def stage():
     shutil.rmtree(PAGES, ignore_errors=True)
-    # docs/README.md is GitHub's index of the folder; the site has a menu.
-    names = [n for n in tracked('docs/**/*.md', 'docs/*.md', 'demo/**/*.md', 'demo/*.md') if n != 'docs/README.md']
+    names = tracked('docs/**/*.md', 'docs/*.md', 'demo/**/*.md', 'demo/*.md')
     site = {name: 'index.md' if name == HOME else name for name in names}
     site |= {name: name for name in tracked('docs/img')}
     for name, page in site.items():

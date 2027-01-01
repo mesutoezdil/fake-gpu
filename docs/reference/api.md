@@ -3,7 +3,8 @@
 The agent on every node serves an HTTP API, the console and a metrics endpoint
 on one port. In the Docker mode and on the example kind cluster that is
 `localhost:8080`. There is no authentication. Browsers may only change state from
-the console itself; a request from another origin gets 403.
+the console itself; a change asked for by another origin gets
+403, and a page there cannot read the answers.
 
 ## Read
 

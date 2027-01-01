@@ -53,14 +53,27 @@ render agent "${PLUGIN[@]}" --show-only templates/agent.yaml
 has "$OUT/agent" "name: ${base#http://}"
 pass "the device plugin and the exporter start after the agent and follow the profile"
 
-render monitored
-for metric in $(grep -oE 'gpu_\([a-z_|]+\)' "$OUT/monitored" | head -1 | tr -d '()' | sed 's/^gpu_//' | tr '|' ' '); do
-    has "$ROOT/charts/fake-gpu/files/grafana-dashboard.yaml" "\"gpu_$metric\""
-done
-pass "every agent metric Prometheus keeps has a panel"
-
-cmp -s "$ROOT/deploy/metrics-exporter/grafana-dashboard.yaml" "$ROOT/charts/fake-gpu/files/grafana-dashboard.yaml" ||
-    fail "the two monitoring stacks have different dashboards"
-pass "both monitoring stacks use one dashboard"
+render boards --set metricsExporter.dashboard.enabled=true
+python3 - "$OUT/boards" <<'PY'
+import json, re, sys
+text = open(sys.argv[1]).read()
+bundled, sidecar = (json.loads(json.loads(m)) for m in re.findall(r'^  (?:board|fake-gpu.json): (".*")$', text, re.M))
+assert bundled == sidecar, 'the two monitoring stacks have different dashboards'
+panels = bundled['panels']
+assert all(p['title'] and p['targets'][0]['expr'] for p in panels) and len({p['id'] for p in panels}) == len(panels)
+for y in {p['gridPos']['y'] for p in panels}:
+    row = [p['gridPos'] for p in panels if p['gridPos']['y'] == y]
+    assert [r['x'] for r in row] == [sum(r['w'] for r in row[:i]) for i in range(len(row))] and sum(r['w'] for r in row) == 24, row
+    assert len({r['h'] for r in row}) == 1, row
+queries = ' '.join(p['targets'][0]['expr'] for p in panels)
+for metric in re.search(r'gpu_\(([a-z_|]+)\)', text)[1].split('|'):
+    assert 'gpu_' + metric in queries, f'gpu_{metric} is kept but has no panel'
+# AMD's exporter puts the pod in its labels, so a bare metric draws a GPU once per pod.
+for p in panels:
+    expr = p['targets'][0]['expr']
+    assert p['type'] != 'table' or 'unit' not in p['fieldConfig']['defaults'], f'{p["title"]}: every number gets the unit, the GPU too'
+    assert p['type'] in ('stat', 'table') or not re.match(r'amd_', expr), f'{p["title"]} is not one line per GPU: {expr}'
+PY
+pass "both monitoring stacks get one dashboard, which shows every metric they keep"
 
 for check in dra demo driver_mock; do "$ROOT/test/chart/$check.sh"; done

@@ -1,8 +1,8 @@
 {{- $on := include "ports" . | fromJson }}
 {{- dict
-  "mockDashboardEnabled" $on.console
-  "mockURL" (printf "http://localhost:%v" .Values.kind.mockDashboardPort)
-  "grafanaEnabled" $on.grafana
-  "grafanaURL" (printf "http://localhost:%v" .Values.kind.grafanaPort)
+  "console" $on.console
+  "consoleURL" (printf "http://localhost:%v" .Values.hostPorts.console)
+  "grafana" $on.grafana
+  "grafanaURL" (printf "http://localhost:%v" .Values.hostPorts.grafana)
   "grafanaPassword" (toString .Values.monitoring.grafana.adminPassword)
   | toJson }}

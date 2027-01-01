@@ -10,6 +10,15 @@ has "$OUT/driver" '/var/lib/fake-gpu/sys'
 has "$OUT/driver" 'operator: Exists'
 pass "the driver reads the mock sysfs and runs wherever the agent does"
 
+for allocator in dra devicePlugin; do
+    render images --set "dra.enabled=false,$allocator.enabled=true"
+    lacks "$OUT/images" busybox
+done
+render images --set image.repository=here/agent,image.tag=v1,dra.image.repository=here/driver,dra.image.tag=v2
+[ "$(grep -c 'image: "\?here/driver:v2' "$OUT/images")" = 2 ]
+[ "$(grep -A1 'name: wait-for-agent' "$OUT/images" | grep -c 'image: here/agent:v1')" = 1 ]
+pass "helper containers run in images the node needs anyway"
+
 rejects 'dra.mockSysPath must be /var/lib/fake-gpu/sys' --set dra.mockSysPath=/sys
 rejects 'dra.mockSysPath must be /srv/mock/sys' --set mockRootDir=/srv/mock
 rejects 'must match nodeSelector' --set-string nodeSelector.gpu=yes

@@ -1,64 +1,60 @@
 #!/usr/bin/env python3
-"""Prove native opens and libdrm queries inside genuinely allocated Pods."""
+"""A pod that was given a GPU opens it like a driver's device.
+
+The probe opens /dev/kfd and the render node, and asks libdrm_amdgpu for model,
+compute units and memory. A plain device node without a driver fails it.
+"""
 import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'lib'))
+HERE = Path(__file__).resolve()
+sys.path[:0] = [str(HERE.parents[1]), str(HERE.parents[2] / 'lib')]
+import gpupod
+
 import e2e
 
-MODE = os.environ.get('ALLOCATOR', 'dra')
+NS = 'fake-gpu-driver'
+STATE = '/var/lib/fake-gpu'
 IMAGE = os.environ.get('DRIVER_IMAGE', 'local/fake-gpu-driver:test')
-NS = 'amd-driver-consumer-test'
-PARTITION = os.environ.get('PARTITION_MODE', 'SPX')
-SHAPES = {'SPX': (304, 206158430208), 'DPX': (152, 103079215104)}
-MARKER = 'PASS: allocated workload native KFD/render access and libdrm capacity'
+# Compute units and bytes of memory of an MI300X, whole and halved.
+CARD = {'SPX': (304, 192 << 30), 'DPX': (152, 96 << 30)}[os.environ.get('PARTITION_MODE', 'SPX')]
 k = e2e.Kubectl(namespace=NS)
 
 
-def consumer(cu, vram):
-    spec = {'restartPolicy': 'Never', 'containers': [{
-        'name': 'consumer', 'image': IMAGE, 'imagePullPolicy': 'Never',
-        'env': [{'name': 'LD_LIBRARY_PATH', 'value': '/var/lib/fake-gpu/driver/usr/lib64'}],
-        'command': ['sh', '-ec', f'''
-set -- /dev/dri/renderD*
-test "$#" = 1
-test -c "$1"
-exec 3<>/dev/kfd
-driver-probe "$1" {cu} {vram} 'AMD Instinct MI300X'
-echo '{MARKER}'
-'''],
-        'volumeMounts': [{'name': 'state', 'mountPath': '/var/lib/fake-gpu', 'readOnly': True}]}],
-        'volumes': [{'name': 'state', 'hostPath': {'path': '/var/lib/fake-gpu', 'type': 'Directory'}}]}
-    if MODE == 'dra':
-        spec['resourceClaims'] = [{'name': 'gpu', 'resourceClaimTemplateName': 'gpu'}]
-        spec['containers'][0]['resources'] = {'claims': [{'name': 'gpu'}]}
-    else:
-        spec['containers'][0]['resources'] = {'limits': {'amd.com/gpu': 1}}
-    return {'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'name': 'consumer'}, 'spec': spec}
+def probe(how):
+    """A pod that probes the only GPU it sees, and ends."""
+    units, memory = CARD
+    pod = gpupod.pod('probe', image=IMAGE, volumes=[{'name': 'mock', 'hostPath': {'path': STATE, 'type': 'Directory'}}], **how)
+    pod['spec']['containers'][0].update({
+        'imagePullPolicy': 'Never',
+        'env': [{'name': 'LD_LIBRARY_PATH', 'value': STATE + '/driver/usr/lib64'}],
+        'volumeMounts': [{'name': 'mock', 'mountPath': STATE, 'readOnly': True}],
+        'command': ['sh', '-exc', f"""
+            : < /dev/kfd
+            [ "$(ls /dev/dri | grep -c renderD)" = 1 ]
+            driver-probe /dev/dri/renderD* {units} {memory} 'AMD Instinct MI300X'"""]})
+    return pod
 
 
-def finished():
-    phase = k.get('pod', 'consumer')['status'].get('phase')
-    return phase if phase in ('Succeeded', 'Failed') else None
+def ended():
+    status = k.get('pod', 'probe')['status']
+    return status['phase'] if status['phase'] in ('Succeeded', 'Failed') else None
 
 
 def main():
-    assert MODE in ('dra', 'device-plugin'), 'ALLOCATOR must be dra or device-plugin'
-    assert PARTITION in SHAPES, f'PARTITION_MODE must be one of {sorted(SHAPES)}'
-    cu, vram = SHAPES[PARTITION]
-    # Waiting for the deletion lets the next run reuse the namespace name.
+    # The suites run this several times, so the namespace has to be gone after.
     with e2e.scratch_namespace(k, NS, wait=True):
-        if MODE == 'dra':
-            k.apply({'apiVersion': 'resource.k8s.io/v1', 'kind': 'ResourceClaimTemplate',
-                     'metadata': {'name': 'gpu'}, 'spec': {'spec': {'devices': {'requests': [
-                         {'name': 'gpu', 'exactly': {'deviceClassName': 'gpu.amd.com'}}]}}}})
-        k.apply(consumer(cu, vram))
-        phase = e2e.wait_for(finished, 'allocated consumer completes', timeout=180, interval=2)
-        logs = k.out('logs', 'consumer', '-n', NS)
-        print(logs, flush=True)
-        assert phase == 'Succeeded', k.get('pod', 'consumer')['status']
-        assert MARKER in logs, 'consumer did not report success'
+        if os.environ.get('ALLOCATOR', 'dra') == 'dra':
+            k.apply(gpupod.template('one', gpupod.request()))
+            k.apply(probe({'template': 'one'}))
+        else:
+            k.apply(probe({'gpus': 1}))
+        phase = e2e.wait_for(ended, 'the probe ends', timeout=180, interval=2)
+        log = k.out('logs', 'probe', '-n', NS)
+        assert phase == 'Succeeded', f'{phase}: {log}'
+        print(log)
+    e2e.ok(f'an allocated GPU opens, and libdrm reports {CARD[0]} compute units and {CARD[1] >> 30} GiB')
 
 
 if __name__ == '__main__':

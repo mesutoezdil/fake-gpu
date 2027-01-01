@@ -2,8 +2,6 @@
 """Checks on the repository itself that no other linter makes.
 
 - Workflows run third-party actions by commit, and take Go's version from go.mod.
-- Every workflow that tests a cluster starts on the same changes, so a file
-  that can break one suite cannot be missing from the filter of another.
 - Released images and charts are named with the versions in scripts/release.env.
 - A script is executable exactly when it has a shebang.
 """
@@ -17,22 +15,12 @@ RELEASED = ['MOCK_IMAGE', 'DRIVER_IMAGE', 'NODE_IMAGE', 'EXPORTER_IMAGE', 'DRA_I
 
 
 def workflow_problems(files):
-    triggers = {}
     for name, text in files.items():
         for action in re.findall(r'^\s*(?:- )?uses:\s*(\S+)', text, re.M):
             if not action.startswith('./') and not re.search(r'@[0-9a-f]{40}$', action):
                 yield f'{name}: {action} is not pinned to a commit'
         if re.search(r'^\s*go-version:', text, re.M):
             yield f'{name}: take the Go version from go.mod'
-        on_changes = re.search(r'^on:\n  pull_request:\n(?:.*\n)*?(?=\S)', text, re.M)
-        if on_changes and ('cluster-suites.yaml' in text or 'dra_discovery/' in text):
-            triggers[name] = on_changes[0]
-    if len(triggers) < 2:
-        yield 'found no cluster workflows to compare'
-    reference = next(iter(triggers), None)
-    for name, trigger in triggers.items():
-        if trigger != triggers[reference]:
-            yield f'{name}: triggers differ from {reference}'
 
 
 def version_problems(files, images, chart):

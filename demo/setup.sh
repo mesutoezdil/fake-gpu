@@ -92,5 +92,5 @@ helm upgrade --install fake-gpu "$chart" --version "$CHART_VERSION" --kube-conte
 from_config runtime.json | python3 -c '
 import json, sys
 on = json.load(sys.stdin)
-if on["mockDashboardEnabled"]: print("console  " + on["mockURL"])
-if on["grafanaEnabled"]: print("Grafana  {grafanaURL}  admin / {grafanaPassword}".format(**on))'
+if on["console"]: print("console  " + on["consoleURL"])
+if on["grafana"]: print("Grafana  {grafanaURL}  admin / {grafanaPassword}".format(**on))'

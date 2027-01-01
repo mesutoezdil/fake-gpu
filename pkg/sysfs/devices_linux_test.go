@@ -13,7 +13,7 @@ import (
 // driver fails with ENXIO, so the next agent must take them over as they are,
 // drop those its profile lacks, and still manage them through a crash.
 // Needs root for mknod; CI runs it with sudo.
-func TestRenderDeviceNodesAfterUncleanShutdown(t *testing.T) {
+func TestTakesOverDevicesOfAKilledAgent(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Skip("mknod needs root")
 	}

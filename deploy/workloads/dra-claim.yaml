@@ -2,11 +2,11 @@
 # names, and the claim goes away with the pod.
 #
 #   kubectl apply -f deploy/workloads/dra-claim.yaml
-#   kubectl exec dra-gpu-demo -- ls -l /dev/kfd /dev/dri
+#   kubectl logs one-gpu
 apiVersion: resource.k8s.io/v1
 kind: ResourceClaimTemplate
 metadata:
-  name: amd-gpu
+  name: any-card
 spec:
   spec:
     devices:
@@ -19,7 +19,7 @@ spec:
 apiVersion: resource.k8s.io/v1
 kind: ResourceClaimTemplate
 metadata:
-  name: amd-mi300x
+  name: mi300x-card
 spec:
   spec:
     devices:
@@ -34,16 +34,16 @@ spec:
 apiVersion: v1
 kind: Pod
 metadata:
-  name: dra-gpu-demo
+  name: one-gpu
 spec:
   restartPolicy: Never
   terminationGracePeriodSeconds: 1
   resourceClaims:
     - name: gpu
-      resourceClaimTemplateName: amd-gpu
+      resourceClaimTemplateName: any-card
   containers:
     - name: app
       image: public.ecr.aws/docker/library/busybox:1.37.0
-      command: [sleep, infinity]
+      command: [sh, -c, ls -l /dev/kfd /dev/dri; sleep infinity]
       resources:
         claims: [{name: gpu}]

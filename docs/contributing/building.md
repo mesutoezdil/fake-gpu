@@ -37,19 +37,16 @@ places that still name the old one.
 
 ## Chart
 
-After a change that should not alter what is installed, compare the rendered
-objects:
+`test/chart/run.sh` renders the chart with good and bad values and checks the
+result. It needs only Helm. After a change that should not alter what is
+installed, compare two renders as well:
 
 ```bash
 git stash
-scripts/chart-snapshot.py charts/fake-gpu > /tmp/before.json
+helm template fake-gpu charts/fake-gpu > /tmp/before.yaml
 git stash pop
-scripts/chart-snapshot.py charts/fake-gpu > /tmp/after.json
-diff /tmp/before.json /tmp/after.json
+helm template fake-gpu charts/fake-gpu | diff /tmp/before.yaml -
 ```
-
-The script renders the chart with about thirty sets of values, including some that
-must fail. It needs Helm and PyYAML.
 
 ## This site
 

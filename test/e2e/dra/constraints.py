@@ -3,7 +3,6 @@
 
 Needs two free GPUs below one PCIe root. Other claims in the cluster are fine.
 """
-import os
 import sys
 from pathlib import Path
 
@@ -13,7 +12,7 @@ import gpupod
 
 import e2e
 
-NS = os.environ.get('FOCUSED_NS', 'amd-dra-focused')
+NS = 'fake-gpu-constraints'
 k = e2e.Kubectl(namespace=NS)
 
 

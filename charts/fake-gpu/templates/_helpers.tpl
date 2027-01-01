@@ -19,6 +19,10 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{ .Values.gpu.partition | default "SPX" }}
 {{- end }}
 
+{{- define "fake-gpu.image" -}}
+{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
+{{- end }}
+
 {{/* Changes exactly when the GPUs on the node do. */}}
 {{- define "fake-gpu.configHash" -}}
 {{- $profile := .Files.Get (printf "profiles/%s.yaml" .Values.gpu.profile) -}}
@@ -29,11 +33,13 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 AMD's device plugin and GPU Agent look for GPUs once, at startup. Hold them
 back until this node's agent has rendered the current configuration. The
 Service name carries the configuration hash, so an agent that still serves the
-previous profile does not count, and a new profile restarts the pod.
+previous profile does not count, and a new profile restarts the pod. The
+agent's own image does the waiting, as the node has it already.
 */}}
 {{- define "fake-gpu.waitForAgent" -}}
 - name: wait-for-agent
-  image: public.ecr.aws/docker/library/busybox:1.36
+  image: {{ include "fake-gpu.image" . }}
+  imagePullPolicy: {{ .Values.image.pullPolicy }}
   command:
     - sh
     - -c
@@ -50,4 +56,57 @@ nodeSelector: {{- toYaml . | nindent 2 }}
 {{- with .Values.tolerations }}
 tolerations: {{- toYaml . | nindent 2 }}
 {{- end }}
+{{- end }}
+
+{{/*
+Directories of the node in a container, as a list of dicts: name, host, at,
+and optionally ro, propagate or must (it has to exist, else it is created).
+mounts is the container's side of it, volumes the pod's.
+*/}}
+{{- define "fake-gpu.mounts" -}}
+{{- range . }}
+- name: {{ .name }}
+  mountPath: {{ .at }}
+  {{- if .ro }}
+  readOnly: true
+  {{- end }}
+  {{- if .propagate }}
+  mountPropagation: Bidirectional
+  {{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "fake-gpu.volumes" -}}
+{{- range . }}
+- name: {{ .name }}
+  hostPath: {path: {{ .host }}, type: {{ ternary "Directory" "DirectoryOrCreate" (hasKey . "must") }}}
+{{- end }}
+{{- end }}
+
+{{/*
+A ServiceAccount with one role of its own. Takes a dict: name, namespace,
+rules, cluster (rules for the whole cluster), and annotations.
+*/}}
+{{- define "fake-gpu.account" -}}
+{{- $kind := ternary "ClusterRole" "Role" (hasKey . "cluster") }}
+{{- $role := ternary (printf "%s-%s" .name .namespace) .name (hasKey . "cluster") }}
+{{- $about := dict "name" $role "annotations" (.annotations | default dict) }}
+{{- if not .cluster }}
+{{- $_ := set $about "namespace" .namespace }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {{- dict "name" .name "namespace" .namespace "annotations" $about.annotations | toYaml | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: {{ $kind }}
+metadata: {{- toYaml $about | nindent 2 }}
+rules: {{- .rules | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: {{ $kind }}Binding
+metadata: {{- toYaml $about | nindent 2 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: {{ $kind }}, name: {{ $role }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ .name }}, namespace: {{ .namespace }}}
 {{- end }}

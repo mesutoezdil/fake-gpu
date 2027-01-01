@@ -60,11 +60,27 @@ Only `mi300x` can start partitioned, in [DPX](../guides/partition-allocation.md)
 Sysfs lists the modes each model has on real hardware: SPX, TPX and CPX for the
 MI300A, SPX, DPX, QPX and CPX for the later ones, none for MI210 and MI250X.
 
+## Copy your own card
+
+If you have an AMD GPU, describe it instead of picking from the list:
+
+```bash
+go run ./cmd/capture-profile --name "AMD Radeon RX 9070 XT" -o rx9070xt.yaml
+node-agent --config rx9070xt.yaml --profiles profiles
+```
+
+`capture-profile` reads the `amdgpu` sysfs tree without root and writes a
+profile for the card with the most VRAM;
+[examples/captured/rx9070xt.yaml](../../examples/captured/rx9070xt.yaml) is what it
+produced on a real one. Anything it could not read is listed
+at the top of the file. A suspended card hides its power caps and sensors, so
+run it while the GPU is awake. Unique, hive and xGMI device IDs are
+replaced unless you pass `--keep-ids`. A card split into partitions is refused;
+switch it to SPX first.
+
 ## Write your own
 
-`capture-profile` describes the AMD GPU of a machine, as the
-[README](../../README.md#your-own-card) explains. To write a profile by hand, copy
-the file that is closest. Little of it is needed. This describes a node with two
+Copy the file that is closest. Little of it is needed. This describes a node with two
 cards:
 
 ```yaml

@@ -188,6 +188,15 @@
               "pattern": "^([0-9]+(ms|s|m|h))+$"
             }
           }
+        },
+        "dashboard": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
         }
       }
     },
@@ -237,7 +246,7 @@
         }
       }
     },
-    "kind": {
+    "hostPorts": {
       "type": "object",
       "description": "Read by deploy/kind-node/config-chart, which shares demo/config.yaml with this chart."
     },

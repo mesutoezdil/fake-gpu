@@ -1,40 +1,19 @@
 {{- if .Values.metricsExporter.enabled }}
 {{- $name := printf "%s-metrics-exporter" (include "fake-gpu.fullname" .) }}
-{{- $clusterRole := printf "%s-%s" $name .Release.Namespace }}
-{{- $config := .Files.Get "files/metrics-exporter.json" }}
 {{- $root := .Values.mockRootDir }}
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: {{ $name }}
-  namespace: {{ .Release.Namespace }}
----
+{{- /* Mounted before the agent has run, so kubelet creates what is missing and
+the agent fills the same directories. The device plugin reads GPU health from
+a socket in health. */}}
+{{- $dirs := list
+    (dict "name" "sys" "at" "/sys" "host" (print $root "/sys") "ro" true)
+    (dict "name" "smi" "at" (print $root "/smi") "host" (print $root "/smi") "ro" true)
+    (dict "name" "health" "at" "/var/lib/amd-metrics-exporter" "host" (print $root "/health"))
+    (dict "name" "pod-resources" "at" "/var/lib/kubelet/pod-resources" "host" "/var/lib/kubelet/pod-resources" "ro" true "must" true) }}
 # Pods for workload labels. Nodes because the health service watches its own
 # node and labels it with every unhealthy GPU.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: {{ $clusterRole }}
-rules:
-  - apiGroups: [""]
-    resources: [pods]
-    verbs: [get, list, watch]
-  - apiGroups: [""]
-    resources: [nodes]
-    verbs: [get, list, watch, update, patch]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: {{ $clusterRole }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ $clusterRole }}
-subjects:
-  - kind: ServiceAccount
-    name: {{ $name }}
-    namespace: {{ .Release.Namespace }}
+{{ include "fake-gpu.account" (dict "name" $name "namespace" .Release.Namespace "cluster" true "rules" `
+- {apiGroups: [""], resources: [pods], verbs: [get, list, watch]}
+- {apiGroups: [""], resources: [nodes], verbs: [get, list, watch, update, patch]}`) }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -42,8 +21,7 @@ metadata:
   name: {{ $name }}
   namespace: {{ .Release.Namespace }}
 data:
-  config.json: |
-    {{- $config | nindent 4 }}
+  config.json: {{ .Files.Get "files/metrics-exporter.json" | quote }}
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -83,34 +61,11 @@ spec:
             periodSeconds: 5
             timeoutSeconds: {{ .Values.metricsExporter.readinessTimeoutSeconds | default 5 }}
           volumeMounts:
-            - name: config
-              mountPath: /etc/metrics
-            - name: sys
-              mountPath: /sys
-              readOnly: true
-            - name: smi
-              mountPath: {{ $root }}/smi
-              readOnly: true
-            - name: health
-              mountPath: /var/lib/amd-metrics-exporter
-            - name: pod-resources
-              mountPath: /var/lib/kubelet/pod-resources
-              readOnly: true
+            - {name: config, mountPath: /etc/metrics}
+            {{- include "fake-gpu.mounts" $dirs | nindent 12 }}
       volumes:
-        # This pod's volumes are mounted before the agent has run, so kubelet
-        # creates what is missing. The agent fills the same directories.
-        - name: config
-          configMap:
-            name: {{ $name }}
-        - name: sys
-          hostPath: {path: {{ $root }}/sys, type: DirectoryOrCreate}
-        - name: smi
-          hostPath: {path: {{ $root }}/smi, type: DirectoryOrCreate}
-        # The device plugin reads GPU health from a socket in here.
-        - name: health
-          hostPath: {path: {{ $root }}/health, type: DirectoryOrCreate}
-        - name: pod-resources
-          hostPath: {path: /var/lib/kubelet/pod-resources, type: Directory}
+        - {name: config, configMap: {name: {{ $name }}}}
+        {{- include "fake-gpu.volumes" $dirs | nindent 8 }}
 ---
 apiVersion: v1
 kind: Service
@@ -143,5 +98,17 @@ spec:
       # consumer, not the exporter.
       honorLabels: true
       interval: {{ .Values.metricsExporter.serviceMonitor.interval }}
+{{- end }}
+{{- if .Values.metricsExporter.dashboard.enabled }}
+---
+# The sidecar of kube-prometheus-stack's Grafana collects dashboards by label.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-dashboard
+  namespace: {{ .Release.Namespace }}
+  labels: {grafana_dashboard: "1"}
+data:
+  fake-gpu.json: {{ include "fake-gpu.dashboard" . | quote }}
 {{- end }}
 {{- end }}
