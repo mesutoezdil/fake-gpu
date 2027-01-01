@@ -42,6 +42,7 @@ sudo "$(command -v go)" test -count=1 ./cmd/node-agent ./pkg/mockdriver ./pkg/sy
 | Script | What it does |
 | --- | --- |
 | `test/container/docker/run.sh` | The Docker mode of the README: agent in one container, a reader in a second |
+| `test/container/drm/run.sh` | The replacement libdrm_amdgpu: whole-card answers on partition nodes |
 | `test/container/smi_abi/run.sh` | The SMI library: exports every call in AMD's header, layout of the structures, and runs under sanitizers |
 | `test/container/hipshim/run.sh` | `libfakehip`: limits, copies, accounting, visibility |
 | `test/container/hipshim/live.sh` | The same library against an agent, with AMD's `device_query` sample |
@@ -49,7 +50,7 @@ sudo "$(command -v go)" test -count=1 ./cmd/node-agent ./pkg/mockdriver ./pkg/sy
 | `test/container/dra_discovery/run.sh` | The discovery code of AMD's DRA driver on the tree of every profile, or of the one you name |
 
 The scripts need Docker with Compose. `smi_abi` takes Podman by default; set
-`CONTAINER_RUNTIME=docker` for Docker. `SMI_NATIVE=1` and `HIPSHIM_NATIVE=1` compile on a Linux machine without a container.
+`CONTAINER_RUNTIME=docker` for Docker. `SMI_NATIVE=1`, `DRM_NATIVE=1` and `HIPSHIM_NATIVE=1` compile on a Linux machine without a container.
 
 `dra_discovery` also needs git and Go, for AMD's code.
 `PARTITION_MODE=DPX test/container/dra_discovery/run.sh mi300x` checks the

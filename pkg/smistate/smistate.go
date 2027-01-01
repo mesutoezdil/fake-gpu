@@ -15,6 +15,8 @@
 // any order; a value the profile leaves empty has no line:
 //
 //	slice, compute, memory           partition index and modes
+//	card_cus, card_vram              CUs and MiB of the whole card, what libdrm
+//	                                 reports on every partition
 //	gfx_min, mem_min                 MHz
 //	pcie_gen, pcie_max_gen           PCIe generation
 //	pcie_width, pcie_max_width       lanes
@@ -75,6 +77,8 @@ func Write(dir string, g *fleet.GPU) error {
 	text += fmt.Sprintf("slice %d\ngfx_min %d\nmem_min %d\nsubsystem %x %x\nother_vram %d\n",
 		g.Slice, g.GFXMinMHz, g.MemMinMHz, g.SubsystemVendor, g.SubsystemDevice, g.MemOutsideHIP())
 	for _, kv := range [][2]string{
+		{"card_cus", number("%d", uint64(g.CardCUs))},
+		{"card_vram", number("%d", uint64(max(g.CardVRAMMB, 0)))},
 		{"pcie_gen", number("%d", uint64(g.PCIeGen))},
 		{"pcie_max_gen", number("%d", uint64(g.PCIeMaxGen))},
 		{"pcie_width", number("%d", uint64(g.PCIeWidth))},

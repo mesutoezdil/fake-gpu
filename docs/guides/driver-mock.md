@@ -11,7 +11,7 @@ card has. For them there is a second image whose nodes can be opened.
 | `open("/dev/kfd")` | fails | works |
 | `read`, `write` | | `EOPNOTSUPP` |
 | `ioctl` | | `ENOTTY` |
-| libdrm: name, IDs, compute units, VRAM size and usage | | answered by a replacement `libdrm_amdgpu.so.1` |
+| libdrm: name, IDs, compute units, VRAM size and usage | | answered by a replacement `libdrm_amdgpu.so.1`, for the whole card on every partition node, as the real driver does |
 | Other libdrm queries | | `EOPNOTSUPP` |
 
 Command submission, buffers and everything ROCm needs from KFD do not work with
