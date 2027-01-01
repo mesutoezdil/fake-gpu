@@ -35,7 +35,7 @@ identical call recovers the card, which is what the console buttons do.
 
 | Fault | sysfs | AMD's exporter | From the agent |
 | --- | --- | --- | --- |
-| `crash` | Driver binding, DRM entries and the nodes in `/dev` are gone | `amd_gpu_health` 0, readings 0 | |
+| `crash` | Driver binding, DRM entries and the nodes in `/dev` are gone | `amd_gpu_health` 0, power 0, other readings 0, `amd_gpu_ecc_uncorrect_total` 1 | |
 | `ecc-error` | `ras/umc_err_count` | `amd_gpu_ecc_uncorrect_total`, `amd_gpu_health` 0 | |
 | `overheat` | hwmon at 105 C, clock down | Temperatures, both `violation` metrics at 100 | `gpu_throttled` 1 |
 | `throttle` | Power and clock halved | Both `violation` metrics at 100 | `gpu_throttled` 1 |
