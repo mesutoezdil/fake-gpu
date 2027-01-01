@@ -1,7 +1,7 @@
 apiVersion: v2
 name: fake-gpu
-version: 0.2.1
-appVersion: v0.2.1
+version: 0.2.2
+appVersion: v0.2.2
 type: application
 description: AMD Instinct GPUs on nodes that have none, for AMD's own Kubernetes components
 home: https://github.com/mesutoezdil/fake-gpu
