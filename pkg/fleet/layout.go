@@ -76,7 +76,7 @@ func (f *Fleet) SwitchTray(i int, slug string) ([]GPU, bool) {
 		}
 		g.PCIeGen, g.PCIeMaxGen, g.PCIeWidth, g.PCIeMaxWidth = c.PCIe.Gen, c.PCIe.MaxGen, c.PCIe.Width, c.PCIe.MaxWidth
 		g.DeviceID, g.ComputeUnits, g.GFXTarget = c.Device, c.Compute.CUs, c.GFXTarget
-		g.CardCUs, g.CardVRAMMB = c.Compute.CUs, int(c.Memory.VRAM/mib)
+		g.CardCUs, g.CardVRAMMB, g.CardXCCs = c.Compute.CUs, int(c.Memory.VRAM/mib), c.Compute.XCCs
 		g.GFXMaxMHz, g.MemMaxMHz = c.Clocks.GFXMax, c.Clocks.MemMax
 		g.Name, g.Architecture, g.Partition, g.Profile = c.Name, c.Architecture, c.Partition.Compute, slug
 		g.MemoryPartition = c.Partition.Memory

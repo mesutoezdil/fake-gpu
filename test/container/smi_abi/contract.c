@@ -166,6 +166,8 @@ static void identity(void) {
   SAME(ids.hip_uuid, "GPU-9c4f000000000002");
 }
 
+static void profiles(void);
+
 // Only slice 0 names the modes: GPU Agent takes every slice that does for a
 // card of its own, and drops it when the card exists already.
 static void partitions(void) {
@@ -193,6 +195,39 @@ static void partitions(void) {
     EQ(profile.profile_type, AMDSMI_ACCELERATOR_PARTITION_DPX);
     EQ(profile.num_partitions, 2);
     EQ(profile.memory_caps.nps_flags.nps2_cap, 1);
+    EQ(profile.memory_caps.nps_cap_mask, 3);
+    EQ(profile.profile_index, 1);
+  }
+  profiles();
+}
+
+// A DPX card of 8 XCCs lists SPX, DPX, QPX and CPX, on every slice.
+static void profiles(void) {
+  static const struct {
+    amdsmi_accelerator_partition_type_t type;
+    uint32_t parts, caps, xcc;
+  } want[] = {{AMDSMI_ACCELERATOR_PARTITION_SPX, 1, 1, 8},
+              {AMDSMI_ACCELERATOR_PARTITION_DPX, 2, 3, 4},
+              {AMDSMI_ACCELERATOR_PARTITION_QPX, 4, 5, 2},
+              {AMDSMI_ACCELERATOR_PARTITION_CPX, 8, 5, 1}};
+  for (uint32_t i = 0; i < 4; i++) {
+    amdsmi_accelerator_partition_profile_config_t config;
+    OK(amdsmi_get_gpu_accelerator_partition_profile_config(gpu[i], &config));
+    EQ(config.num_profiles, 4);
+    EQ(config.num_resource_profiles, 4);
+    EQ(config.default_profile_index, 1);
+    for (uint32_t k = 0; k < 4; k++) {
+      EQ(config.profiles[k].profile_type, want[k].type);
+      EQ(config.profiles[k].num_partitions, want[k].parts);
+      EQ(config.profiles[k].memory_caps.nps_cap_mask, want[k].caps);
+      EQ(config.profiles[k].profile_index, k);
+      EQ(config.profiles[k].num_resources, 1);
+      EQ(config.profiles[k].resources[want[k].parts - 1][0], k);
+      EQ(config.resource_profiles[k].profile_index, k);
+      EQ(config.resource_profiles[k].resource_type, AMDSMI_ACCELERATOR_XCC);
+      EQ(config.resource_profiles[k].partition_resource, want[k].xcc);
+      EQ(config.resource_profiles[k].num_partitions_share_resource, 1);
+    }
   }
 }
 
@@ -395,6 +430,8 @@ static void odd_files(void) {
   EQ(power.average_socket_power, 100);
   EQ(amdsmi_get_gpu_memory_total(gpu[0], AMDSMI_MEM_TYPE_GTT, &v), AMDSMI_STATUS_NOT_SUPPORTED);
   EQ(amdsmi_get_gpu_accelerator_partition_profile(gpu[0], &profile, id), AMDSMI_STATUS_NOT_SUPPORTED);
+  amdsmi_accelerator_partition_profile_config_t config;
+  EQ(amdsmi_get_gpu_accelerator_partition_profile_config(gpu[0], &config), AMDSMI_STATUS_NOT_SUPPORTED);
   put("gpu0", "40 100 300 5 300 65536 0 500 1600\nname\nu\n0000:03:00.0\n");
   OK(amdsmi_get_gpu_asic_info(gpu[0], &asic));
 

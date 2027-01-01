@@ -15,8 +15,9 @@
 // any order; a value the profile leaves empty has no line:
 //
 //	slice, compute, memory           partition index and modes
-//	card_cus, card_vram              CUs and MiB of the whole card, what libdrm
-//	                                 reports on every partition
+//	card_cus, card_vram, card_xcc    CUs, MiB and XCCs of the whole card, what
+//	                                 libdrm and the partition profiles report
+//	                                 on every partition
 //	gfx_min, mem_min                 MHz
 //	pcie_gen, pcie_max_gen           PCIe generation
 //	pcie_width, pcie_max_width       lanes
@@ -79,6 +80,7 @@ func Write(dir string, g *fleet.GPU) error {
 	for _, kv := range [][2]string{
 		{"card_cus", number("%d", uint64(g.CardCUs))},
 		{"card_vram", number("%d", uint64(max(g.CardVRAMMB, 0)))},
+		{"card_xcc", number("%d", uint64(g.CardXCCs))},
 		{"pcie_gen", number("%d", uint64(g.PCIeGen))},
 		{"pcie_max_gen", number("%d", uint64(g.PCIeMaxGen))},
 		{"pcie_width", number("%d", uint64(g.PCIeWidth))},

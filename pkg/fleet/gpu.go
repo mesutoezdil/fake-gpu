@@ -25,6 +25,7 @@ type GPU struct {
 	ComputeUnits    uint32 `json:"-"`
 	CardCUs         uint32 `json:"-"` // of the whole card, which libdrm reports on every partition
 	CardVRAMMB      int    `json:"-"`
+	CardXCCs        uint32 `json:"-"`
 	GFXTarget       uint32 `json:"-"`
 	RenderMinor     int    `json:"-"`
 	GFXMaxMHz       uint32 `json:"-"`
@@ -99,6 +100,7 @@ func FromProfile(p *profile.Profile, slug string) []GPU {
 			ComputeUnits:    c.Compute.CUs,
 			CardCUs:         c.Compute.CUs * uint32(parts),
 			CardVRAMMB:      int(c.Memory.VRAM/mib) * parts,
+			CardXCCs:        c.Compute.XCCs * uint32(parts),
 			GFXTarget:       c.GFXTarget,
 			RenderMinor:     d.RenderMinor,
 			GFXMaxMHz:       c.Clocks.GFXMax,

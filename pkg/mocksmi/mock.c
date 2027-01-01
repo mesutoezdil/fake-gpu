@@ -37,6 +37,7 @@ struct gpu {
   unsigned device, cus, target, render, gfx_max, mem_max;
   unsigned slice, gfx_min, mem_min, sub_vendor, sub_device;
   unsigned pcie_gen, pcie_max_gen, pcie_width, pcie_max_width;
+  unsigned card_xcc; // XCCs of the whole card
   char compute[16], memory[16], vram_type[16], driver[128], serial[17], hive[32];
   unsigned long long visible, gtt; // bytes
 };
@@ -110,6 +111,7 @@ static bool parse_line(struct gpu *g, int row, const char *line) {
   default: // "key value" lines; a key this library does not know is skipped
     (void)(sscanf(line, "slice %u", &g->slice) == 1 || sscanf(line, "compute %15s", g->compute) == 1 ||
            sscanf(line, "memory %15s", g->memory) == 1 || sscanf(line, "gfx_min %u", &g->gfx_min) == 1 ||
+           sscanf(line, "card_xcc %u", &g->card_xcc) == 1 ||
            sscanf(line, "mem_min %u", &g->mem_min) == 1 ||
            sscanf(line, "pcie_gen %u", &g->pcie_gen) == 1 || sscanf(line, "pcie_max_gen %u", &g->pcie_max_gen) == 1 ||
            sscanf(line, "pcie_width %u", &g->pcie_width) == 1 ||
@@ -442,6 +444,39 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition(amdsmi_processor_handle handle, 
   return copy_mode(&g, mode, len, g.memory);
 }
 
+// profile_valid says whether the card accepts mode, by __aqua_vanjaram_is_valid_mode
+// in aqua_vanjaram.c. xcc is the XCC count of the whole card.
+static bool profile_valid(int mode, unsigned xcc) {
+  switch (modes[mode].type) {
+  case AMDSMI_ACCELERATOR_PARTITION_SPX: return xcc > 0;
+  case AMDSMI_ACCELERATOR_PARTITION_DPX: return xcc % 4 == 0;
+  case AMDSMI_ACCELERATOR_PARTITION_TPX: return xcc % 3 == 0;
+  case AMDSMI_ACCELERATOR_PARTITION_QPX: return xcc / 4 >= 2;
+  default: return xcc > 1;
+  }
+}
+
+// profile_fill describes mode as the driver's __aqua_vanjaram_get_px_mode_info
+// does. Its one resource profile, the XCCs, is the one the snapshot knows, and
+// it has the same index as the profile.
+static void profile_fill(const struct gpu *g, int mode, unsigned xcc, uint32_t index,
+                         amdsmi_accelerator_partition_profile_t *p) {
+  unsigned parts = modes[mode].type == AMDSMI_ACCELERATOR_PARTITION_CPX ? xcc : modes[mode].slices;
+  amdsmi_nps_caps_t caps = {.nps_flags = {.nps1_cap = 1}};
+  switch (modes[mode].type) {
+  case AMDSMI_ACCELERATOR_PARTITION_SPX: break;
+  case AMDSMI_ACCELERATOR_PARTITION_DPX: caps.nps_flags.nps2_cap = 1; break;
+  default:
+    caps.nps_flags.nps4_cap = 1;
+    // gfx950 (MI350 series) takes NPS2 in QPX and CPX too
+    if (modes[mode].type != AMDSMI_ACCELERATOR_PARTITION_TPX && g->target >= 90500) caps.nps_flags.nps2_cap = 1;
+  }
+  *p = (amdsmi_accelerator_partition_profile_t){
+      .profile_type = modes[mode].type, .num_partitions = parts, .memory_caps = caps, .profile_index = index,
+      .num_resources = 1};
+  for (unsigned i = 0; i < parts && i < AMDSMI_MAX_ACCELERATOR_PARTITIONS; i++) p->resources[i][0] = index;
+}
+
 // partition_id is an array whose first entry is the slice's own ID. It is set
 // even when the profile is not supported; GPU Agent reads it in both cases.
 amdsmi_status_t amdsmi_get_gpu_accelerator_partition_profile(amdsmi_processor_handle handle,
@@ -452,10 +487,43 @@ amdsmi_status_t amdsmi_get_gpu_accelerator_partition_profile(amdsmi_processor_ha
   *profile = (amdsmi_accelerator_partition_profile_t){.num_partitions = UINT32_MAX, .profile_index = UINT32_MAX};
   int mode = mode_of(&g);
   if (g.slice || mode < 0) return AMDSMI_STATUS_NOT_SUPPORTED;
+  if (g.card_xcc > 1) {
+    // The index is the mode's place in amdsmi_get_gpu_accelerator_partition_profile_config.
+    uint32_t index = 0;
+    for (int i = 0; i < mode; i++) index += profile_valid(i, g.card_xcc);
+    if (profile_valid(mode, g.card_xcc)) {
+      profile_fill(&g, mode, g.card_xcc, index, profile);
+      return AMDSMI_STATUS_SUCCESS;
+    }
+  }
   profile->profile_type = modes[mode].type;
   profile->num_partitions = modes[mode].slices;
   unsigned nps = 0;
   if (sscanf(g.memory, "NPS%u", &nps) == 1) profile->memory_caps.nps_cap_mask = nps & 15;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+// The modes are a property of the card, so every slice answers with the same
+// list. A card the snapshot gives no XCC count for, or with one XCC, has none.
+amdsmi_status_t amdsmi_get_gpu_accelerator_partition_profile_config(
+    amdsmi_processor_handle handle, amdsmi_accelerator_partition_profile_config_t *config) {
+  QUERY(handle, config);
+  *config = (amdsmi_accelerator_partition_profile_config_t){0};
+  if (g.card_xcc < 2) return AMDSMI_STATUS_NOT_SUPPORTED;
+  int current = mode_of(&g);
+  uint32_t n = 0;
+  config->default_profile_index = UINT32_MAX;
+  for (int i = 0; i < (int)(sizeof modes / sizeof *modes); i++) {
+    if (!profile_valid(i, g.card_xcc)) continue;
+    unsigned parts = modes[i].type == AMDSMI_ACCELERATOR_PARTITION_CPX ? g.card_xcc : modes[i].slices;
+    config->resource_profiles[n] = (amdsmi_accelerator_partition_resource_profile_t){
+        .profile_index = n, .resource_type = AMDSMI_ACCELERATOR_XCC,
+        .partition_resource = g.card_xcc / parts, .num_partitions_share_resource = 1};
+    profile_fill(&g, i, g.card_xcc, n, &config->profiles[n]);
+    if (i == current) config->default_profile_index = n;
+    n++;
+  }
+  config->num_profiles = config->num_resource_profiles = n;
   return AMDSMI_STATUS_SUCCESS;
 }
 
