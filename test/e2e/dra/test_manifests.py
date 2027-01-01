@@ -17,8 +17,11 @@ class ManifestTest(unittest.TestCase):
     def test_mock_smi_mounts_over_the_drivers_copy(self):
         manifest = ('containers:\n  - volumeMounts:\n    - name: sys\n      mountPath: /sys\n'
                     'volumes:\n  - name: sys\n    hostPath:\n      path: /sys\n')
-        run = lambda env: subprocess.run([ROOT / 'deploy/dra/sys-remap.sh'], text=True, capture_output=True,
-                                         check=True, input=manifest, env=env).stdout
+
+        def run(env):
+            return subprocess.run([ROOT / 'deploy/dra/sys-remap.sh'], text=True, capture_output=True, check=True,
+                                  input=manifest, env=env).stdout
+
         plain = run({})
         self.assertNotIn('mock-amd-smi', plain)
         out = run({'MOCK_SMI_AT': '/usr/lib64/libamd_smi.so.27'})
