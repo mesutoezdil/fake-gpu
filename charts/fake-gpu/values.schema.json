@@ -152,6 +152,9 @@
         "enabled": {
           "type": "boolean"
         },
+        "featureGates": {
+          "type": "object"
+        },
         "nameOverride": {
           "type": "string"
         },
