@@ -89,8 +89,8 @@ scripts/ci/cluster.sh allocation
 | `upstream-dra` | The DRA driver installed on its own: the chart of this repository with its image, then AMD's own chart and image, which is for amd64 |
 | `partition` | MI300X in DPX: two containers on one card, reuse of a released half |
 | `profile` | Count, scheduling, crash and recovery with the device plugin, for one `PROFILE` |
-| `switch` | `helm upgrade` to other GPUs; with the device plugin also that a faulty card leaves `allocatable` and returns |
-| `nri` | Pods the NRI plugin changes, pods it leaves alone, and HIP in them |
+| `switch` | `helm upgrade` to other GPUs; with DRA also MI300X to DPX and back, with the ResourceSlices after each switch, a new claim, and a claim from before (it stays allocated, its pod keeps running, and its device name stays taken); with the device plugin also that a faulty card leaves `allocatable` and returns |
+| `nri` | Pods the NRI plugin changes, pods it leaves alone, HIP in them, and that a pod with one GPU sees only that card in `amd-smi`, with DRA and with the device plugin |
 | `telemetry` | A fault through AMD's exporter, Prometheus Operator and Grafana, and pod labels |
 | `demo` | The scripts in `demo/` |
 

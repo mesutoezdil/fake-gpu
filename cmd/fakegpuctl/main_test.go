@@ -52,8 +52,20 @@ func TestMain(m *testing.M) {
 		signal.Notify(interrupts, os.Interrupt)
 		os.WriteFile(out, []byte("ready"), 0o644)
 		<-interrupts
-		time.Sleep(500 * time.Millisecond)
-		os.WriteFile(out, []byte(strconv.Itoa(1+len(interrupts))), 0o644)
+		// A copy of the interrupt would follow the first at once; count until
+		// no more comes for a while.
+		n := 1
+		for quiet := time.NewTimer(300 * time.Millisecond); ; {
+			select {
+			case <-interrupts:
+				n++
+				quiet.Reset(300 * time.Millisecond)
+				continue
+			case <-quiet.C:
+			}
+			break
+		}
+		os.WriteFile(out, []byte(strconv.Itoa(n)), 0o644)
 	default:
 		os.Exit(m.Run())
 	}

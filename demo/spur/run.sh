@@ -24,15 +24,16 @@ pods() { kubectl --context "$context" -n spur get pods -l "spur.amd.com/job-name
 kubectl --context "$context" -n spur delete spurjob first second --ignore-not-found > /dev/null
 kubectl --context "$context" -n spur wait pod -l spur.amd.com/job-name --for=delete --timeout=120s > /dev/null
 # The controller answers before the operator has registered the node: the
-# first jobs would see no GPUs.
-registered() {
-    kubectl --context "$context" -n spur exec spurctld-0 -- spur nodes 2> /dev/null | awk 'NR > 1 && $4 > 0 { found = 1 } END { exit !found }'
-}
+# first jobs would see no GPUs. Wait for a node with GPUs, then keep the
+# listing and fail on it, not on a job that waits for ever.
+listing=
 for _ in $(seq 60); do
-    registered && break
+    listing=$(kubectl --context "$context" -n spur exec spurctld-0 -- spur nodes 2> /dev/null || true)
+    awk 'NR > 1 && $4 > 0 { found = 1 } END { exit !found }' <<< "$listing" && break
     sleep 2
 done
-registered || { echo "Spur has no node after 120 s" >&2; exit 1; }
+awk 'NR > 1 && $4 > 0 { found = 1 } END { exit !found }' <<< "$listing" ||
+    { echo "Spur has no node with GPUs after 120 s; spur nodes says:" >&2; echo "$listing" >&2; exit 1; }
 k exec spurctld-0 -- spur nodes
 k apply -f jobs.yaml -l order=1
 state first Running
@@ -42,7 +43,11 @@ k get spurjobs
 [ -z "$(pods second)" ] || { echo "the second job has a pod although no GPU is free" >&2; exit 1; }
 echo "The second job waits in Spur's queue. It has no pod for Kubernetes to schedule."
 state first Completed
-k logs -l spur.amd.com/job-name=first
 state second Completed
-k logs -l spur.amd.com/job-name=second
+# Each job must have had the whole node, which a node registered without its GPUs would not give.
+for job in first second; do
+    logs=$(k logs -l "spur.amd.com/job-name=$job")
+    echo "$logs"
+    grep -q ' has 8 GPUs$' <<< "$logs" || { echo "the $job job did not get 8 GPUs" >&2; exit 1; }
+done
 k get spurjobs

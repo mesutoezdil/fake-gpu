@@ -180,21 +180,26 @@ func TestStartStop(t *testing.T) {
 			ticks.Add(1)
 		}
 	}
+	began := time.Now()
 	s.Start(time.Millisecond)
 	s.Start(time.Millisecond) // a second start is a no-op
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := began.Add(5 * time.Second)
 	for ticks.Load() < 3 {
 		if time.Now().After(deadline) {
 			t.Fatal("simulator does not tick")
 		}
 		time.Sleep(time.Millisecond)
 	}
+	// Watch for as long as it took to tick three times, ten times over, and for
+	// at least 20 ms: a tick that still comes after Stop shows up in that time.
+	window := max(10*time.Since(began), 20*time.Millisecond)
 	s.Stop()
 	s.Stop()
 	stopped := ticks.Load()
-	time.Sleep(20 * time.Millisecond)
-	if ticks.Load() > stopped+1 {
-		t.Fatal("simulator ticks after Stop")
+	for end := time.Now().Add(window); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if ticks.Load() > stopped+1 {
+			t.Fatal("simulator ticks after Stop")
+		}
 	}
 }
 

@@ -394,6 +394,12 @@ func TestProcesses(t *testing.T) {
 	}
 	client("my-host-4712-Ab12Cd", "1 4096\n").Close()
 
+	// Without a starting client the CLI takes this long; with one it must
+	// keep waiting ten times as long, and at least 100 ms.
+	began := time.Now()
+	cli("amd-smi process")
+	window := max(10*time.Since(began), 100*time.Millisecond)
+
 	// A client that starts holds .lock until its own file is locked.
 	starting := client(".lock", "")
 	if err := syscall.Flock(int(starting.Fd()), syscall.LOCK_EX); err != nil {
@@ -407,7 +413,7 @@ func TestProcesses(t *testing.T) {
 	select {
 	case <-done:
 		t.Error("the CLI probed the clients while one was starting")
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(window):
 	}
 	starting.Close()
 	<-done

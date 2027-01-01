@@ -653,7 +653,17 @@ func TestSlowClientsDoNotBlockOthers(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			server := httptest.NewServer(setup(t, "SPX", false).srv)
+			server := httptest.NewUnstartedServer(setup(t, "SPX", false).srv)
+			active := make(chan struct{}, 1)
+			server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				if state == http.StateActive {
+					select {
+					case active <- struct{}{}:
+					default:
+					}
+				}
+			}
+			server.Start()
 			defer server.Close()
 			conn, err := net.Dial("tcp", server.Listener.Addr().String())
 			if err != nil {
@@ -661,7 +671,11 @@ func TestSlowClientsDoNotBlockOthers(t *testing.T) {
 			}
 			defer conn.Close()
 			slow(conn)
-			time.Sleep(100 * time.Millisecond)
+			select {
+			case <-active:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the server never started reading the slow client")
+			}
 			client := &http.Client{Timeout: 2 * time.Second}
 			for _, path := range []string{"/healthz", "/api/system"} {
 				reply, err := client.Get(server.URL + path)
