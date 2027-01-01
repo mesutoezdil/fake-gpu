@@ -119,6 +119,10 @@ fault.
 ### `rocm-smi` or `amd-smi` prints N/A
 
 The mock has no value for it, for example fan speed and voltage.
+`amd-smi partition -a` lists every compute profile the card accepts (SPX, DPX,
+TPX, QPX, CPX) with the partitions, memory modes and XCCs of each, from the XCC
+count in the state. Cards with one XCC, such as MI210 and MI250X, and the
+second and later partitions of a split card have none and print N/A.
 
 ## CUSE
 
