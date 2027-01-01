@@ -2,7 +2,7 @@
 # Compilers run on the build machine and target TARGETARCH, so building for
 # another architecture needs no emulation.
 
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS programs
+FROM --platform=$BUILDPLATFORM public.ecr.aws/docker/library/golang:1.26-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS programs
 ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -15,7 +15,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 
 # Workloads load these from glibc distributions, so they are linked against
 # Debian's glibc even though the image itself is Alpine.
-FROM --platform=$BUILDPLATFORM docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS libraries
+FROM --platform=$BUILDPLATFORM public.ecr.aws/docker/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS libraries
 ARG TARGETARCH
 RUN apt-get update \
     && apt-get install -y --no-install-recommends make "crossbuild-essential-$TARGETARCH" \
@@ -30,7 +30,7 @@ RUN case "$TARGETARCH" in \
     && make -B -C /src/mocksmi CC=$cc libamd_smi.so \
     && make -B -C /src/hipshim CC=$cc libfakehip.so
 
-FROM docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM public.ecr.aws/docker/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 LABEL org.opencontainers.image.source=https://github.com/mesutoezdil/fake-gpu
 RUN apk add --no-cache tini \
     && mkdir -p /usr/lib64 \

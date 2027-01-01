@@ -24,7 +24,7 @@ base=$(used)
 # The rocm-6.4.1 sample prints one block per card. Every MI300X links to the other seven.
 SAMPLES=https://raw.githubusercontent.com/amd/rocm-examples/3bbd2987a3b46cfd2c8348c2317042f3ad604e38
 # shellcheck disable=SC2016 # expanded by the shell in the container
-out=$("${DOCKER[@]}" run --rm -w /work -v "$P:/var/lib/fake-gpu:ro" -e "SAMPLES=$SAMPLES" docker.io/library/gcc:14 sh -ec '
+out=$("${DOCKER[@]}" run --rm -w /work -v "$P:/var/lib/fake-gpu:ro" -e "SAMPLES=$SAMPLES" public.ecr.aws/docker/library/gcc:14 sh -ec '
   driver=/var/lib/fake-gpu/driver/usr
   curl -sSfO --retry 3 "$SAMPLES/HIP-Basic/device_query/main.cpp"
   curl -sSfO --retry 3 "$SAMPLES/Common/example_utils.hpp"
@@ -44,7 +44,7 @@ fi
 # Each client gets card 3 the way the CDI spec hands it out, and builds against
 # the header and library the agent staged in the volume.
 start_client() {
-  "${DOCKER[@]}" run -d --name "$1" -w /work -v "$P:/var/lib/fake-gpu" -e ROCR_VISIBLE_DEVICES=3 docker.io/library/gcc:14 sh -ec '
+  "${DOCKER[@]}" run -d --name "$1" -w /work -v "$P:/var/lib/fake-gpu" -e ROCR_VISIBLE_DEVICES=3 public.ecr.aws/docker/library/gcc:14 sh -ec '
   cat > hold.c <<SRC
 #include <fakehip.h>
 #include <signal.h>
@@ -85,7 +85,7 @@ pass "killing the client releases its VRAM"
 "${DOCKER[@]}" exec "$P-agent" fakegpuctl busy -gpu 3 util=50 mem=80 >/dev/null
 # shellcheck disable=SC2016 # expanded by the shell in the container
 out=$("${DOCKER[@]}" run --rm -w /work -v "$P:/var/lib/fake-gpu" -v "$PWD/test/container/hipshim/busy.c:/busy.c:ro" \
-  -e ROCR_VISIBLE_DEVICES=3 -e LD_LIBRARY_PATH=/var/lib/fake-gpu/driver/usr/lib64 docker.io/library/gcc:14 sh -ec '
+  -e ROCR_VISIBLE_DEVICES=3 -e LD_LIBRARY_PATH=/var/lib/fake-gpu/driver/usr/lib64 public.ecr.aws/docker/library/gcc:14 sh -ec '
   gcc -I/var/lib/fake-gpu/driver/usr/include /busy.c -L"$LD_LIBRARY_PATH" -lfakehip -o busy
   ./busy 39322' 2>&1) || fail "a card at 80 % VRAM still grants what is in use" "$out"
 pass "a HIP client gets only the 20 % of VRAM a mock workload leaves"
