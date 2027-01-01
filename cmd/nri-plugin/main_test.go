@@ -180,6 +180,14 @@ func TestContainerHasGPU(t *testing.T) {
 		{&api.Container{Linux: &api.LinuxContainer{Devices: []*api.LinuxDevice{{Path: "/dev/dri/card0"}}}}, false},
 		{&api.Container{Linux: &api.LinuxContainer{Devices: []*api.LinuxDevice{{Path: "/dev/kfd"}}}}, true},
 		{&api.Container{Linux: &api.LinuxContainer{Devices: []*api.LinuxDevice{{Path: "/dev/null"}, {Path: "/dev/dri/renderD130"}}}}, true},
+		{&api.Container{Linux: &api.LinuxContainer{
+			Devices:   []*api.LinuxDevice{{Path: "/dev/kfd"}, {Path: "/dev/dri/renderD128"}},
+			Resources: &api.LinuxResources{Devices: []*api.LinuxDeviceCgroup{{Allow: true, Access: "rwm"}}},
+		}}, false},
+		{&api.Container{Linux: &api.LinuxContainer{
+			Devices:   []*api.LinuxDevice{{Path: "/dev/kfd"}},
+			Resources: &api.LinuxResources{Devices: []*api.LinuxDeviceCgroup{{Access: "rwm"}, {Allow: true, Type: "c", Major: api.Int64(234), Access: "rw"}}},
+		}}, true},
 		{&api.Container{Linux: &api.LinuxContainer{Devices: []*api.LinuxDevice{{Path: "/dev/dri/renderDjunk"}, {Path: "/dev/kfd-backup"}}}}, false},
 	} {
 		if got := containerHasGPU(tc.ctr); got != tc.want {

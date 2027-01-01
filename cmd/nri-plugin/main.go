@@ -139,9 +139,20 @@ func (p *plugin) device(rel string, major, minor int64) *api.LinuxDevice {
 	return &api.LinuxDevice{Path: "/" + rel, Type: "c", Major: major, Minor: minor, FileMode: api.FileMode(os.FileMode(0o660))}
 }
 
+// containerHasGPU tells an allocated GPU from a privileged container, whose
+// spec lists every host device and allows them all.
 func containerHasGPU(ctr *api.Container) bool {
+	if allowsAllDevices(ctr) {
+		return false
+	}
 	return slices.ContainsFunc(ctr.GetLinux().GetDevices(), func(d *api.LinuxDevice) bool {
 		return d.GetPath() == "/dev/kfd" || isRenderNode(d.GetPath())
+	})
+}
+
+func allowsAllDevices(ctr *api.Container) bool {
+	return slices.ContainsFunc(ctr.GetLinux().GetResources().GetDevices(), func(r *api.LinuxDeviceCgroup) bool {
+		return r.GetAllow() && (r.GetType() == "" || r.GetType() == "a") && r.GetMajor() == nil && r.GetMinor() == nil
 	})
 }
 
