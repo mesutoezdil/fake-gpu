@@ -278,3 +278,18 @@ func TestCaptureWithoutEdgeSensor(t *testing.T) {
 		}
 	}
 }
+
+// 2^32 + 7 cut to 32 bits would read as a plausible 7.
+func TestTooLargeIsUnknown(t *testing.T) {
+	dir := t.TempDir()
+	g := &gpu{dirs: []string{dir}}
+	if err := os.WriteFile(filepath.Join(dir, "subsystem_device"), []byte("0x100000007\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := g.scaled("subsystem_device", 1); v != 0 || !ok {
+		t.Errorf("attribute: %d %v", v, ok)
+	}
+	if mhz, _ := DPM("0: 4294967303Mhz *"); mhz[0] == 7 {
+		t.Errorf("clock: %v", mhz)
+	}
+}

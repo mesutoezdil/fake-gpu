@@ -4,6 +4,7 @@ package capture
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -62,7 +63,7 @@ func (g *gpu) num(name string) (uint64, bool) {
 // scaled is num divided by unit, and whether the attribute was there.
 func (g *gpu) scaled(name string, unit uint64) (uint32, bool) {
 	v, ok := g.num(name)
-	return uint32(v / unit), ok
+	return U32(v / unit), ok
 }
 
 // vram prefers dedicated VRAM: KFD's memory bank of an integrated GPU
@@ -246,19 +247,19 @@ func (c *capturer) card(d *profile.Card, o Options) {
 	if d.Architecture == "" {
 		d.Architecture = "unknown"
 	}
-	d.Vendor, d.Device = amd, uint32(k["device_id"])
+	d.Vendor, d.Device = amd, U32(k["device_id"])
 	d.SubsystemVendor = c.read("subsystem vendor", 1, "subsystem_vendor")
 	d.SubsystemDevice = c.read("subsystem device", 1, "subsystem_device")
-	d.GFXTarget = uint32(k["gfx_target_version"])
+	d.GFXTarget = U32(k["gfx_target_version"])
 
 	d.Compute = profile.Compute{
-		SIMDPerCU: uint32(k["simd_per_cu"]), SIMDs: uint32(k["simd_count"]),
-		Wavefront: uint32(k["wave_front_size"]), Arrays: uint32(k["array_count"]),
-		ArraysPerEngine: uint32(k["simd_arrays_per_engine"]), CUsPerArray: uint32(k["cu_per_simd_array"]),
-		XCCs: uint32(k["num_xcc"]), WavesPerSIMD: uint32(k["max_waves_per_simd"]),
-		LDSKiB: uint32(k["lds_size_in_kb"]), GDSKiB: uint32(k["gds_size_in_kb"]),
-		SDMAEngines: uint32(k["num_sdma_engines"]), SDMAXGMIEngines: uint32(k["num_sdma_xgmi_engines"]),
-		CPQueues: uint32(k["num_cp_queues"]),
+		SIMDPerCU: U32(k["simd_per_cu"]), SIMDs: U32(k["simd_count"]),
+		Wavefront: U32(k["wave_front_size"]), Arrays: U32(k["array_count"]),
+		ArraysPerEngine: U32(k["simd_arrays_per_engine"]), CUsPerArray: U32(k["cu_per_simd_array"]),
+		XCCs: U32(k["num_xcc"]), WavesPerSIMD: U32(k["max_waves_per_simd"]),
+		LDSKiB: U32(k["lds_size_in_kb"]), GDSKiB: U32(k["gds_size_in_kb"]),
+		SDMAEngines: U32(k["num_sdma_engines"]), SDMAXGMIEngines: U32(k["num_sdma_xgmi_engines"]),
+		CPQueues: U32(k["num_cp_queues"]),
 	}
 	if d.Compute.SIMDPerCU > 0 {
 		d.Compute.CUs = d.Compute.SIMDs / d.Compute.SIMDPerCU
@@ -267,7 +268,7 @@ func (c *capturer) card(d *profile.Card, o Options) {
 
 	m := &d.Memory
 	c.notef("VRAM type unknown: sysfs has only its vendor, set vram_type by hand")
-	m.VRAM, m.BusWidth, m.MaxClockMHz = g.bank["size_in_bytes"], uint32(g.bank["width"]), uint32(g.bank["mem_clk_max"])
+	m.VRAM, m.BusWidth, m.MaxClockMHz = g.bank["size_in_bytes"], U32(g.bank["width"]), U32(g.bank["mem_clk_max"])
 	if v, ok := g.num("mem_info_vram_total"); ok {
 		m.VRAM = v
 	}
@@ -325,7 +326,7 @@ func devices(gpus []*gpu, model uint32, keepIDs bool) ([]profile.Device, profile
 	roots := map[string]*profile.RootComplex{}
 	for i, g := range gpus {
 		d := profile.Device{
-			Index: i, BDF: g.bdf, RenderMinor: int(g.props["drm_render_minor"]),
+			Index: i, BDF: g.bdf, RenderMinor: int(U32(g.props["drm_render_minor"])),
 			UUID:     fmt.Sprintf("GPU-amd-%04x-0000-0000-%012d", model, i),
 			UniqueID: fmt.Sprintf("0x%016x", 0xfa4e000000000000+uint64(i)+1),
 		}
@@ -366,6 +367,15 @@ func devices(gpus []*gpu, model uint32, keepIDs bool) ([]profile.Device, profile
 	return devs, t
 }
 
+// U32 is v, or 0 for unknown when v does not fit: cut to size it would be
+// another number.
+func U32(v uint64) uint32 {
+	if v > math.MaxUint32 {
+		return 0
+	}
+	return uint32(v)
+}
+
 // ReadProps parses the "key value" lines of a KFD property file.
 func ReadProps(path string) map[string]uint64 {
 	props := map[string]uint64{}
@@ -387,7 +397,7 @@ var dpmLevel = regexp.MustCompile(`(?i)(\d+)\s*mhz\s*(\*?)`)
 func DPM(table string) (mhz []uint32, current int) {
 	current = -1
 	for i, m := range dpmLevel.FindAllStringSubmatch(table, -1) {
-		v, _ := strconv.Atoi(m[1])
+		v, _ := strconv.ParseUint(m[1], 10, 32)
 		mhz = append(mhz, uint32(v))
 		if m[2] == "*" {
 			current = i
