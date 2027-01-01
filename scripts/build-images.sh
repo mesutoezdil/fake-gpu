@@ -84,15 +84,16 @@ image() {
     echo "==> $ref ($arch)"
     if [ "$runtime" = podman ]; then
         # Podman 4.9 mixes the platforms up when a Dockerfile names two.
-        local archive=$WORK/$arch.tar machine
+        local archive=$WORK/image.tar id machine
         docker buildx build --platform "linux/$arch" --provenance=false --output "type=oci,dest=$archive" "$@"
-        machine=$(podman run --rm --platform "linux/$arch" --entrypoint uname "oci-archive:$archive" -m)
+        id=$(podman pull --quiet --platform "linux/$arch" "oci-archive:$archive")
+        rm "$archive"
+        machine=$(podman run --rm --platform "linux/$arch" --entrypoint uname "$id" -m)
         case $arch-$machine in
             amd64-x86_64 | arm64-aarch64) ;;
             *) die "$ref for $arch has programs for $machine" ;;
         esac
-        podman manifest add "$ref" "oci-archive:$archive"
-        rm "$archive"
+        podman manifest add "$ref" "containers-storage:$id"
     else
         # Attestations would turn the tag into an index kind cannot load.
         docker buildx build --platform "linux/$arch" --provenance=false --load --tag "$ref" "$@"
@@ -168,11 +169,15 @@ for part in ${todo[@]+"${todo[@]}"}; do
     for arch in $arches; do build "$part" "$arch"; done
 done
 
-$push || exit 0
 # The chart goes last: it must not be installable before its images are.
+# Without --push the images go to a directory, so a trial covers this step too.
 for part in ${todo[@]+"${todo[@]}"}; do
-    [ "$part" = chart ] || podman manifest push --all "$(ref "$part")" "docker://$(ref "$part")"
+    if [ "$part" = chart ] || [ "$runtime" != podman ]; then continue; fi
+    if $push; then target=docker://$(ref "$part"); else target=dir:$WORK/trial; fi
+    podman manifest push --all "$(ref "$part")" "$target"
+    rm -rf "$WORK/trial"
 done
+$push || exit 0
 for part in ${todo[@]+"${todo[@]}"}; do
     [ "$part" != chart ] || helm push "$ROOT/tmp/release/fake-gpu-$CHART_VERSION.tgz" "oci://$IMAGE_REGISTRY" \
         ${REGISTRY_AUTHFILE:+--registry-config "$REGISTRY_AUTHFILE"}
