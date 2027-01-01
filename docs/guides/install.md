@@ -87,8 +87,8 @@ lists every one, and `scripts/ci/check-repository.py` fails when a key of values
 | `image.repository` | `ghcr.io/mesutoezdil/fake-gpu` | The agent image |
 | `image.tag` | the chart's appVersion | The tag of the agent image |
 | `image.pullPolicy` | `IfNotPresent` | Pull policy of the agent image |
-| `imagePullSecrets` | none | Pull secrets for the agent, exporter, Prometheus, Grafana, device plugin and restart hook. The DRA driver takes `dra.imagePullSecrets` |
-| `tolerations` | `operator: Exists` | Tolerations of the agent, the device plugin and the exporter |
+| `imagePullSecrets` | none | Pull secrets for the agent, exporter, Prometheus, Grafana, device plugin and the hooks. They are looked up in the release namespace. The DRA driver takes `dra.imagePullSecrets` |
+| `tolerations` | `operator: Exists` | Tolerations of the agent, the device plugin, the exporter and the hooks |
 | `api.port` | `8080` | The port of the agent's API and console |
 | `dashboard.nodePort` | `30080` | The node port of the console. It must differ from `monitoring.grafana.nodePort` |
 | `prometheus.serviceMonitor.enabled` | `false` | A ServiceMonitor for the agent's `/metrics` |
@@ -117,6 +117,14 @@ lists every one, and `scripts/ci/check-repository.py` fails when a key of values
 | `dra.image.pullPolicy` | `IfNotPresent` | Pull policy of the DRA driver image |
 | `dra.kubeletPlugin.nodeSelector`, `dra.kubeletPlugin.tolerations` | all nodes, `operator: Exists` | Placement of the DRA driver |
 | `keepRealNodes` | `false` | Keeps a node that a real device owns, see below |
+| `agent.priorityClassName` | `system-node-critical` | Priority class of the agent pod |
+| `agent.leaseTTL` | empty, the agent's 30s | How long a workload lease of `fakegpuctl exec` lives without a renewal, a Go duration such as `1m`. Passed as `-lease-ttl` |
+| `agent.resources.requests`, `agent.resources.limits` | `cpu: 20m`, `memory: 32Mi`; `memory: 256Mi` | Requests and limits of the agent |
+| `agent.livenessProbe.initialDelaySeconds`, `agent.livenessProbe.periodSeconds`, `agent.livenessProbe.timeoutSeconds`, `agent.livenessProbe.failureThreshold` | `30`, `10`, `3`, `6` | Timings of the agent's liveness probe on `/healthz` |
+| `nri.resources.requests`, `nri.resources.limits` | `cpu: 10m`, `memory: 16Mi`; `memory: 128Mi` | Requests and limits of the NRI plugin container |
+| `cleanup.enabled` | `true` | A hook that cleans the nodes and the ResourceSlices on `helm uninstall`, see [Remove it](#remove-it) |
+| `devicePlugin.imagePullSecrets` | none, the top-level ones | Pull secrets for the device plugin. They must exist in `devicePlugin.namespace`, which is not the release namespace by default |
+| `monitoring.nodeSelector`, `monitoring.tolerations` | none | Placement of Prometheus and Grafana. The top-level `nodeSelector` and `tolerations` do not apply to them |
 
 Leave the chart off nodes with a GPU. The agent creates `/dev/kfd` and the nodes
 in `/dev/dri` that have the numbers of its cards. If a real device of any
@@ -124,6 +132,21 @@ vendor, an NVIDIA card as much as an AMD one, already owns one of them, the
 agent stops with an error and leaves that node alone, because a pod given the
 fake card would get the real one. `keepRealNodes=true` makes it keep that node
 and go on, which suits a display adapter that no pod asks for.
+
+### kind on a machine with a display adapter
+
+Docker Desktop and OrbStack, and any Linux host with a GPU or display adapter,
+hand `/dev/dri/card0` and `renderD128` to the kind node. The mock's first card
+is `renderD128` too, so the default agent stops with `belongs to a real device`
+and crash-loops, and `helm install --wait` times out. Install with
+
+```bash
+helm install fake-gpu charts/fake-gpu -n fake-gpu --create-namespace \
+    --set keepRealNodes=true --wait --timeout 10m
+```
+
+The mock keeps the real node for that number, so a pod given the first card
+gets the adapter's node. See [troubleshooting](../troubleshooting.md#the-agent-crash-loops-with-belongs-to-a-real-device).
 
 ### Security defaults
 
@@ -154,7 +177,9 @@ helm upgrade fake-gpu charts/fake-gpu -n fake-gpu --reuse-values \
 ```
 
 The agent, the exporter and the allocator restart by themselves and publish the
-new cards. The same goes for `gpu.partition`. The console can switch the profile
+new cards. The same goes for `gpu.partition` and for `helm rollback`: a hook
+stamps the DRA driver with the current cards after every upgrade and rollback,
+so the driver restarts exactly when they differ from those it started with. The console can switch the profile
 of a running agent too, but nothing restarts then, and the allocator keeps
 offering the old cards. Pods that still run when the profile changes stay on
 the old cards, so delete them first.
@@ -177,14 +202,41 @@ helm uninstall fake-gpu -n fake-gpu
 kind delete cluster --name fake-gpu
 ```
 
-On a cluster that stays, uninstalling leaves files on every node: the state
-directory `/var/lib/fake-gpu`, the device nodes in `/dev`, and `amd.json` in
-`/etc/cdi` and `/var/run/cdi`. Delete them by hand if the node has another use.
+A post-delete hook (`cleanup.enabled`, on by default) does the cleaning of a
+cluster that stays. It waits for the pods of the release to end, deletes the
+DRA driver's ResourceSlices (`spec.driver=gpu.amd.com`), and runs a short-lived
+privileged DaemonSet in the release namespace that removes, on every node:
 
-With the device plugin, the kubelet also keeps the socket `amd.com_gpu` and the
-file `plugins/gpu.amd.com/checkpoint.json` in its plugin directory, and the node
-keeps the capacity `amd.com/gpu` with an allocatable count of 0 until the
-kubelet restarts.
+- `/dev/kfd` and the nodes in `/dev/dri` that the mock made. A node that the
+  kernel registered under its own name is a real device and stays.
+- The state directory `/var/lib/fake-gpu` (`sys`, `dev`, `smi`, `health`,
+  `cdi`, `hip`, `driver`), emptied; the directory itself may stay.
+- `amd.json` in `/etc/cdi` and `/var/run/cdi`, and the DRA driver's
+  `k8s.gpu.amd.com-*.yaml` in `/var/run/cdi`.
+
+The hook needs the release namespace to allow a privileged pod, as the agent
+does, and RBAC to delete ResourceSlices. `helm uninstall --no-hooks` or
+`--set cleanup.enabled=false` at install skips it; a hook that fails leaves its
+Job and the DaemonSet `fake-gpu-cleanup-nodes` behind to look at.
+
+Without the hook, delete the same by hand on every node, and the slices once:
+
+```bash
+kubectl delete resourceslices --field-selector spec.driver=gpu.amd.com
+# on each node, as root; skip any node that belongs to a real device
+rm -f /dev/kfd /dev/dri/card[1-9] /dev/dri/renderD129 /dev/dri/renderD13[0-5]
+rm -f /etc/cdi/amd.json /var/run/cdi/amd.json /var/run/cdi/k8s.gpu.amd.com-*.yaml
+rm -rf /var/lib/fake-gpu
+```
+
+Check `ls -l /dev/dri` first: the numbers above are those of the MI300X
+profile, and `card0` and `renderD128` are what a real adapter uses.
+
+What the hook does not touch: with the device plugin, the kubelet keeps the
+socket `amd.com_gpu` in its `device-plugins` directory and the file
+`plugins/gpu.amd.com/checkpoint.json`, and the node keeps the capacity
+`amd.com/gpu` with an allocatable count of 0 until the kubelet restarts. Delete
+the socket and restart the kubelet on a node that stays.
 
 ## Users in the images
 

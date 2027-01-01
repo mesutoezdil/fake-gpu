@@ -78,6 +78,28 @@ for p in panels:
 PY
 pass "both monitoring stacks get one dashboard, which shows every metric they keep"
 
+render hardened --set nri.enabled=true
+has "$OUT/hardened" 'priorityClassName: system-node-critical'
+has "$OUT/hardened" 'livenessProbe:'
+render lease --show-only templates/agent.yaml --set agent.leaseTTL=1m
+has "$OUT/lease" '--lease-ttl=1m'
+rejects '/agent/leaseTTL' --set agent.leaseTTL=soon
+render web --show-only templates/monitoring.yaml --set-string 'monitoring.nodeSelector.pool=web' --set 'monitoring.tolerations[0].operator=Exists'
+[ "$(grep -c 'pool: web' "$OUT/web")" = 2 ] || fail "Prometheus and Grafana ignore monitoring.nodeSelector"
+[ "$(grep -c 'allowPrivilegeEscalation: false' "$OUT/web")" = 2 ] || fail "the monitoring pods are not hardened"
+render tags
+[ "$(grep -c 'app.kubernetes.io/managed-by: Helm' "$OUT/tags")" -gt 12 ] || fail "resources lack the release labels"
+pass "the agent, the monitoring pods and the labels are complete"
+
+render unhooked --set cleanup.enabled=false
+lacks "$OUT/unhooked" 'post-delete'
+render cleanup --show-only templates/cleanup.yaml
+has "$OUT/cleanup" 'helm.sh/hook: post-delete'
+has "$OUT/cleanup" 'spec.driver=gpu.amd.com'
+render cleanup --show-only templates/cleanup.yaml --set dra.enabled=false
+lacks "$OUT/cleanup" 'resourceslices'
+pass "uninstall cleans the nodes and the ResourceSlices"
+
 for check in dra demo driver_mock; do "$ROOT/test/chart/$check.sh"; done
 
 # The DRA chart on its own and the post-renderer; needs Helm and Python.

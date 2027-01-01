@@ -1,0 +1,150 @@
+{{- /*
+helm uninstall leaves what the agent wrote to the nodes, and the DRA driver's
+ResourceSlices. This hook removes them once everything else is gone: it waits
+for the agent and driver pods, deletes the driver's slices, and runs a
+short-lived privileged DaemonSet that cleans every node. Device nodes that
+belong to a real device are left alone. What the device plugin left in the
+kubelet's directory is not touched, see the install guide.
+*/}}
+{{- if .Values.cleanup.enabled }}
+{{- $base := include "fake-gpu.fullname" . }}
+{{- $name := printf "%s-cleanup" $base }}
+{{- $ns := .Release.Namespace }}
+{{- $root := .Values.mockRootDir }}
+{{- $kubectl := printf "registry.k8s.io/kubectl:v%s.%s.0" (regexFind "[0-9]+" .Capabilities.KubeVersion.Major) (regexFind "[0-9]+" .Capabilities.KubeVersion.Minor) }}
+{{- $hook := dict "helm.sh/hook" "post-delete" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
+{{- $dirs := list
+    (dict "name" "root" "at" $root "host" $root)
+    (dict "name" "dev" "at" "/dev" "host" "/dev")
+    (dict "name" "etc-cdi" "at" "/etc/cdi" "host" "/etc/cdi")
+    (dict "name" "run-cdi" "at" "/var/run/cdi" "host" "/var/run/cdi") }}
+{{- $rules := "\n- {apiGroups: [apps], resources: [daemonsets], verbs: [create, get, list, watch, patch, delete]}\n- {apiGroups: [\"\"], resources: [pods], verbs: [get, list, watch]}" }}
+{{- $slices := "\n- {apiGroups: [resource.k8s.io], resources: [resourceslices], verbs: [list, delete]}" }}
+{{- if .Values.dra.enabled }}
+{{ include "fake-gpu.account" (dict "name" $name "namespace" $ns "cluster" true "annotations" (merge (dict "helm.sh/hook-weight" "-5") $hook) "rules" $slices) }}
+---
+{{- else }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {{- dict "name" $name "namespace" $ns "annotations" (merge (dict "helm.sh/hook-weight" "-5") $hook) | toYaml | nindent 2 }}
+---
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {{- dict "name" $name "namespace" $ns "annotations" (merge (dict "helm.sh/hook-weight" "-5") $hook) | toYaml | nindent 2 }}
+rules: {{- $rules | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {{- dict "name" $name "namespace" $ns "annotations" (merge (dict "helm.sh/hook-weight" "-5") $hook) | toYaml | nindent 2 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ $ns }}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {{- dict "name" $name "namespace" $ns "annotations" (merge (dict "helm.sh/hook-weight" "-5") $hook) | toYaml | nindent 2 }}
+data:
+  cleaner.yaml: |
+    apiVersion: apps/v1
+    kind: DaemonSet
+    metadata:
+      name: {{ $name }}-nodes
+      namespace: {{ $ns }}
+    spec:
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: {{ $name }}-nodes
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: {{ $name }}-nodes
+        spec:
+          automountServiceAccountToken: false
+          terminationGracePeriodSeconds: 0
+          {{- include "fake-gpu.placement" . | nindent 10 }}
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: cleanup
+              image: {{ include "fake-gpu.image" . }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              env:
+                - {name: ROOT, value: {{ $root | quote }}}
+              command:
+                - sh
+                - -c
+                - |
+                  # A node the kernel registered under its own name is a real device.
+                  real() {
+                    major=$(printf %d "0x$(stat -c %t "$1")")
+                    minor=$(printf %d "0x$(stat -c %T "$1")")
+                    device=$(readlink -f "/sys/dev/char/$major:$minor" 2>/dev/null) &&
+                      [ "$(basename "$device")" = "$(basename "$1")" ]
+                  }
+                  for node in /dev/kfd /dev/dri/card* /dev/dri/renderD*; do
+                    [ -c "$node" ] || continue
+                    if real "$node"; then echo "keeping $node: it belongs to a real device"
+                    else rm -f "$node" && echo "removed $node"; fi
+                  done
+                  rm -f /etc/cdi/amd.json /var/run/cdi/amd.json /var/run/cdi/k8s.gpu.amd.com-*.yaml
+                  for dir in sys dev smi health cdi hip driver; do
+                    find "$ROOT/$dir" -xdev -delete 2>/dev/null
+                  done
+                  rmdir "$ROOT" 2>/dev/null
+                  touch /tmp/done
+                  exec sleep 3600
+              readinessProbe:
+                exec: {command: [test, -f, /tmp/done]}
+                periodSeconds: 1
+              # mknod nodes in the node's /dev are removed from here.
+              securityContext:
+                privileged: true
+              volumeMounts: {{- include "fake-gpu.mounts" $dirs | nindent 16 }}
+          volumes: {{- include "fake-gpu.volumes" $dirs | nindent 12 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  annotations: {{- toYaml $hook | nindent 4 }}
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 600
+  template:
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $name }}
+      {{- include "fake-gpu.placement" . | nindent 6 }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        # Nothing may publish or write again once the node is cleaned.
+        - name: pods-gone
+          image: {{ $kubectl }}
+          args: [wait, --for=delete, pods, -l, "app.kubernetes.io/instance={{ .Release.Name }}", --timeout=120s]
+        {{- if .Values.dra.enabled }}
+        - name: delete-slices
+          image: {{ $kubectl }}
+          args: [delete, resourceslices, --field-selector, spec.driver=gpu.amd.com, --ignore-not-found]
+        {{- end }}
+        - name: start-cleaners
+          image: {{ $kubectl }}
+          args: [apply, -f, /manifests/cleaner.yaml]
+          volumeMounts:
+            - {name: manifests, mountPath: /manifests}
+        - name: cleaners-done
+          image: {{ $kubectl }}
+          args: [rollout, status, daemonset/{{ $name }}-nodes, --timeout=240s]
+      containers:
+        - name: stop-cleaners
+          image: {{ $kubectl }}
+          args: [delete, -f, /manifests/cleaner.yaml, --wait]
+          volumeMounts:
+            - {name: manifests, mountPath: /manifests}
+      volumes:
+        - {name: manifests, configMap: {name: {{ $name }}}}
+{{- end }}

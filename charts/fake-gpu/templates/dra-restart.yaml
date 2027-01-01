@@ -1,17 +1,19 @@
 {{- /*
 AMD's DRA driver looks for GPUs once, at startup, and a subchart's pod
-template cannot depend on gpu.profile. After an upgrade that changes the GPUs,
-this hook waits for the new agents and restarts the driver.
+template cannot depend on gpu.profile. After an upgrade or a rollback this hook
+waits for the agents and stamps the driver's pod template with the hash of the
+GPU configuration. The driver restarts exactly when the GPUs differ from those
+it started with, and a retry after a failed hook stamps the same value again.
+It is rendered on every revision, the first one included, because helm runs a
+rollback's hooks from the manifest of the revision it goes back to.
 */}}
-{{- if and .Values.dra.enabled .Release.IsUpgrade }}
+{{- if .Values.dra.enabled }}
 {{- $agent := include "fake-gpu.fullname" . }}
 {{- $driver := include "k8s-gpu-dra-driver.kubeletpluginName" .Subcharts.dra }}
-{{- $live := lookup "apps/v1" "DaemonSet" .Release.Namespace $agent }}
-{{- $running := dig "spec" "template" "metadata" "labels" "fake-gpu.amd.com/config" "" $live }}
-{{- if ne $running (include "fake-gpu.configHash" .) }}
 {{- $name := printf "%s-dra-restart" $agent }}
 {{- $kubectl := printf "registry.k8s.io/kubectl:v%s.%s.0" (regexFind "[0-9]+" .Capabilities.KubeVersion.Major) (regexFind "[0-9]+" .Capabilities.KubeVersion.Minor) }}
-{{- $hook := dict "helm.sh/hook" "post-upgrade" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
+{{- $hook := dict "helm.sh/hook" "post-upgrade,post-rollback" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
+{{- $stamp := dict "spec" (dict "template" (dict "metadata" (dict "annotations" (dict "fake-gpu.amd.com/config" (include "fake-gpu.configHash" .))))) }}
 {{ include "fake-gpu.account" (dict "name" $name "namespace" .Release.Namespace "annotations" (merge (dict "helm.sh/hook-weight" "-1") $hook) "rules" (printf `
 - {apiGroups: [apps], resources: [daemonsets], verbs: [get, list, watch]}
 - {apiGroups: [apps], resources: [daemonsets], resourceNames: [%s], verbs: [patch]}` $driver)) }}
@@ -39,6 +41,5 @@ spec:
       containers:
         - name: restart-driver
           image: {{ $kubectl }}
-          args: [rollout, restart, daemonset/{{ $driver }}]
-{{- end }}
+          args: [patch, daemonset/{{ $driver }}, --type=merge, -p, {{ toJson $stamp | quote }}]
 {{- end }}
