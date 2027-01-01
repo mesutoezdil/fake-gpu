@@ -33,6 +33,7 @@ import (
 type config struct {
 	profile, profiles, root, api, partition, backend, kernelLog, cuseDev string
 	keepRealNodes                                                        bool
+	leaseTTL                                                             time.Duration
 }
 
 func main() {
@@ -46,6 +47,7 @@ func main() {
 	flag.StringVar(&c.kernelLog, "kernel-log", "", "append a line per fault transition to this file; /dev/kmsg writes to the real kernel log")
 	flag.StringVar(&c.cuseDev, "cuse-host-dev", "/dev", "host device directory for the CUSE backend")
 	flag.BoolVar(&c.keepRealNodes, "keep-real-nodes", false, "keep the nodes of real devices and go on, so that pods asking for a mock card get the real device's nodes")
+	flag.DurationVar(&c.leaseTTL, "lease-ttl", console.DefaultLeaseTTL, "how long a workload lease lives without a renewal from fakegpuctl exec")
 	flag.Parse()
 	if err := run(c); err != nil {
 		log.Fatal(err)
@@ -53,6 +55,12 @@ func main() {
 }
 
 func run(c config) error {
+	if c.leaseTTL < 0 {
+		return fmt.Errorf("lease-ttl must be positive")
+	}
+	if c.leaseTTL == 0 {
+		c.leaseTTL = console.DefaultLeaseTTL
+	}
 	if c.backend != "nodes" && c.backend != "cuse" {
 		return fmt.Errorf("device-backend must be nodes or cuse")
 	}
@@ -128,6 +136,12 @@ func run(c config) error {
 	defer sim.Stop()
 
 	handler := console.New(f, tree)
+	handler.LeaseTTL = c.leaseTTL
+	go func() {
+		for range time.Tick(time.Second) {
+			handler.Expire()
+		}
+	}()
 	var switching sync.Mutex
 	current := p
 	handler.OnProfile = func(p *profile.Profile) error {

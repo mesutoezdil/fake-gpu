@@ -180,6 +180,9 @@ func (p *Profile) Validate() error {
 		if rc.NUMA < -1 {
 			bad("root complex %s: numa_node %d is below -1, the value for no NUMA affinity", rc.ID, rc.NUMA)
 		}
+		if rc.NUMA >= len(p.Topology.RootComplexes) {
+			bad("root complex %s: numa_node %d needs more root complexes: the host has at most one NUMA node per root complex (%d)", rc.ID, rc.NUMA, len(p.Topology.RootComplexes))
+		}
 		for _, bdf := range rc.Devices {
 			behind[bdf]++
 		}

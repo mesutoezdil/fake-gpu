@@ -160,6 +160,8 @@ func TestRefuses(t *testing.T) {
 		"metric --json --csv":       "Parameter '--csv' is invalid",
 		"metric -i 3":               "Error code: -2",
 		"metric -w 0":               "Error code: -5",
+		"metric -w 9999999999":      "Error code: -5", // would overflow a Duration
+		"metric -w 1 -W 9999999999": "Error code: -5",
 		"static --clock nope":       "Error code: -5",
 		"process --pid x":           "Error code: -5",
 		"list --watch 1":            "Error code: -2",

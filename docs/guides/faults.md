@@ -87,7 +87,9 @@ fgpu fakegpuctl exec -gpu 1 util=90 -- sleep 60
 ```
 
 `busy` stays until `idle` or `recover`. `exec` ends with its command and returns
-its exit code.
+its exit code. While it runs it renews a lease on the card every 10 seconds
+(`-heartbeat`); if `exec` is killed with SIGKILL, the agent frees the card once the
+lease expires, 30 seconds by default (`-lease-ttl` of the agent).
 
 ## Script it
 

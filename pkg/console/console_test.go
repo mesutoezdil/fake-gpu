@@ -443,6 +443,19 @@ func TestPatchRefusesWhatItWouldIgnore(t *testing.T) {
 	x.do("PATCH", "/api/gpus/0", `{"temperature_c":70}`, 409)
 }
 
+func TestPatchRefusesTrailingDataAndPowerAboveTheProfile(t *testing.T) {
+	x := setup(t, "SPX", false)
+	x.do("PATCH", "/api/gpus/0", `{"temperature_c":70} junk`, 400)
+	x.do("PATCH", "/api/gpus/0", `{"temperature_c":70}{"temperature_c":71}`, 400)
+	if g, _ := x.fleet.Get(0); g.TempC == 70 || g.TempC == 71 {
+		t.Fatalf("a refused patch changed the GPU: %+v", g)
+	}
+	x.do("PATCH", "/api/gpus/0", `{"power_w":751}`, 400) // the MI300X caps at 750 W
+	x.do("PATCH", "/api/gpus/0", `{"power_cap_w":751}`, 400)
+	x.do("PATCH", "/api/gpus/0", `{"power_w":750}`, 200)
+	x.do("PATCH", "/api/gpus/0", "{\"temperature_c\":70}\n", 200)
+}
+
 func TestGPUResourceRefusesDelete(t *testing.T) {
 	x := setup(t, "SPX", false)
 	rec := httptest.NewRecorder()
@@ -542,6 +555,38 @@ func TestLostLeasesEndWithTheirLoad(t *testing.T) {
 	x.do("POST", "/api/workloads/start?gpu=12&lease=job", "", 200)
 	x.do("POST", "/api/profiles/switch?profile=mi210", "", 200)
 	x.do("POST", "/api/workloads/idle?gpu=12&lease=job", "", 200)
+}
+
+// A killed client cannot end its lease; the card frees itself without renewals.
+func TestKilledClientLeaseExpires(t *testing.T) {
+	x := setup(t, "SPX", false)
+	now := time.Unix(1000, 0)
+	x.srv.now = func() time.Time { return now }
+	x.srv.LeaseTTL = 30 * time.Second
+	x.do("POST", "/api/workloads/start?gpu=0&lease=killed&util=90", "", 200)
+	x.do("POST", "/api/workloads/start?gpu=0&lease=alive&util=40", "", 200)
+	now = now.Add(20 * time.Second)
+	x.do("POST", "/api/workloads/renew?gpu=0&lease=alive", "", 200)
+	now = now.Add(20 * time.Second)
+	if g := x.gpu("GET", "/api/gpus/0"); g.TargetUtil != 40 {
+		t.Fatalf("the expired lease still counts: %+v", g)
+	}
+	now = now.Add(31 * time.Second)
+	x.srv.Expire()
+	if g, _ := x.fleet.Get(0); g.TargetUtil != 0 {
+		t.Fatalf("the card stays busy after every lease expired: %+v", g)
+	}
+	x.do("POST", "/api/workloads/renew?gpu=0&lease=alive", "", 404)
+}
+
+func TestLeaseLimits(t *testing.T) {
+	x := setup(t, "SPX", false)
+	x.do("POST", "/api/workloads/start?gpu=0&lease="+strings.Repeat("a", MaxLeaseID+1), "", 400)
+	for i := range MaxLeasesPerGPU {
+		x.do("POST", fmt.Sprintf("/api/workloads/start?gpu=0&lease=l%d", i), "", 200)
+	}
+	x.do("POST", "/api/workloads/start?gpu=0&lease=extra", "", 429)
+	x.do("POST", "/api/workloads/start?gpu=0&lease=l0", "", 200) // a renewal is not a new lease
 }
 
 func TestPatchedCrashEndsWorkloads(t *testing.T) {

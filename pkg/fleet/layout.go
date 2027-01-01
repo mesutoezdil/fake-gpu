@@ -81,6 +81,7 @@ func (f *Fleet) SwitchTray(i int, slug string) ([]GPU, bool) {
 		g.Name, g.Architecture, g.Partition, g.Profile = c.Name, c.Architecture, c.Partition.Compute, slug
 		g.MemoryPartition = c.Partition.Memory
 		g.PowerCapW, g.PowerW = int(defaultCap(c)), int(c.Power.Socket)
+		g.maxCapW = int(c.Power.MaxCap)
 		g.MemTotalMB, g.MemUsedMB = int(c.Memory.VRAM/mib), int(c.Memory.VRAMUsed/mib)
 		g.memoryBase, g.virtual = g.MemUsedMB, true
 		g.TempC, g.GFXClockMHz, g.MemClockMHz = int(c.Thermal.Edge), int(c.Clocks.GFX), int(c.Clocks.Mem)

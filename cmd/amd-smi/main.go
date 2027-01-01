@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -269,6 +270,9 @@ func output(path, format string) (*os.File, error) {
 	return os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 }
 
+// maxWatchSeconds keeps -w and -W, in seconds, from overflowing a Duration.
+const maxWatchSeconds = math.MaxInt32
+
 // watching reads -w, -W and -i. Without -w there is one round.
 func watching(r *request, command string) (wait time.Duration, rounds int, end time.Time, err error) {
 	var n [3]int
@@ -277,7 +281,7 @@ func watching(r *request, command string) (wait time.Duration, rounds int, end t
 		if !ok {
 			continue
 		}
-		if n[i], err = strconv.Atoi(v[0]); err != nil || n[i] <= 0 {
+		if n[i], err = strconv.Atoi(v[0]); err != nil || n[i] <= 0 || i < 2 && n[i] > maxWatchSeconds {
 			return 0, 0, end, failf(-5, "Value '%s' is not of valid type or format. Run 'amd-smi %s -h' for more info.", v[0], command)
 		}
 		if n[0] == 0 {
