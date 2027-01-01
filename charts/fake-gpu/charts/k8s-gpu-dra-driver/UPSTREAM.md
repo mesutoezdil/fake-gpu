@@ -13,6 +13,11 @@ the Apache License 2.0 in `LICENSE`. Differences from the original:
   webhook requires v1beta1 because AMD's binary only handles that version.
 - The webhook uses the configured deployment strategy and a Service name
   limited to 63 characters, including its suffix.
+- The webhook's certificate has a configurable duration and renewal window
+  (`webhook.certificate`), and its Deployment restarts when the certificate's
+  settings change and, through a stakater Reloader annotation, when cert-manager
+  renews the secret. AMD's binary loads the certificate only at start and AMD's
+  chart never restarts it.
 - A zero healthcheck port reaches the driver, and disabling DeviceClass
   creation skips DRA API discovery for that template.
 

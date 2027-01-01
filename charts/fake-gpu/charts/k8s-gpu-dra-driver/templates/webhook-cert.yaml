@@ -8,6 +8,8 @@ metadata:
     {{- include "k8s-gpu-dra-driver.labels" . | nindent 4 }}
     app.kubernetes.io/component: webhook
 spec:
+  duration: {{ .Values.webhook.certificate.duration }}
+  renewBefore: {{ .Values.webhook.certificate.renewBefore }}
   dnsNames:
     {{- $svcName := include "k8s-gpu-dra-driver.webhookServiceName" . }}
     {{- $svcNamespace := (include "k8s-gpu-dra-driver.namespace" .) }}

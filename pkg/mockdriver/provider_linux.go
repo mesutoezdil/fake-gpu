@@ -50,13 +50,28 @@ type endpoint struct {
 	cmd      *exec.Cmd
 	done     chan struct{} // closed when the helper has exited
 	stopping atomic.Bool
+	// alive is the write end of a pipe the helper reads: when the agent dies,
+	// even by SIGKILL, the kernel closes it and the helper exits.
+	alive *os.File
 }
+
+// stopTimeout bounds the wait for a killed helper. A process stuck in the
+// kernel cannot be reaped; the agent must not hang behind it.
+var stopTimeout = 10 * time.Second
 
 // stop ends the helper. The kernel unregisters the device with it.
 func (e *endpoint) stop() {
 	e.stopping.Store(true)
 	_ = e.cmd.Process.Kill()
-	<-e.done
+	select {
+	case <-e.done:
+	case <-time.After(stopTimeout):
+		log.Printf("warning: CUSE helper for %s (pid %d) did not exit after SIGKILL", e.path, e.cmd.Process.Pid)
+	}
+	if e.alive != nil {
+		_ = e.alive.Close()
+		e.alive = nil
+	}
 }
 
 // Provider owns the devices of one node.
@@ -66,8 +81,11 @@ type Provider struct {
 	prefix        string // of the CUSE device names, unique per provider
 
 	mu        sync.Mutex
-	major     uint32 // 0 until the first device is registered
-	previous  uint32 // major of the agent before this one, 0 if it shut down cleanly
+	classDir  string // where the kernel lists CUSE devices
+	closed    bool
+	hidden    map[uint32]bool // minors whose host node RemoveDevice took away
+	major     uint32          // 0 until the first device is registered
+	previous  uint32          // major of the agent before this one, 0 if it shut down cleanly
 	endpoints map[uint32]*endpoint
 
 	// Errors reports a helper that exited on its own.
@@ -93,6 +111,8 @@ func New(root, hostDev, helper string) (*Provider, error) {
 		helper:    program,
 		prefix:    "fake-gpu-" + strings.ToLower(rand.Text()[:12]),
 		endpoints: map[uint32]*endpoint{},
+		hidden:    map[uint32]bool{},
+		classDir:  "/sys/class/cuse",
 		Errors:    make(chan error, 1),
 	}
 	if data, err := os.ReadFile(p.majorFile()); err == nil {
@@ -120,10 +140,19 @@ func (p *Provider) Reconcile(prof *profile.Profile) error {
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.closed {
+		return errors.New("CUSE backend is closed")
+	}
 	for minor, e := range p.endpoints {
 		if want[minor] == "" {
 			e.stop()
 			delete(p.endpoints, minor)
+			delete(p.hidden, minor)
+			// Now, not at the end: a later failure must not leave nodes
+			// that lead to a dead device.
+			if err := p.remove(e.path); err != nil {
+				return err
+			}
 		}
 	}
 	for _, minor := range slices.Sorted(maps.Keys(want)) {
@@ -159,6 +188,7 @@ func (p *Provider) RemoveDevice(index int) error {
 		return err
 	}
 	for _, e := range gpu {
+		p.hidden[e.minor] = true
 		if path := filepath.Join(p.hostDev, e.path); !isMountpoint(path) {
 			if _, err := p.clear(path); err != nil {
 				return err
@@ -177,6 +207,7 @@ func (p *Provider) RestoreDevice(index int) error {
 		return err
 	}
 	for _, e := range gpu {
+		delete(p.hidden, e.minor)
 		if err := p.nodes(e); err != nil {
 			return err
 		}
@@ -188,6 +219,7 @@ func (p *Provider) RestoreDevice(index int) error {
 func (p *Provider) Close() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.closed = true
 	clean := true
 	for minor, e := range p.endpoints {
 		e.stop()
@@ -219,10 +251,18 @@ func (p *Provider) start(minor uint32, path string) error {
 	name := fmt.Sprintf("%s-%d", p.prefix, minor)
 	cmd := exec.Command(p.helper, name, strconv.FormatUint(uint64(p.major), 10), strconv.FormatUint(uint64(minor), 10))
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	if err := cmd.Start(); err != nil {
+	theirs, alive, err := os.Pipe()
+	if err != nil {
 		return err
 	}
-	e := &endpoint{minor: minor, path: path, cmd: cmd, done: make(chan struct{})}
+	cmd.ExtraFiles = []*os.File{theirs}
+	err = cmd.Start()
+	_ = theirs.Close()
+	if err != nil {
+		_ = alive.Close()
+		return err
+	}
+	e := &endpoint{minor: minor, path: path, cmd: cmd, done: make(chan struct{}), alive: alive}
 	go func() {
 		err := cmd.Wait()
 		close(e.done)
@@ -236,7 +276,7 @@ func (p *Provider) start(minor uint32, path string) error {
 
 	deadline := time.After(10 * time.Second)
 	for {
-		if data, err := os.ReadFile("/sys/class/cuse/" + name + "/dev"); err == nil {
+		if data, err := os.ReadFile(filepath.Join(p.classDir, name, "dev")); err == nil {
 			maj, min, valid := strings.Cut(strings.TrimSpace(string(data)), ":")
 			gotMajor, majorErr := strconv.ParseUint(maj, 10, 32)
 			gotMinor, minorErr := strconv.ParseUint(min, 10, 32)
@@ -247,10 +287,13 @@ func (p *Provider) start(minor uint32, path string) error {
 			}
 			p.major = uint32(gotMajor)
 			p.endpoints[minor] = e
-			return nil
+			// Recorded at once: an agent killed before the end of Reconcile
+			// must still let its successor recognise these nodes.
+			return p.writeMajor()
 		}
 		select {
 		case <-e.done:
+			_ = alive.Close()
 			return fmt.Errorf("CUSE helper for %s could not register the device", path)
 		case <-deadline:
 			e.stop()
@@ -283,6 +326,9 @@ func (p *Provider) nodes(e *endpoint) error {
 		if err := mknod(staged, dev); err != nil {
 			return err
 		}
+	}
+	if p.hidden[e.minor] {
+		return nil
 	}
 	if current, ok := charDev(host); ok && current == dev {
 		return nil
@@ -404,5 +450,28 @@ func removeFile(path string) error {
 func isMountpoint(path string) bool {
 	var st unix.Statx_t
 	err := unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, 0, &st)
-	return err == nil && st.Attributes&unix.STATX_ATTR_MOUNT_ROOT != 0
+	if err == nil && st.Attributes_mask&unix.STATX_ATTR_MOUNT_ROOT != 0 {
+		return st.Attributes&unix.STATX_ATTR_MOUNT_ROOT != 0
+	}
+	// Before Linux 5.8 statx does not say; read the mount table instead.
+	data, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return false
+	}
+	return mountedAt(string(data), path)
+}
+
+// mountedAt reports whether a mountinfo table has a mount at path.
+func mountedAt(table, path string) bool {
+	for line := range strings.SplitSeq(table, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 4 && unescapeMount(fields[4]) == path {
+			return true
+		}
+	}
+	return false
+}
+
+func unescapeMount(s string) string {
+	return strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`).Replace(s)
 }

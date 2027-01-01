@@ -123,6 +123,26 @@ kubectl -n fake-gpu rollout restart ds/fake-gpu-dra-kubeletplugin
 
 The [device plugin](device-plugin.md#health) follows faults by itself.
 
+## The admission webhook
+
+The optional webhook (`webhook.enabled`) gets its certificate from cert-manager.
+AMD's webhook binary reads the certificate once, when it starts, so a renewed
+certificate is not served until the pod restarts. The chart makes up for that
+in three ways:
+
+- the certificate lasts five years and is renewed 30 days ahead
+  (`webhook.certificate.duration` and `renewBefore`);
+- the Deployment carries a checksum of the Certificate, so a `helm upgrade`
+  that changes its settings restarts the pods;
+- the Deployment is annotated for [stakater Reloader](https://github.com/stakater/Reloader),
+  which restarts it when cert-manager renews the secret. Set
+  `webhook.certificate.reloader` to `false` to drop the annotation.
+
+Without Reloader, a renewal is not picked up until the pods restart for
+another reason; run `kubectl rollout restart` on the webhook Deployment after
+a renewal. The CA bundle of the webhook configuration is refreshed by
+cert-manager without any restart.
+
 ## The driver image
 
 The chart's default is a small image around AMD's released driver binary. AMD's
