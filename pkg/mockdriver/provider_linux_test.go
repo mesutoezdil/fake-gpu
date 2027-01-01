@@ -133,6 +133,25 @@ func TestCloseStopsHelpersAndForgetsMajor(t *testing.T) {
 	}
 }
 
+func TestClosePreservesUnexpectedHostPathAndMajor(t *testing.T) {
+	p := testProvider(t)
+	fakeEndpoint(t, p, 255, "kfd")
+	if err := p.writeMajor(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(p.hostDev, "kfd")
+	if err := os.Symlink("/dev/null", path); err != nil {
+		t.Fatal(err)
+	}
+	p.Close()
+	if target, err := os.Readlink(path); err != nil || target != "/dev/null" {
+		t.Fatalf("unexpected host path changed: %q, %v", target, err)
+	}
+	if _, err := os.Stat(p.majorFile()); err != nil {
+		t.Fatalf("ownership marker lost after failed cleanup: %v", err)
+	}
+}
+
 func TestNodesCreatesBothCopiesIdempotently(t *testing.T) {
 	requireRoot(t)
 	p := testProvider(t)

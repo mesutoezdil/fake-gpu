@@ -3,6 +3,13 @@
 alertmanager: {enabled: false}
 kubeStateMetrics: {enabled: false}
 nodeExporter: {enabled: false}
+kubeApiServer: {enabled: false}
+kubelet: {enabled: false}
+kubeControllerManager: {enabled: false}
+kubeScheduler: {enabled: false}
+kubeProxy: {enabled: false}
+kubeEtcd: {enabled: false}
+coreDns: {enabled: false}
 defaultRules: {create: false}
 
 # The chart's defaults pull these from quay.io.
@@ -18,8 +25,11 @@ prometheus:
     image:
       registry: docker.io
       repository: prom/prometheus
-    # Accept ServiceMonitors from other Helm releases.
+    # Both ServiceMonitors are installed here by setup-monitoring.sh.
     serviceMonitorSelectorNilUsesHelmValues: false
+    serviceMonitorNamespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: fake-gpu
 
 grafana:
   sidecar:

@@ -39,6 +39,9 @@ type Node struct {
 
 // Generate builds the spec for p with device nodes staged under root.
 func Generate(p *profile.Profile, root string) *Spec {
+	if root == "" {
+		root = "/"
+	}
 	node := func(rel string) Node {
 		return Node{Path: "/" + rel, HostPath: filepath.Join(root, rel), Permissions: "rw"}
 	}

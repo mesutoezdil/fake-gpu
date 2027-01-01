@@ -729,6 +729,7 @@ func TestTelemetry(t *testing.T) {
 
 func TestKernelFormats(t *testing.T) {
 	p := *catalog(t).Profiles["mi300x"]
+	p.Card.Vendor = 0x1002
 	p.Card.SubsystemVendor = 0x1028
 	p.XGMI.Hive = "0x1234567890abcdef"
 	_, read := rendered(t, &p)
@@ -741,6 +742,9 @@ func TestKernelFormats(t *testing.T) {
 		if got := read(rel); got != want {
 			t.Errorf("%s = %q, want %q", rel, got, want)
 		}
+	}
+	if got := uevent(profile.Card{Vendor: 0x1d0f, Device: 0x1234, SubsystemVendor: 0x1028, SubsystemDevice: 0x5678}, "0000:01:00.0"); !strings.Contains(got, "PCI_ID=1D0F:1234\n") {
+		t.Fatalf("uevent vendor formatting: %q", got)
 	}
 }
 
@@ -789,5 +793,85 @@ func TestFormatting(t *testing.T) {
 		if got := dpm(c.lo, c.hi, c.cur); got != c.want {
 			t.Errorf("dpm(%d, %d, %d) = %q", c.lo, c.hi, c.cur, got)
 		}
+	}
+}
+
+func TestValidationClampingAndHostSwitch(t *testing.T) {
+	base := catalog(t).Profiles["mi300x"]
+	clone := func() *profile.Profile {
+		p := *base
+		p.Devices = append([]profile.Device(nil), base.Devices...)
+		p.Topology.RootComplexes = append([]profile.RootComplex(nil), base.Topology.RootComplexes...)
+		return &p
+	}
+
+	badBDF := clone()
+	badBDF.Devices[0].BDF = "../escape"
+	if err := New(badBDF, t.TempDir()).Render(); err == nil {
+		t.Fatal("accepted traversal BDF")
+	}
+	emptyBDF := clone()
+	emptyBDF.Devices[0].BDF = ""
+	if err := New(emptyBDF, t.TempDir()).Render(); err == nil {
+		t.Fatal("accepted empty BDF")
+	}
+	badIndex := clone()
+	badIndex.Devices[1].Index = 5
+	if err := New(badIndex, t.TempDir()).Render(); err == nil {
+		t.Fatal("accepted non-contiguous device index")
+	}
+	badRC := clone()
+	badRC.Topology.RootComplexes[0].ID = "../../escape"
+	if err := New(badRC, t.TempDir()).Render(); err == nil {
+		t.Fatal("accepted traversal root complex ID")
+	}
+
+	// Linux dev_t encoding for minor >= 256 must keep major 226.
+	dev := linuxDev(226, 260)
+	gotMajor := (dev >> 8) & 0xfff
+	gotMinor := (dev & 0xff) | ((dev >> 12) &^ 0xff)
+	if gotMajor != 226 || gotMinor != 260 {
+		t.Fatalf("linuxDev(226, 260) decoded to %d:%d", gotMajor, gotMinor)
+	}
+
+	// Negative telemetry and error counts clamp to 0 instead of wrapping uint64.
+	tree, read := rendered(t, base)
+	g := fleet.FromProfile(base, "mi300x")[0]
+	g.Util, g.MemUsedMB, g.TempC, g.PowerW, g.GFXClockMHz, g.MemClockMHz, g.ECCErrors, g.RetiredPages = -5, -100, -10, -50, -200, -100, -3, -2
+	if err := tree.Apply(&g); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(read(card(0) + "/mem_info_vram_used")); got != "0" {
+		t.Fatalf("negative vram wrapped to %s", got)
+	}
+	if got := strings.TrimSpace(read(card(0) + "/hwmon/hwmon0/power1_input")); got != "0" {
+		t.Fatalf("negative power wrapped to %s", got)
+	}
+	if got := strings.TrimSpace(read(card(0) + "/ras/umc_err_count")); !strings.HasPrefix(got, "ue: 0\n") {
+		t.Fatalf("negative ecc wrapped to %q", got)
+	}
+
+	// Switching profiles cleans stale card* nodes in staged dev/dri and drops old hostDev nodes while keeping unrelated ones.
+	host := t.TempDir()
+	for _, n := range []string{"dri/renderD120", "dri/renderD135", "dri/card7"} {
+		if err := writeFile(filepath.Join(host, n), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeFile(tree.path("dev/dri/card7"), ""); err != nil {
+		t.Fatal(err)
+	}
+	tree.SetHostDev(host)
+	if err := tree.Switch(catalog(t).Profiles["mi300a"]); err != nil {
+		t.Fatal(err)
+	}
+	if exists(t, tree, "dev/dri/card7") || exists(t, tree, "dev/dri/renderD135") {
+		t.Fatal("stale staged nodes survived profile shrink")
+	}
+	if _, err := os.Stat(filepath.Join(host, "dri/card7")); !os.IsNotExist(err) {
+		t.Fatal("stale host card7 survived profile shrink")
+	}
+	if _, err := os.Stat(filepath.Join(host, "dri/renderD120")); err != nil {
+		t.Fatal("unrelated host renderD120 was removed")
 	}
 }

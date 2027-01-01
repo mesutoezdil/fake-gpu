@@ -12,3 +12,6 @@ To update, replace the file and run `test/container/smi_abi/run.sh`. Calls that
 are new in the header need no edit, `unsupported.c` picks them up when it is
 compiled. The header is used without `ENABLE_ESMI_LIB`, so the CPU calls are
 not part of the library.
+
+`make` builds `libamd_smi.so` and creates the `libamd_smi.so.27` SONAME link.
+Set `OUT` to an existing output directory to build outside this directory.

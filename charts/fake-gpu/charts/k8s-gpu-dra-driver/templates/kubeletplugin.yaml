@@ -84,7 +84,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: metadata.namespace
-        {{- if .Values.kubeletPlugin.containers.plugin.healthcheckPort }}
+        {{- if hasKey .Values.kubeletPlugin.containers.plugin "healthcheckPort" }}
         - name: HEALTHCHECK_PORT
           value: {{ .Values.kubeletPlugin.containers.plugin.healthcheckPort | quote }}
         {{- end }}

@@ -349,12 +349,12 @@ func TestMetricsAndHealth(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	x.srv.ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
-	if rec.Body.String() != "ok" || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") {
+	if rec.Code != http.StatusOK || rec.Body.String() != "ok" || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") {
 		t.Fatal("healthz")
 	}
 	rec = httptest.NewRecorder()
 	x.srv.ServeHTTP(rec, httptest.NewRequest("GET", "/api/system", nil))
-	if rec.Header().Get("Access-Control-Allow-Origin") != "" || rec.Header().Get("Content-Type") != "application/json" {
+	if rec.Code != http.StatusOK || rec.Header().Get("Access-Control-Allow-Origin") != "" || rec.Header().Get("Content-Type") != "application/json" {
 		t.Fatal("not JSON, or another site may read it", rec.Header())
 	}
 }
@@ -559,5 +559,62 @@ func TestSlowClientsDoNotBlockOthers(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestVirtualSwitchRestoresCrashedPhysicalCardAndNonHiveMetrics(t *testing.T) {
+	x := setup(t, "SPX", true)
+	x.do("POST", "/api/profiles/switch?profile=mi250x", "", 200)
+	g0, _ := x.fleet.Get(0)
+	g9, _ := x.fleet.Get(9)
+	bound0 := filepath.Join(x.srv.tree.Root(), "sys/module/amdgpu/drivers/pci:amdgpu", g0.BDF)
+	bound9 := filepath.Join(x.srv.tree.Root(), "sys/module/amdgpu/drivers/pci:amdgpu", g9.BDF)
+
+	// Crash GPU 0 (tray 0: 0-7) and GPU 9 (tray 1: 8-15), then switch tray 0: GPU 0 heals on sysfs, GPU 9 stays unbound.
+	x.do("POST", "/api/actions/crash?gpu=0", "", 200)
+	x.do("POST", "/api/actions/crash?gpu=9", "", 200)
+	if _, err := os.Stat(bound0); !os.IsNotExist(err) {
+		t.Fatal("GPU 0 still bound after crash")
+	}
+	x.do("POST", "/api/profiles/switch-tray?gpu=0&profile=mi210", "", 200)
+	if _, err := os.Stat(bound0); err != nil {
+		t.Fatalf("switching tray 0 did not restore physical GPU 0: %v", err)
+	}
+	if _, err := os.Stat(bound9); !os.IsNotExist(err) {
+		t.Fatal("switching tray 0 unexpectedly restored tray 1's crashed GPU")
+	}
+
+	// Switch back to mi300x, crash GPU 5, then set virtual partition mode: physical GPU 5 is restored in sysfs.
+	x.do("POST", "/api/profiles/switch?profile=mi300x", "", 200)
+	g5, _ := x.fleet.Get(5)
+	bound5 := filepath.Join(x.srv.tree.Root(), "sys/module/amdgpu/drivers/pci:amdgpu", g5.BDF)
+	x.do("POST", "/api/actions/crash?gpu=5", "", 200)
+	x.do("POST", "/api/partitions/set?mode=DPX", "", 200)
+	if _, err := os.Stat(bound5); err != nil {
+		t.Fatalf("setPartition did not restore physical GPU 5: %v", err)
+	}
+
+	// Non-xGMI cards (empty Hive) do not propagate link faults across independent PCIe slots.
+	noHive := &profile.Profile{
+		Card: profile.Card{
+			Name: "PCIe Card", Device: 0x744c,
+			Memory:    profile.Memory{VRAM: 48 << 30},
+			Power:     profile.Power{Socket: 50, MaxCap: 300},
+			Thermal:   profile.Thermal{Edge: 40},
+			Clocks:    profile.Clocks{GFXMin: 500, GFX: 500, GFXMax: 2500, MemMin: 500, Mem: 1000, MemMax: 1000},
+			Partition: profile.Modes{Compute: "SPX", Memory: "NPS1"},
+		},
+		Devices: []profile.Device{
+			{Index: 0, UUID: "u0", BDF: "0000:01:00.0", RenderMinor: 128},
+			{Index: 1, UUID: "u1", BDF: "0000:02:00.0", RenderMinor: 129},
+		},
+	}
+	s := New(fleet.New(noHive, "pcie"), nil)
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest("POST", "/api/actions/crash?gpu=0", nil))
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	if !strings.Contains(rec.Body.String(), `gpu_xgmi_link_up{gpu_id="1",card_model="PCIe Card"} 1`+"\n") {
+		t.Fatalf("independent PCIe card lost link metric when peer crashed:\n%s", rec.Body.String())
 	}
 }

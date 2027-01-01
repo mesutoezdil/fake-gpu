@@ -225,6 +225,7 @@ func TestHIPClientsCannotStallATick(t *testing.T) {
 			if err != nil {
 				return err
 			}
+
 			t.Cleanup(func() { lock.Close() })
 			return syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
 		},
@@ -265,5 +266,45 @@ func TestHIPClientsCannotStallATick(t *testing.T) {
 				t.Fatalf("VRAM in use went from %d to %d MB", before.MemUsedMB, after.MemUsedMB)
 			}
 		})
+	}
+}
+
+func TestTrackHIPConcurrentWithTicks(t *testing.T) {
+	f, _ := mi300x(t)
+	s := seeded(f)
+	root := t.TempDir()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			s.Step()
+		}
+	}()
+	for range 100 {
+		s.TrackHIP(root)
+		s.TrackHIP("")
+	}
+	<-done
+}
+
+func TestTelemetryUsesActivePowerCapAndThermalThreshold(t *testing.T) {
+	p := profiles(t).Profiles["mi300x"]
+	p.Card.Power.DefaultCap = 600
+	p.Card.Thermal.Slowdown = 110
+	f := New(p, "mi300x")
+	s := seeded(f)
+	s.Step()
+	if g, _ := f.Get(0); g.PowerW < int(p.Card.Power.Socket)-5 {
+		t.Fatalf("idle power changed with the active cap: %+v", g)
+	}
+	must(t)(f.Overheat(0, 105))
+	s.Step()
+	if g, _ := f.Get(0); g.Throttled {
+		t.Fatal("throttled below the profile threshold")
+	}
+	must(t)(f.Set(0, Overheating, 110))
+	s.Step()
+	if g, _ := f.Get(0); !g.Throttled {
+		t.Fatal("did not throttle at the profile threshold")
 	}
 }

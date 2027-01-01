@@ -37,6 +37,8 @@ jobs:
         run: scripts/build-images.sh chart
       - name: Release script never replaces a tag
         run: scripts/ci/test-build-images.sh
+      - name: Kind node registry auth
+        run: scripts/ci/test-node-registry-auth.sh
       - name: Test helpers
         run: python -m unittest discover -s test/lib -v
       - name: Console

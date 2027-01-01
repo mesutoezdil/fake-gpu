@@ -13,22 +13,25 @@ if [ "${SMI_NATIVE:-0}" != 1 ]; then
     # The thread sanitizer turns address randomization off, which the default
     # seccomp profile refuses.
     exec "${CONTAINER_RUNTIME:-podman}" run --rm ${ABI_PLATFORM:+--platform "$ABI_PLATFORM"} \
-        --security-opt seccomp=unconfined -e SMI_NATIVE=1 -v "$root:/repo:ro" \
+        --security-opt seccomp=unconfined -e SMI_NATIVE=1 -v "$root:/repo:ro" -w /work \
         docker.io/library/gcc:14 bash /repo/test/container/smi_abi/run.sh
 fi
 
 lib="$root/pkg/mocksmi"
 here="$root/test/container/smi_abi"
-work="$(mktemp -d)"
+work="$PWD/.smi-abi.$$"
+(umask 077; mkdir "$work")
 trap 'rm -rf "$work"' EXIT
 
 check() { # name, compiler flags
     local dir="$work/$1"
     mkdir "$dir"
     cp -R "$here/state" "$dir/smi"
-    # shellcheck disable=SC2086
-    gcc -Wall -Wextra -Werror -O1 -g $2 -shared -fPIC -Wl,-soname,libamd_smi.so.27 \
-        -Wl,--version-script="$lib/version.map" -o "$dir/libamd_smi.so.27" "$lib/mock.c" "$lib/unsupported.c"
+    if [ -z "$2" ]; then
+        make -C "$lib" OUT="$dir"
+    else
+        make -C "$lib" OUT="$dir" CFLAGS="-Wall -Wextra -Werror -O1 -g -fPIC $2"
+    fi
     # shellcheck disable=SC2086
     gcc -Wall -Wextra -Werror -O1 -g $2 -pthread -I"$lib" -o "$dir/contract" "$here/contract.c" "$dir/libamd_smi.so.27"
     echo "== $1"
@@ -37,7 +40,9 @@ check() { # name, compiler flags
 
 check release ""
 gcc -E -P "$lib/amdsmi.h" | grep -oE 'amdsmi_[A-Za-z0-9_]+ *\(' | tr -d ' (' | sort -u >"$work/declared"
-nm -D --defined-only "$work/release/libamd_smi.so.27" | grep -oE 'amdsmi_[A-Za-z0-9_]+' | sort -u >"$work/exported"
+readelf -d "$work/release/libamd_smi.so.27" | grep -E '\(SONAME\).*\[libamd_smi\.so\.27\]'
+nm -D --defined-only "$work/release/libamd_smi.so.27" | sed -nE 's/.* (amdsmi_[A-Za-z0-9_]+)@@AMDSMI_1$/\1/p' \
+    | sort -u >"$work/exported"
 missing="$(comm -23 "$work/declared" "$work/exported")"
 if [ ! -s "$work/declared" ] || [ -n "$missing" ]; then
     echo "not exported: $missing" >&2

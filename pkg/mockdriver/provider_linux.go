@@ -188,14 +188,18 @@ func (p *Provider) RestoreDevice(index int) error {
 func (p *Provider) Close() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	clean := true
 	for minor, e := range p.endpoints {
 		e.stop()
 		delete(p.endpoints, minor)
 		if err := p.remove(e.path); err != nil {
+			clean = false
 			log.Printf("warning: CUSE backend: %v", err)
 		}
 	}
-	os.Remove(p.majorFile())
+	if clean {
+		os.Remove(p.majorFile())
+	}
 }
 
 // gpu returns the card and render endpoints of a GPU.
@@ -233,10 +237,15 @@ func (p *Provider) start(minor uint32, path string) error {
 	deadline := time.After(10 * time.Second)
 	for {
 		if data, err := os.ReadFile("/sys/class/cuse/" + name + "/dev"); err == nil {
-			if _, err := fmt.Sscanf(string(data), "%d:", &p.major); err != nil {
+			maj, min, valid := strings.Cut(strings.TrimSpace(string(data)), ":")
+			gotMajor, majorErr := strconv.ParseUint(maj, 10, 32)
+			gotMinor, minorErr := strconv.ParseUint(min, 10, 32)
+			if !valid || majorErr != nil || minorErr != nil || gotMajor == 0 || gotMinor != uint64(minor) ||
+				p.major != 0 && gotMajor != uint64(p.major) {
 				e.stop()
-				return fmt.Errorf("CUSE device number %q: %w", data, err)
+				return fmt.Errorf("unexpected CUSE device number %q for requested %d:%d", data, p.major, minor)
 			}
+			p.major = uint32(gotMajor)
 			p.endpoints[minor] = e
 			return nil
 		}
@@ -327,9 +336,25 @@ func (p *Provider) remove(path string) error {
 // remains, clear returns its number.
 func (p *Provider) clear(path string) (foreign uint64, err error) {
 	for {
-		dev, ok := charDev(path)
-		if ok && !p.disposable(dev) {
-			return dev, nil
+		var st unix.Stat_t
+		if err := unix.Lstat(path, &st); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return 0, nil
+			}
+			return 0, err
+		}
+		switch st.Mode & unix.S_IFMT {
+		case unix.S_IFCHR:
+			if dev := uint64(st.Rdev); !p.disposable(dev) {
+				return dev, nil
+			}
+		case unix.S_IFREG:
+			if st.Size == 0 && !isMountpoint(path) {
+				return 0, removeFile(path)
+			}
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFCHR {
+			return 0, fmt.Errorf("refusing to remove non-device path %s", path)
 		}
 		if !isMountpoint(path) {
 			return 0, removeFile(path)

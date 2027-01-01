@@ -2,7 +2,8 @@
 # Builds libfakehip and runs its contracts; HIPSHIM_NATIVE=1 uses the host compiler.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-FIXTURE="$(mktemp -d)"
+FIXTURE="$PWD/.hipshim-state.$$"
+(umask 077; mkdir "$FIXTURE")
 trap 'rm -rf "$FIXTURE"' EXIT
 mkdir -p "$FIXTURE/smi" "$FIXTURE/hip" && chmod 777 "$FIXTURE" "$FIXTURE/hip"
 printf '8\n' > "$FIXTURE/smi/count"
@@ -31,7 +32,8 @@ done
 CHECK='
   set -eu
   src=$1
-  build=$(mktemp -d)
+  build=$PWD/.hipshim-build.$$
+  (umask 077; mkdir "$build")
   trap '\''rm -rf "$build"'\'' EXIT
   cd "$build"
   gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o libfakehip.so "$src/pkg/hipshim/fakehip.c" -lpthread
@@ -48,6 +50,12 @@ CHECK='
   HIP_VISIBLE_DEVICES=5,2 ./alloc
   ./typed
   ./bounds
+  ./visibility retry
+  mv "$FAKE_GPU_STATE_DIR/smi/gpu7" gpu7
+  ./visibility 0
+  sed "1s/196608/17592186044416/" gpu7 > "$FAKE_GPU_STATE_DIR/smi/gpu7"
+  ./visibility 0
+  mv gpu7 "$FAKE_GPU_STATE_DIR/smi/gpu7"
   HIP_VISIBLE_DEVICES=5,2,4 ./props
   ./fork
   env -u HIP_VISIBLE_DEVICES ./visibility 8
@@ -111,6 +119,6 @@ CHECK='
 if [[ ${HIPSHIM_NATIVE:-0} == 1 ]]; then
   FAKE_GPU_STATE_DIR="$FIXTURE" sh -c "$CHECK" sh "$ROOT"
 else
-  "${CONTAINER_RUNTIME:-docker}" run --rm -v "$ROOT:/src:ro" -v "$FIXTURE:/state" \
+  "${CONTAINER_RUNTIME:-docker}" run --rm -v "$ROOT:/src:ro" -v "$FIXTURE:/state" -w /work \
     -e FAKE_GPU_STATE_DIR=/state docker.io/library/gcc:14 sh -c "$CHECK" sh /src
 fi

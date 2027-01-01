@@ -1,7 +1,6 @@
-{{- $draApi := include "k8s-gpu-dra-driver.draApiVersion" . -}}
-{{- if and .Values.deviceClass.create $draApi }}
+{{- if .Values.deviceClass.create }}
 ---
-apiVersion: {{ $draApi }}
+apiVersion: {{ include "k8s-gpu-dra-driver.draApiVersion" . }}
 kind: DeviceClass
 metadata:
   name: gpu.amd.com

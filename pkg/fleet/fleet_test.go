@@ -3,11 +3,13 @@ package fleet
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
+	"gopkg.in/yaml.v3"
 )
 
 func profiles(t *testing.T) *profile.Catalog {
@@ -372,7 +374,7 @@ func TestModes(t *testing.T) {
 		uuids := map[string]bool{}
 		for i, g := range gpus {
 			if g.Index != i || g.Partition != name || g.BDF != p.Devices[i/m.Slices].BDF || uuids[g.UUID] ||
-				g.MemTotalMB != int(p.Card.Memory.VRAM>>20)/m.Slices {
+				g.MemTotalMB != int(p.Card.Memory.VRAM>>20)/m.Slices || g.Slice != i%m.Slices {
 				t.Fatalf("%s entry %d: %+v", name, i, g)
 			}
 			uuids[g.UUID] = true
@@ -420,6 +422,124 @@ func TestModeAfterTraySwitchKeepsTheRunningProfile(t *testing.T) {
 	gpus, _ := f.All()
 	if len(gpus) != 8 || gpus[0].Profile != "mi210" || gpus[0].Virtual() {
 		t.Fatalf("%d GPUs, first %+v", len(gpus), gpus[0])
+	}
+}
+
+func TestProfileOwnership(t *testing.T) {
+	c := profiles(t)
+	p := c.Profiles["mi300x"]
+	want := p.Card
+	bdf := p.Devices[0].BDF
+	rootDevice := p.Topology.RootComplexes[0].Devices[0]
+	f := New(p, "mi300x")
+	p.Card.Name, p.Devices[0].BDF, p.Topology.RootComplexes[0].Devices[0] = "changed", "changed", "changed"
+	stored, _ := f.Profile("mi300x")
+	if stored.Card != want || stored.Devices[0].BDF != bdf || stored.Topology.RootComplexes[0].Devices[0] != rootDevice {
+		t.Fatal("fleet retained the caller's profile")
+	}
+	stored.Card.Name, stored.Devices[0].BDF, stored.Topology.RootComplexes[0].Devices[0] = "changed", "changed", "changed"
+	gpus, returned, _ := f.Switch("mi300x")
+	if gpus[0].Name != want.Name || gpus[0].BDF != bdf || returned.Topology.RootComplexes[0].Devices[0] != rootDevice {
+		t.Fatal("profile lookup exposed fleet state")
+	}
+	returned.Card.Name = "changed"
+	again, _ := f.Profile("mi300x")
+	if again.Card.Name != want.Name {
+		t.Fatal("switch exposed fleet state")
+	}
+	f.AddCatalog(c)
+	c.Profiles["mi210"].Devices[0].BDF = "changed"
+	if gpus, _, _ := f.Switch("mi210"); gpus[0].BDF == "changed" {
+		t.Fatal("catalog retained the caller's profile")
+	}
+}
+
+func TestCatalogRegistrationUpdatesWithoutDuplicates(t *testing.T) {
+	f, _ := mi300x(t)
+	c := profiles(t)
+	c.Profiles["mi210"].Card.Power.MaxCap = 275
+	f.AddCatalog(c)
+	got := f.Catalog()
+	if len(got) != len(c.Slugs) {
+		t.Fatalf("catalog has %d entries", len(got))
+	}
+	if got[0].Slug != "mi210" || got[0].TDPW != 275 {
+		t.Fatalf("catalog did not refresh: %+v", got[0])
+	}
+}
+
+func TestBootUsesActiveCapAndECCCounts(t *testing.T) {
+	p := profiles(t).Profiles["mi300x"]
+	p.Card.Power.DefaultCap = 600
+	p.Card.ECC.Uncorrectable = 3
+	g, _ := New(p, "mi300x").Get(0)
+	if g.PowerCapW != 600 || g.ECCErrors != 3 {
+		t.Fatalf("boot state: %+v", g)
+	}
+}
+
+func TestVirtualRecoveryKeepsSliceDefaults(t *testing.T) {
+	f, p := mi300x(t)
+	for _, name := range []string{"DPX", "QPX", "CPX"} {
+		m, _ := f.SetMode(name)
+		must(t)(f.Crash(1))
+		g := must(t)(f.Recover(1))
+		if g.PowerW != int(p.Card.Power.Socket)/m.Slices ||
+			g.MemUsedMB != int(p.Card.Memory.VRAMUsed/mib)/m.Slices ||
+			g.MemOutsideHIP() != g.MemUsedMB || g.PowerW > g.PowerCapW {
+			t.Fatalf("%s recovery: %+v", name, g)
+		}
+	}
+}
+
+func TestTraySwitchUpdatesMemoryPartitionAndCap(t *testing.T) {
+	f, _ := mi300x(t)
+	p := profiles(t).Profiles["mi300x"]
+	p.Card.Partition.Memory = "NPS4"
+	p.Card.Power.DefaultCap = 600
+	f.AddCatalog(&profile.Catalog{Slugs: []string{"custom"}, Profiles: map[string]*profile.Profile{"custom": p}})
+	gpus, ok := f.SwitchTray(0, "custom")
+	if !ok || gpus[0].MemoryPartition != "NPS4" || gpus[0].PowerCapW != 600 {
+		t.Fatalf("tray switch: %+v, %v", gpus, ok)
+	}
+}
+
+func TestFaultScenarioCrashRecovery(t *testing.T) {
+	data, err := os.ReadFile("../../examples/scenarios/faults.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sc struct {
+		Steps []struct {
+			GPU int    `yaml:"gpu"`
+			Do  string `yaml:"do"`
+		} `yaml:"steps"`
+	}
+	if err := yaml.Unmarshal(data, &sc); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := mi300x(t)
+	crashed, recovered := false, false
+	for _, st := range sc.Steps {
+		switch {
+		case st.Do == "crash":
+			g := must(t)(f.Crash(st.GPU))
+			seeded(f).Step()
+			after, _ := f.Get(st.GPU)
+			if g.Status != Crashed || after.PowerW != 0 || after.Util != 0 || after.GFXClockMHz != 0 {
+				t.Fatalf("scenario crash: %+v", after)
+			}
+			crashed = true
+		case st.Do == "recover" && crashed:
+			g := must(t)(f.Recover(st.GPU))
+			if g.Status != Healthy || g.GFXClockMHz <= 0 {
+				t.Fatalf("scenario recovery: %+v", g)
+			}
+			recovered = true
+		}
+	}
+	if !crashed || !recovered {
+		t.Fatal("fault scenario must crash a GPU and recover it")
 	}
 }
 

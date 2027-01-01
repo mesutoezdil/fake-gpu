@@ -404,6 +404,17 @@ func (s *Server) switchTray(w http.ResponseWriter, r *http.Request) {
 	for _, g := range gpus {
 		delete(s.workloads, g.Index)
 	}
+	if s.tree != nil {
+		cards := fleet.FromProfile(s.tree.Profile(), "")
+		for _, g := range gpus {
+			if g.Index >= 0 && g.Index < len(cards) {
+				if err := s.tree.Apply(&cards[g.Index]); err != nil {
+					http.Error(w, "state sync failed: "+err.Error(), http.StatusInternalServerError)
+					return
+				}
+			}
+		}
+	}
 	log.Printf("tray of GPUs %d-%d switched to profile %s", gpus[0].Index, gpus[len(gpus)-1].Index, slug)
 	writeJSON(w, gpus)
 }
@@ -446,6 +457,15 @@ func (s *Server) setPartition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clear(s.workloads)
+	if s.tree != nil {
+		cards := fleet.FromProfile(s.tree.Profile(), "")
+		for i := range cards {
+			if err := s.tree.Apply(&cards[i]); err != nil {
+				http.Error(w, "state sync failed: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+	}
 	log.Printf("compute partition set to %s (%d per GPU)", m.Name, m.Slices)
 	gpus, sys := s.fleet.All()
 	writeJSON(w, map[string]any{"mode": m.Name, "partitions": m.Slices, "total_gpus": len(gpus), "system": sys})
@@ -460,7 +480,7 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	for _, g := range gpus {
 		linksUp := g.Status != fleet.XGMIDown && g.Status != fleet.Crashed
 		for _, peer := range gpus {
-			if peer.Index != g.Index && peer.Hive == g.Hive && (peer.Status == fleet.XGMIDown || peer.Status == fleet.Crashed) {
+			if peer.Index != g.Index && peer.Hive != "" && peer.Hive == g.Hive && (peer.Status == fleet.XGMIDown || peer.Status == fleet.Crashed) {
 				linksUp = false
 			}
 		}
@@ -468,20 +488,20 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 		pci := card + fmt.Sprintf(`,pci_bdf="%s"`, metricLabel(g.BDF))
 		for _, m := range []struct {
 			name, labels string
-			value        int
+			value        int64
 		}{
-			{"gpu_temperature", pci, g.TempC},
-			{"gpu_power", pci, g.PowerW},
-			{"gpu_gfx_activity", pci, g.Util},
-			{"gpu_used_vram", pci, g.MemUsedMB << 20},
-			{"gpu_total_vram", pci, g.MemTotalMB << 20},
-			{"gpu_clock", card + `,clock_type="gfx"`, g.GFXClockMHz},
-			{"gpu_clock", card + `,clock_type="mem"`, g.MemClockMHz},
-			{"gpu_ecc_uncorrectable", card, g.ECCErrors},
-			{"gpu_power_cap", card, g.PowerCapW},
-			{"gpu_retired_pages", card, g.RetiredPages},
-			{"gpu_throttled", card, bit(g.Throttled)},
-			{"gpu_xgmi_link_up", card, bit(linksUp)},
+			{"gpu_temperature", pci, int64(g.TempC)},
+			{"gpu_power", pci, int64(g.PowerW)},
+			{"gpu_gfx_activity", pci, int64(g.Util)},
+			{"gpu_used_vram", pci, int64(g.MemUsedMB) << 20},
+			{"gpu_total_vram", pci, int64(g.MemTotalMB) << 20},
+			{"gpu_clock", card + `,clock_type="gfx"`, int64(g.GFXClockMHz)},
+			{"gpu_clock", card + `,clock_type="mem"`, int64(g.MemClockMHz)},
+			{"gpu_ecc_uncorrectable", card, int64(g.ECCErrors)},
+			{"gpu_power_cap", card, int64(g.PowerCapW)},
+			{"gpu_retired_pages", card, int64(g.RetiredPages)},
+			{"gpu_throttled", card, int64(bit(g.Throttled))},
+			{"gpu_xgmi_link_up", card, int64(bit(linksUp))},
 		} {
 			fmt.Fprintf(&b, "%s{%s} %d\n", m.name, m.labels, m.value)
 		}

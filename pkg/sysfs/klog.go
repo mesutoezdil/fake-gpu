@@ -20,6 +20,12 @@ type kernelLog struct {
 	seq  uint64               // event number in RAS lines
 }
 
+func (k *kernelLog) setPath(path string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.path = path
+}
+
 func (k *kernelLog) reset() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -28,6 +34,7 @@ func (k *kernelLog) reset() {
 
 func (k *kernelLog) transition(g *fleet.GPU) {
 	k.mu.Lock()
+	defer k.mu.Unlock()
 	last, seen := k.last[g.Index]
 	if k.last == nil {
 		k.last = map[int]fleet.Status{}
@@ -35,7 +42,6 @@ func (k *kernelLog) transition(g *fleet.GPU) {
 	k.last[g.Index] = g.Status
 	k.seq++
 	seq := k.seq
-	k.mu.Unlock()
 	if !seen {
 		last = fleet.Healthy
 	}
@@ -43,10 +49,13 @@ func (k *kernelLog) transition(g *fleet.GPU) {
 		return
 	}
 	line := fmt.Sprintf("amdgpu %s: %s\n", g.BDF, event(g, last, seq))
+	flags := os.O_WRONLY | os.O_APPEND
 	if k.path == "/dev/kmsg" {
 		line = "<3>" + line // KERN_ERR
+	} else {
+		flags |= os.O_CREATE
 	}
-	f, err := os.OpenFile(k.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	f, err := os.OpenFile(k.path, flags, 0o644)
 	if err != nil {
 		return
 	}

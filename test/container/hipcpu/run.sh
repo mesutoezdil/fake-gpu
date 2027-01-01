@@ -22,7 +22,9 @@ eventually 30 agent_up || fail "agent never reported card 0 load" "$("${DOCKER[@
 # Enough work to keep the kernel running for several seconds.
 "${DOCKER[@]}" run -d --name "$P-job" --network "$P" fake-gpu-hip-cpu:test 16777216 400 >/dev/null
 peak=0
+deadline=$((SECONDS + 180))
 while [ "$("${DOCKER[@]}" inspect -f '{{.State.Running}}' "$P-job")" = true ]; do
+  [ "$SECONDS" -lt "$deadline" ] || fail "HIP kernel still running after 180s" "$("${DOCKER[@]}" logs "$P-job" 2>&1 | tail -20)"
   now=$(load)
   if is_int "$now" && [ "$now" -gt "$peak" ]; then peak=$now; fi
   sleep 1

@@ -167,9 +167,6 @@ API int amdgpu_query_info(amdgpu_device_handle dev, unsigned id, unsigned size, 
   default:
     return -EOPNOTSUPP;
   }
-  // Like the kernel, answer a short buffer with the start of the structure.
-  if (size > full)
-    return -EINVAL;
-  memcpy(value, &reply, size);
+  memcpy(value, &reply, size < full ? size : full);
   return 0;
 }

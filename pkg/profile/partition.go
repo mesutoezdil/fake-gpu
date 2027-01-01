@@ -22,6 +22,9 @@ func Partition(p *Profile, mode string) (*Profile, error) {
 	if !ok {
 		return nil, fmt.Errorf("invalid partition mode %q: use SPX or DPX", mode)
 	}
+	if p.Card.Partition.Compute != "SPX" {
+		return nil, fmt.Errorf("partition input must be a physical SPX profile")
+	}
 	out := *p
 	out.Devices = append([]Device(nil), p.Devices...)
 	out.Card.Partition.Compute = mode
@@ -31,10 +34,6 @@ func Partition(p *Profile, mode string) (*Profile, error) {
 	if !strings.Contains(p.Card.Name, "MI300X") {
 		return nil, fmt.Errorf("schedulable partitions currently support MI300X only")
 	}
-	if p.Card.Partition.Compute != "SPX" {
-		return nil, fmt.Errorf("partition input must be a physical SPX profile")
-	}
-
 	c := &out.Card
 	c.Partition.Memory = "NPS2"
 	c.Memory.VRAM /= uint64(n)

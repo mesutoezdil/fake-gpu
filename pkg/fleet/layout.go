@@ -74,7 +74,8 @@ func (f *Fleet) SwitchTray(i int, slug string) ([]GPU, bool) {
 		g.DeviceID, g.ComputeUnits, g.GFXTarget = c.Device, c.Compute.CUs, c.GFXTarget
 		g.GFXMaxMHz, g.MemMaxMHz = c.Clocks.GFXMax, c.Clocks.MemMax
 		g.Name, g.Architecture, g.Partition, g.Profile = c.Name, c.Architecture, c.Partition.Compute, slug
-		g.PowerCapW, g.PowerW = int(c.Power.MaxCap), int(c.Power.Socket)
+		g.MemoryPartition = c.Partition.Memory
+		g.PowerCapW, g.PowerW = int(defaultCap(c)), int(c.Power.Socket)
 		g.MemTotalMB, g.MemUsedMB = int(c.Memory.VRAM/mib), int(c.Memory.VRAMUsed/mib)
 		g.memoryBase, g.virtual = g.MemUsedMB, true
 		g.TempC, g.GFXClockMHz, g.MemClockMHz = int(c.Thermal.Edge), int(c.Clocks.GFX), int(c.Clocks.Mem)
@@ -137,6 +138,7 @@ func (f *Fleet) SetMode(name string) (Mode, bool) {
 		for s := range n {
 			g := card
 			g.Partition = m.Name
+			g.Slice = s
 			if n > 1 {
 				g.virtual = true
 				g.Index = len(gpus)

@@ -8,8 +8,12 @@ deploy/driver-mock/Dockerfile.
 """
 import os
 import re
+import select
+import subprocess
 import sys
 import uuid
+from contextlib import contextmanager
+from errno import ENODEV
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -71,14 +75,46 @@ class Agent:
     def remove(self):
         runtime('rm', '-f', self.name, check=False)
 
+    def consumer_args(self, *command):
+        return ['--device-cgroup-rule', f'c {self.major()}:* rw',
+                '-v', f'{self.name}-state:{ROOT}:ro',
+                '-e', f'LD_LIBRARY_PATH={ROOT}/driver/usr/lib64', IMAGE, *command]
+
     def consumer(self, *command, check=True):
-        return e2e.run([RUNTIME, 'run', '--rm', '--device-cgroup-rule', f'c {self.major()}:* rw',
-                        '-v', f'{self.name}-state:{ROOT}:ro',
-                        '-e', f'LD_LIBRARY_PATH={ROOT}/driver/usr/lib64', IMAGE, *command], check=check)
+        return e2e.run([RUNTIME, 'run', '--rm', *self.consumer_args(*command)], check=check)
 
     def probe(self, profile, index, check=True):
         return self.consumer('driver-probe', f'{ROOT}/dev/dri/renderD{128 + index}',
                              profile.cus, profile.vram, profile.name, check=check)
+
+    @contextmanager
+    def hold(self, index):
+        args = self.consumer_args('driver-probe', f'{ROOT}/dev/dri/renderD{128 + index}', '--hold')
+        name = f'{self.name}-hold'
+        child = subprocess.Popen([RUNTIME, 'run', '--rm', '--name', name, '-i', *args],
+                                 text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+        def receive():
+            assert select.select([child.stdout], [], [], 30)[0], 'held probe did not reply'
+            return child.stdout.readline().strip()
+
+        def query():
+            child.stdin.write('\n')
+            child.stdin.flush()
+            return receive()
+
+        try:
+            assert receive() == 'ready', 'held probe could not initialize'
+            yield query
+        finally:
+            child.stdin.close()
+            child.stdout.close()
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                runtime('rm', '-f', name, check=False)
+                child.kill()
+                child.wait()
 
     def files(self, directory):
         """What a directory in the volumes holds; works without the agent."""
@@ -96,17 +132,21 @@ def check_devices(agent, profile):
 
 
 def check_faults(agent, profile):
-    for fault in ('crash', 'ecc-error'):
-        agent.post(f'actions/{fault}?gpu=1')
-        refused = agent.probe(profile, 1, check=False)
-        assert refused.returncode == 1 and 'FAIL: initialize' in refused.stdout, (fault, refused)
-        if fault == 'crash':
-            left = agent.files(f'{HOST_DEV}/dri')
-            assert set(profile.nodes()) - set(left) == {'card1', 'renderD129'}, left
-        agent.probe(profile, 0)  # its neighbour is unaffected
-        agent.post('actions/recover?gpu=1')
-        assert agent.files(f'{HOST_DEV}/dri') == profile.nodes()
-        e2e.wait_for(lambda: agent.probe(profile, 1), f'GPU 1 answers after {fault}', timeout=30)
+    with agent.hold(1) as query:
+        assert query() == '0 0'
+        for fault in ('crash', 'ecc-error'):
+            agent.post(f'actions/{fault}?gpu=1')
+            refused = agent.probe(profile, 1, check=False)
+            assert refused.returncode == 1 and 'FAIL: initialize' in refused.stdout, (fault, refused)
+            assert query() == f'{-ENODEV} {-ENODEV}', fault
+            if fault == 'crash':
+                left = agent.files(f'{HOST_DEV}/dri')
+                assert set(profile.nodes()) - set(left) == {'card1', 'renderD129'}, left
+            agent.probe(profile, 0)  # its neighbour is unaffected
+            agent.post('actions/recover?gpu=1')
+            assert agent.files(f'{HOST_DEV}/dri') == profile.nodes()
+            e2e.wait_for(lambda: agent.probe(profile, 1), f'GPU 1 answers after {fault}', timeout=30)
+            assert query() == '0 0', fault
 
 
 def main():

@@ -3,8 +3,19 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 int main(int argc, char **argv) {
+  if (argc == 2 && !strcmp(argv[1], "retry")) {
+    char *root = strdup(getenv("FAKE_GPU_STATE_DIR"));
+    assert(root && setenv("FAKE_GPU_STATE_DIR", "/nowhere", 1) == 0);
+    int count = -1;
+    assert(hipGetDeviceCount(&count) == hipErrorNoDevice && count == 0);
+    assert(setenv("FAKE_GPU_STATE_DIR", root, 1) == 0);
+    assert(hipGetDeviceCount(&count) == hipSuccess && count == 8);
+    free(root);
+    return 0;
+  }
   assert(argc == 2 || argc == 3);
   int want = atoi(argv[1]), count = -1;
   hipError_t status = hipGetDeviceCount(&count);

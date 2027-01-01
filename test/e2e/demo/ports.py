@@ -6,6 +6,7 @@
 """
 import json
 import sys
+import urllib.error
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'lib'))
@@ -46,7 +47,13 @@ def grafana(count):
 def answers(url):
     try:
         e2e.http(url, timeout=3)
-    except OSError:
+    except urllib.error.HTTPError:
+        return True
+    except urllib.error.URLError as error:
+        if isinstance(error.reason, ConnectionRefusedError):
+            return False
+        raise
+    except ConnectionRefusedError:
         return False
     return True
 

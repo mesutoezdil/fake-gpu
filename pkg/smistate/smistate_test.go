@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
@@ -177,5 +178,83 @@ func TestUUID(t *testing.T) {
 	}
 	if UUID("GPU-mi300x-0") != u || UUID("GPU-mi300x-1") == u {
 		t.Fatal("UUIDs must be stable and distinct")
+	}
+	if UUID(u) != u {
+		t.Fatalf("UUID is not idempotent: %q != %q", UUID(u), u)
+	}
+}
+
+func TestWriteSanitizesStringsAndSyncNeverExposesMissingGPUs(t *testing.T) {
+	dir := t.TempDir()
+	if err := Write(dir, &fleet.GPU{Index: -1}); err == nil {
+		t.Fatal("negative GPU index accepted")
+	}
+	g := gpus(t, "mi300x")[0]
+	g.Name = "Custom\nInjected\rCard"
+	g.VRAMType = "hbm3\nextra"
+	g.UUID = UUID(g.UUID)
+	wantUUID := g.UUID
+	if err := Sync(dir, []fleet.GPU{g}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Read(dir)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("Read after sanitized Write: %v %+v", err, got)
+	}
+	if got[0].UUID != wantUUID || strings.ContainsAny(got[0].Name, "\r\n") || got[0].VRAMType != "hbm3_extra" {
+		t.Fatalf("round-trip corrupted fields: %+v", got[0])
+	}
+
+	// Growing under concurrent readers never exposes count before the new gpuN files exist.
+	small, large := gpus(t, "mi300a"), gpus(t, "mi250x")
+	if err := Sync(dir, small); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	errCh := make(chan error, 1)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				list, err := Read(dir)
+				if err != nil || (len(list) != len(small) && len(list) != len(large)) {
+					select {
+					case errCh <- fmt.Errorf("len=%d err=%v", len(list), err):
+					default:
+					}
+					return
+				}
+			}
+		}
+	}()
+	if err := Sync(dir, large); err != nil {
+		close(stop)
+		wg.Wait()
+		t.Fatal(err)
+	}
+	close(stop)
+	wg.Wait()
+	select {
+	case err := <-errCh:
+		t.Fatalf("concurrent Read during Sync grow failed: %v", err)
+	default:
+	}
+
+	// Shrinking updates count before unlinking stale gpuN files, so even if unlinking fails partway, Read stays valid.
+	blocked := filepath.Join(dir, "gpu5", "pin")
+	os.Remove(filepath.Join(dir, "gpu5"))
+	if err := os.MkdirAll(blocked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Sync(dir, small); err == nil {
+		t.Fatal("expected error removing non-empty gpu5 directory")
+	}
+	if list, err := Read(dir); err != nil || len(list) != len(small) {
+		t.Fatalf("count was not updated before stale file removal: len=%d err=%v", len(list), err)
 	}
 }

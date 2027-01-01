@@ -36,6 +36,7 @@ def offered():
 
 
 def main():
+    assert MODE in ('dra', 'device-plugin'), 'ALLOCATOR must be dra or device-plugin'
     try:
         demo('cleanup')
         demo('allocate')
@@ -60,10 +61,12 @@ def main():
         assert offered() == (['192Gi'] * 8 if MODE == 'dra' else 8), offered()
         e2e.summary()
     finally:
-        # Best effort: a failed cleanup must not hide the original error.
+        failed = sys.exc_info()[0] is not None
         try:
             demo('cleanup')
         except e2e.TRANSIENT as error:
+            if not failed:
+                raise
             print('WARNING: cleanup failed: ' + str(error), flush=True)
 
 

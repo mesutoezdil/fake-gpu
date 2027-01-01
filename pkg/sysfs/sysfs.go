@@ -43,16 +43,24 @@ func New(p *profile.Profile, root string) *Tree {
 }
 
 // SetBackend makes device nodes come from b.
-func (t *Tree) SetBackend(b Backend) { t.backend = b }
+func (t *Tree) SetBackend(b Backend) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.backend = b
+}
 
 // SetHostDev lets crash and recovery remove and recreate card and render
 // nodes in dir, normally /dev. Without it the tree stays below its root,
 // which is what tests and unprivileged runs want.
-func (t *Tree) SetHostDev(dir string) { t.hostDev = dir }
+func (t *Tree) SetHostDev(dir string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.hostDev = dir
+}
 
 // SetKernelLog appends a line per fault transition to path. /dev/kmsg puts
 // them in the node's real kernel log, so it is opt-in.
-func (t *Tree) SetKernelLog(path string) { t.klog.path = path }
+func (t *Tree) SetKernelLog(path string) { t.klog.setPath(path) }
 
 // Profile is the profile the tree currently renders.
 func (t *Tree) Profile() *profile.Profile {
@@ -77,11 +85,15 @@ func (t *Tree) Render() error {
 	return t.smi()
 }
 
-// Switch renders another profile in place. Device node paths do not depend
-// on the profile; a backend reconciles its own.
+// Switch renders another profile in place. A backend reconciles its own
+// device nodes, since their number follows the profile.
 func (t *Tree) Switch(p *profile.Profile) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if err := validateProfile(p); err != nil {
+		return err
+	}
+	old := t.prof
 	t.prof = p
 	t.xgmiOff = map[int]bool{}
 	t.klog.reset()
@@ -89,6 +101,9 @@ func (t *Tree) Switch(p *profile.Profile) error {
 		return err
 	}
 	if err := t.devices(); err != nil {
+		return err
+	}
+	if err := t.reconcileHostDev(old); err != nil {
 		return err
 	}
 	return t.smi()
@@ -161,23 +176,52 @@ func (t *Tree) devices() error {
 	paths := []string{t.path("dev/kfd")}
 	wanted := map[string]bool{}
 	for _, d := range t.prof.Devices {
-		name := fmt.Sprintf("renderD%d", d.RenderMinor)
-		wanted[name] = true
-		paths = append(paths, t.path("dev/dri/"+name))
+		for _, name := range drmNames(d) {
+			wanted[name] = true
+		}
+		paths = append(paths, t.path(fmt.Sprintf("dev/dri/renderD%d", d.RenderMinor)))
 	}
 	entries, err := os.ReadDir(t.path("dev/dri"))
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "renderD") && !wanted[e.Name()] {
-			if err := os.Remove(t.path("dev/dri/" + e.Name())); err != nil {
+		name := e.Name()
+		if (strings.HasPrefix(name, "renderD") || strings.HasPrefix(name, "card")) && !wanted[name] {
+			if err := os.Remove(t.path("dev/dri/" + name)); err != nil {
 				return err
 			}
 		}
 	}
 	for _, p := range paths {
 		if err := placeholder(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *Tree) reconcileHostDev(old *profile.Profile) error {
+	if t.backend != nil || t.hostDev == "" {
+		return nil
+	}
+	wanted := map[string]bool{}
+	for _, d := range t.prof.Devices {
+		for _, name := range drmNames(d) {
+			wanted[name] = true
+		}
+	}
+	if old != nil {
+		for _, d := range old.Devices {
+			for _, name := range drmNames(d) {
+				if !wanted[name] {
+					os.Remove(filepath.Join(t.hostDev, "dri", name))
+				}
+			}
+		}
+	}
+	for _, d := range t.prof.Devices {
+		if err := t.restoreHostNodes(d); err != nil {
 			return err
 		}
 	}
@@ -203,18 +247,25 @@ func placeholder(path string) error {
 // writeFile goes through a temporary file and a rename, so a reader never
 // sees an empty file or half a value.
 func writeFile(path, content string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.WriteString(content); err == nil {
+		err = tmp.Chmod(0o644)
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		return err
 	}
-	return nil
+	return os.Rename(tmp.Name(), path)
 }
 
 // clear empties dir and keeps its inode.

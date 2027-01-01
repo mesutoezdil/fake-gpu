@@ -19,10 +19,14 @@ if [ "${INSTALL_DRIVER:-1}" = 1 ]; then
     work=$(mktemp -d)
     finish() {
         local status=$?
-        if [ -s "$work/driver.yaml" ]; then
+        if [ -s "$work/namespace" ]; then
             [ "$status" -eq 0 ] || kubectl -n "$namespace" logs --all-containers --tail 40 \
                 --selector app.kubernetes.io/component=kubeletplugin || true
-            [ "${KEEP:-0}" = 1 ] || kubectl delete --ignore-not-found -f "$work/driver.yaml" || true
+            if [ "${KEEP:-0}" != 1 ]; then
+                while read -r resource; do
+                    kubectl -n "$namespace" delete --ignore-not-found "$resource" || status=1
+                done < <(cat "$work/created" "$work/namespace")
+            fi
         fi
         rm -rf "$work"
         exit "$status"
@@ -33,12 +37,16 @@ if [ "${INSTALL_DRIVER:-1}" = 1 ]; then
     git -C "$work/amd" fetch --quiet --depth 1 https://github.com/ROCm/k8s-gpu-dra-driver "$DRA_COMMIT"
     git -C "$work/amd" checkout --quiet FETCH_HEAD
     version=$(kubectl version -o json | python3 -c 'import json, sys; print(json.load(sys.stdin)["serverVersion"]["gitVersion"])')
-    {
-        kubectl create namespace "$namespace" --dry-run=client -o yaml
-        helm template amd-gpu-dra "$work/amd/helm-charts-k8s" --namespace "$namespace" --kube-version "$version" \
-            --values deploy/dra/values-mock.yaml | deploy/dra/sys-remap.sh
-    } > "$work/driver.yaml"
-    kubectl apply -f "$work/driver.yaml"
+    helm template amd-gpu-dra "$work/amd/helm-charts-k8s" --namespace "$namespace" --kube-version "$version" \
+        --values deploy/dra/values-mock.yaml | deploy/dra/sys-remap.sh > "$work/driver.yaml"
+    # Never adopt a namespace or cluster resource. Record partial creates, too.
+    existing=$(kubectl get --ignore-not-found -f "$work/driver.yaml" -o name)
+    if [ -n "$existing" ]; then
+        printf 'Refusing to replace existing resources:\n%s\n' "$existing" >&2
+        exit 1
+    fi
+    kubectl create namespace "$namespace" -o name > "$work/namespace"
+    kubectl create -f "$work/driver.yaml" -o name > "$work/created"
     kubectl -n "$namespace" rollout status daemonset --selector app.kubernetes.io/component=kubeletplugin --timeout 5m
 fi
 python3 -u test/e2e/dra/claims.py

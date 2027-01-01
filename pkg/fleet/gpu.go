@@ -69,6 +69,13 @@ func (g *GPU) Virtual() bool { return g.virtual }
 
 const mib = 1 << 20
 
+func defaultCap(c profile.Card) uint32 {
+	if c.Power.DefaultCap != 0 {
+		return c.Power.DefaultCap
+	}
+	return c.Power.MaxCap
+}
+
 // FromProfile returns the GPUs a profile boots with, all healthy and idle.
 func FromProfile(p *profile.Profile, slug string) []GPU {
 	c := p.Card
@@ -104,10 +111,11 @@ func FromProfile(p *profile.Profile, slug string) []GPU {
 			Status:          Healthy,
 			TempC:           int(c.Thermal.Edge),
 			PowerW:          int(c.Power.Socket),
-			PowerCapW:       int(c.Power.MaxCap),
+			PowerCapW:       int(defaultCap(c)),
 			Util:            int(c.Utilization.GFX),
 			MemUsedMB:       int(c.Memory.VRAMUsed / mib),
 			MemTotalMB:      int(c.Memory.VRAM / mib),
+			ECCErrors:       int(c.ECC.Uncorrectable),
 			GFXClockMHz:     int(c.Clocks.GFX),
 			MemClockMHz:     int(c.Clocks.Mem),
 			Partition:       c.Partition.Compute,

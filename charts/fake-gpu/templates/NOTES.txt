@@ -21,7 +21,7 @@ No allocator is enabled, so nothing can request these GPUs yet.
 {{- if .Values.dashboard.enabled }}
 
 Console: node port {{ .Values.dashboard.nodePort }}, which the repository's kind configuration maps to
-http://localhost:8080 unless you changed it.
+http://localhost:8080 unless you changed it. It has no login.
 {{- end }}
 {{- if and .Values.monitoring.enabled .Values.monitoring.grafana.enabled }}
 Grafana: node port {{ .Values.monitoring.grafana.nodePort }}, mapped to http://localhost:3000, user admin.

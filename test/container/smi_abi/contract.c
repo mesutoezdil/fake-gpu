@@ -65,6 +65,15 @@ static void lifecycle(void) {
   int64_t fan;
   amdsmi_power_info_t power;
   gpu[0] = (amdsmi_processor_handle)0x1000;
+  amdsmi_version_t version;
+  OK(amdsmi_get_lib_version(&version));
+  EQ(version.major, 27);
+  EQ(amdsmi_get_lib_version(NULL), AMDSMI_STATUS_INVAL);
+  const char *text;
+  OK(amdsmi_status_code_to_string(AMDSMI_STATUS_NOT_INIT, &text));
+  SAME(text, "AMDSMI_STATUS_NOT_INIT");
+  EQ(amdsmi_status_code_to_string(27, &text), AMDSMI_STATUS_UNKNOWN_ERROR);
+  EQ(amdsmi_get_gpu_metrics_header_info(gpu[0], &(amd_metrics_table_header_t){0}), AMDSMI_STATUS_NOT_INIT);
   EQ(amdsmi_get_socket_handles(&n, NULL), AMDSMI_STATUS_NOT_INIT);
   EQ(amdsmi_get_power_info(gpu[0], &power), AMDSMI_STATUS_NOT_INIT);
   EQ(amdsmi_get_gpu_fan_speed(gpu[0], 0, &fan), AMDSMI_STATUS_NOT_INIT);
@@ -93,7 +102,8 @@ static void enumeration(void) {
   EQ(n, 4);
   amdsmi_processor_handle two[3] = {0};
   n = 2;
-  EQ(amdsmi_get_processor_handles(socket[0], &n, two), AMDSMI_STATUS_OUT_OF_RESOURCES);
+  OK(amdsmi_get_processor_handles(socket[0], &n, two));
+  EQ(n, 2);
   EQ(two[2] == NULL, 1);
   n = 4;
   OK(amdsmi_get_processor_handles(socket[0], &n, gpu));
@@ -122,9 +132,9 @@ static void identity(void) {
   len = sizeof other;
   OK(amdsmi_get_gpu_device_uuid(gpu[1], &len, other));
   EQ(strcmp(uuid, other) != 0, 1);
-  len = 8;
-  EQ(amdsmi_get_gpu_device_uuid(gpu[0], &len, uuid), AMDSMI_STATUS_OUT_OF_RESOURCES);
-  EQ(len, 37);
+  len = AMDSMI_GPU_UUID_SIZE - 1;
+  EQ(amdsmi_get_gpu_device_uuid(gpu[0], &len, uuid), AMDSMI_STATUS_INVAL);
+  EQ(len, AMDSMI_GPU_UUID_SIZE - 1);
 
   amdsmi_asic_info_t asic;
   OK(amdsmi_get_gpu_asic_info(gpu[3], &asic));
@@ -217,7 +227,7 @@ static void memory(void) {
   n = 3;
   OK(amdsmi_get_gpu_bad_page_info(gpu[1], &n, page));
   EQ(n, 3);
-  EQ(page[2].page_address, 0x1002000);
+  EQ(page[2].page_address, 0x1002);
   EQ(page[3].page_size, 0xABABABABABABABAB);
 
   amdsmi_error_count_t ecc;
@@ -245,6 +255,8 @@ static void sensors(void) {
   amdsmi_power_info_t power;
   OK(amdsmi_get_power_info(gpu[1], &power));
   EQ(power.socket_power, 321);
+  EQ(power.current_socket_power, 321);
+  EQ(power.average_socket_power, UINT32_MAX);
   EQ(power.power_limit, 375000000);
   uint32_t count = 0, index[2] = {9, 9};
   amdsmi_power_cap_type_t type[2];
@@ -285,10 +297,17 @@ static void sensors(void) {
 
   amdsmi_gpu_metrics_t m;
   OK(amdsmi_get_gpu_metrics_info(gpu[1], &m));
+  amd_metrics_table_header_t header;
+  OK(amdsmi_get_gpu_metrics_header_info(gpu[1], &header));
+  EQ(amdsmi_get_gpu_metrics_header_info(gpu[1], NULL), AMDSMI_STATUS_INVAL);
+  EQ(header.structure_size, m.common_header.structure_size);
+  EQ(header.format_revision, m.common_header.format_revision);
+  EQ(header.content_revision, m.common_header.content_revision);
   EQ(m.temperature_edge, 72);
   EQ(m.average_gfx_activity, 88);
   EQ(m.current_socket_power, 321);
-  EQ(m.current_gfxclk, 1700);
+  EQ(m.current_gfxclk, UINT16_MAX);
+  EQ(m.current_gfxclks[0], 1700);
   EQ(m.current_uclk, 1200);
   EQ(m.throttle_status, 1);
   EQ(m.vcn_activity[0], UINT16_MAX); // not simulated, so not available
@@ -369,15 +388,29 @@ static void odd_files(void) {
   put("gpu0", "40 100 300 5 300 65536 0 500 1600\nAMD Instinct MI210\nu\n0000:03:00.0\nhealthy 0 0\n29711 104 90010 128 1700 1600\n");
   OK(amdsmi_get_gpu_asic_info(gpu[0], &asic));
   EQ(asic.target_graphics_version, 0x90a);
+  amdsmi_power_info_t power;
+  OK(amdsmi_get_power_info(gpu[0], &power));
+  EQ(power.current_socket_power, UINT32_MAX);
+  EQ(power.average_socket_power, 100);
   EQ(amdsmi_get_gpu_memory_total(gpu[0], AMDSMI_MEM_TYPE_GTT, &v), AMDSMI_STATUS_NOT_SUPPORTED);
   EQ(amdsmi_get_gpu_accelerator_partition_profile(gpu[0], &profile, id), AMDSMI_STATUS_NOT_SUPPORTED);
   put("gpu0", "40 100 300 5 300 65536 0 500 1600\nname\nu\n0000:03:00.0\n");
   OK(amdsmi_get_gpu_asic_info(gpu[0], &asic));
 
+  put("gpu0", "40 100 300 5 300 65536 4294967297 500 1600\nname\nu\n0000:03:00.0\nhealthy 0 1025\n");
+  amdsmi_error_count_t ecc;
+  OK(amdsmi_get_gpu_total_ecc_count(gpu[0], &ecc));
+  EQ(ecc.uncorrectable_count, 4294967297ULL);
+  uint32_t pages;
+  OK(amdsmi_get_gpu_bad_page_info(gpu[0], &pages, NULL));
+  EQ(pages, 1024);
+
   static char lines[4000];
   memset(lines, 'x', sizeof lines - 1);
-  for (int i = 0; i < 3; i++) {
-    put("gpu0", (const char *[]){"", "1 2 3\nname\nu\nbdf\n", lines}[i]);
+  const char *broken[] = {"", "1 2 3\nname\nu\nbdf\n", lines,
+                          "40 100 300 5 300 65536 0 500 1600\nname\nu\n0000:03:00.0\nhealthy 0 -1\n"};
+  for (size_t i = 0; i < sizeof broken / sizeof *broken; i++) {
+    put("gpu0", broken[i]);
     EQ(amdsmi_get_gpu_asic_info(gpu[0], &asic), AMDSMI_STATUS_UNEXPECTED_DATA);
   }
   put("gpu0", saved);
@@ -396,7 +429,7 @@ static void *reader(void *handle) {
   while (!stop) {
     amdsmi_gpu_metrics_t m;
     if (amdsmi_get_gpu_metrics_info(handle, &m) || m.temperature_edge != m.current_socket_power ||
-        m.temperature_edge != m.average_gfx_activity || m.temperature_edge != m.current_gfxclk)
+        m.temperature_edge != m.average_gfx_activity || m.temperature_edge != m.current_gfxclks[0])
       mixed++;
   }
   return NULL;

@@ -3,6 +3,7 @@
 
     python3 -m unittest discover -s test/lib -v
 """
+import importlib.util
 import json
 import os
 import stat
@@ -12,6 +13,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -20,6 +22,7 @@ import e2e
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMON = ROOT / 'test/lib/common.sh'
+PORTS = ROOT / 'test/e2e/demo/ports.py'
 SYS_REMAP = ROOT / 'deploy/dra/sys-remap.sh'
 
 
@@ -236,6 +239,7 @@ class ScratchNamespaceTest(unittest.TestCase):
             self.assertEqual(name, 'ns')
         self.assertEqual(calls[0][0], ('create', 'namespace', 'ns'))
         self.assertEqual(calls[-1][0][:3], ('delete', 'namespace', 'ns'))
+        self.assertTrue(calls[-1][1])
 
     def test_keep_skips_delete(self):
         k, calls = self.kubectl()
@@ -315,6 +319,26 @@ class GrafanaTest(unittest.TestCase):
         self.assertEqual(e2e.basic_auth('admin', 'fake-gpu'), 'Basic YWRtaW46ZmFrZS1ncHU=')
 
 
+class PortsTest(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('demo_ports', PORTS)
+        self.ports = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.ports)
+
+    def test_http_error_means_the_service_still_answers(self):
+        error = urllib.error.HTTPError('http://service', 500, 'broken', {}, None)
+        with mock.patch.object(self.ports.e2e, 'http', side_effect=error):
+            self.assertTrue(self.ports.answers('http://service'))
+
+    def test_only_connection_refusal_means_closed(self):
+        refused = urllib.error.URLError(ConnectionRefusedError(111, 'refused'))
+        with mock.patch.object(self.ports.e2e, 'http', side_effect=refused):
+            self.assertFalse(self.ports.answers('http://service'))
+        with mock.patch.object(self.ports.e2e, 'http', side_effect=urllib.error.URLError(TimeoutError())):
+            with self.assertRaises(urllib.error.URLError):
+                self.ports.answers('http://service')
+
+
 class CommonShTest(unittest.TestCase):
     def bash(self, script):
         return subprocess.run(['bash', '-c', 'set -euo pipefail; source "$0"; ' + script, str(COMMON)],
@@ -332,6 +356,10 @@ class CommonShTest(unittest.TestCase):
             present = self.bash(f'lacks {f.name} "kind: DeviceClass"; echo after')
             self.assertEqual(present.returncode, 1)
             self.assertIn('unexpectedly contains', present.stderr)
+            missing_file = self.bash(f'lacks {f.name}.missing "anything"; echo after')
+            self.assertEqual(missing_file.returncode, 1)
+            self.assertIn('could not be read', missing_file.stderr)
+            self.assertNotIn('after', missing_file.stdout)
 
     def test_fixed_strings_not_regex(self):
         with tempfile.NamedTemporaryFile('w') as f:

@@ -67,10 +67,25 @@ steps:
   - at: 12s
     gpu: 0
     do: throttle
-    expect: {status: throttling, throttled: "true", clock_gfx_mhz: "< 1200"}
+    # The shipped profiles idle at 500 MHz or more, so only throttling gets below 400.
+    expect: {status: throttling, throttled: "true", clock_gfx_mhz: "< 400"}
     within: 10s
 
   - at: 16s
     gpu: 0
     do: recover
     expect: {status: healthy, throttled: "false", retired_pages: "0", ecc_errors: "0"}
+
+  - at: 18s
+    gpu: 0
+    do: crash
+    expect: {status: crashed, power_w: "0", utilization_pct: "0", clock_gfx_mhz: "0"}
+    files:
+      sys/class/kfd/kfd/topology/nodes/{node}/ras/fatal_error: "1"
+
+  - at: 20s
+    gpu: 0
+    do: recover
+    expect: {status: healthy, clock_gfx_mhz: "> 0"}
+    files:
+      sys/class/kfd/kfd/topology/nodes/{node}/ras/fatal_error: "0"

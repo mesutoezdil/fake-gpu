@@ -180,6 +180,7 @@ func TestContainerHasGPU(t *testing.T) {
 		{&api.Container{Linux: &api.LinuxContainer{Devices: []*api.LinuxDevice{{Path: "/dev/dri/card0"}}}}, false},
 		{&api.Container{Linux: &api.LinuxContainer{Devices: []*api.LinuxDevice{{Path: "/dev/kfd"}}}}, true},
 		{&api.Container{Linux: &api.LinuxContainer{Devices: []*api.LinuxDevice{{Path: "/dev/null"}, {Path: "/dev/dri/renderD130"}}}}, true},
+		{&api.Container{Linux: &api.LinuxContainer{Devices: []*api.LinuxDevice{{Path: "/dev/dri/renderDjunk"}, {Path: "/dev/kfd-backup"}}}}, false},
 	} {
 		if got := containerHasGPU(tc.ctr); got != tc.want {
 			t.Errorf("containerHasGPU(%v) = %v, want %v", tc.ctr.GetLinux().GetDevices(), got, tc.want)
