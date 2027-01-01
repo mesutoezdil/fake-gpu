@@ -1,7 +1,7 @@
 # The node agent image plus the CUSE backend: the device helper, the libdrm
 # replacement it stages, and the probe the driver tests run. Debian, because
 # the libraries are loaded into glibc workloads.
-FROM golang:1.26-bookworm AS build
+FROM golang:1.26-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends libdrm-dev libfuse3-dev pkg-config
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -24,7 +24,7 @@ RUN cp pkg/mocksmi/libamd_smi.so pkg/hipshim/libfakehip.so /out/usr/lib64/ && \
     cp -r profiles /out/etc/fake-gpu/ && \
     cp -r examples/scenarios /out/usr/share/fake-gpu/
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 # wget is how the tests and the docs reach the agent API from inside the pod.
 RUN apt-get update && apt-get install -y --no-install-recommends libfuse3-3 tini wget && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/ /
