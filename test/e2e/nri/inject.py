@@ -56,8 +56,9 @@ def main():
         k.apply(gpupod.claim('one'))
         nodes, overlay = start('allocated', claim='one')
         assert nodes == gpupod.nodes_of(gpupod.held(k, 'one')) and len(nodes) == 3 and overlay, (nodes, overlay)
-        assert amd_smi('allocated') == addresses, amd_smi('allocated')
-        e2e.ok('a pod with an allocated GPU keeps to that one, and amd-smi works there too')
+        mine = [addresses[int(name.split('-')[1])] for name in gpupod.held(k, 'one')]
+        assert amd_smi('allocated') == mine, (amd_smi('allocated'), mine)
+        e2e.ok('a pod with an allocated GPU keeps to that one, and amd-smi lists only it')
 
         k.delete('pod', 'allocated')
         for name, options, want in (('hip-one', {'claim': 'one'}, 1),
