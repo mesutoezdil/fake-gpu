@@ -39,8 +39,21 @@ const (
 
 const mi300a = 0x74a0 // PCI ID of the APU, which is wired to its own CPU cores
 
-func node(pos int) string  { return fmt.Sprintf("%s/nodes/%d", topology, pos) }
+func node(id int) string   { return fmt.Sprintf("%s/nodes/%d", topology, id) }
 func xcp(index int) string { return fmt.Sprintf("sys/devices/platform/amdgpu_xcp_%d", index) }
+
+// cpus is the number of NUMA nodes of the host. Each is a CPU node, and KFD
+// counts those before the GPUs.
+func cpus(p *profile.Profile) int {
+	n := 1
+	for _, d := range p.Devices {
+		n = max(n, p.NUMA(d.BDF)+1)
+	}
+	return n
+}
+
+// gpuAt is the KFD node of a card.
+func gpuAt(p *profile.Profile, d profile.Device) int { return cpus(p) + d.Index }
 
 // home is the directory /sys/class/drm/cardN/device resolves to: the PCI
 // device, or the amdgpu_xcp platform device of a partition other than the
@@ -85,38 +98,72 @@ func build(p *profile.Profile) (*layout, error) {
 	return l, nil
 }
 
-// kfd writes the topology KFD exposes: node 0 is the CPU, GPU nodes follow.
+// The host has 128 cores and 1 TiB of memory, split evenly over its NUMA nodes.
+const (
+	hostCores  = 128
+	hostMemory = uint64(1) << 40
+)
+
+// kfd writes the topology KFD exposes: the CPU nodes, then the GPUs.
 func kfd(l *layout, p *profile.Profile) error {
 	l.line(topology+"/generation_id", "1")
 	l.lines(topology+"/system_properties", "platform_oem 0", "platform_id 0", "platform_rev 0")
-	l.line(node(0)+"/gpu_id", "0")
-	l.line(node(0)+"/name", "CPU")
-	l.lines(node(0)+"/properties", cpuProperties...)
-	l.lines(node(0)+"/mem_banks/0/properties", "heap_type 0", fmt.Sprintf("size_in_bytes %d", uint64(1)<<40),
-		"flags 0", "width 0", "mem_clk_max 0")
-	// KFD creates these for every node, filled or not, and rocm_smi gives up
-	// when one is missing.
-	for pos := range len(p.Devices) + 1 {
-		for _, name := range []string{"mem_banks", "caches", "io_links", "p2p_links", "perf"} {
-			l.dirs = append(l.dirs, node(pos)+"/"+name)
+	n := cpus(p)
+	for cpu := range n {
+		if err := cpuNode(l, p, cpu, n); err != nil {
+			return err
 		}
 	}
-	for pos, d := range p.Devices {
-		if err := gpuNode(l, p, pos+1, d); err != nil {
-			return fmt.Errorf("gpu node %d: %w", pos, err)
+	// KFD creates these for every node, filled or not, and rocm_smi gives up
+	// when one is missing.
+	for id := range n + len(p.Devices) {
+		for _, name := range []string{"mem_banks", "caches", "io_links", "p2p_links", "perf"} {
+			l.dirs = append(l.dirs, node(id)+"/"+name)
+		}
+	}
+	for _, d := range p.Devices {
+		if err := gpuNode(l, p, d); err != nil {
+			return fmt.Errorf("gpu node %d: %w", d.Index, err)
 		}
 	}
 	return nil
 }
 
-// cpuProperties is the CPU node of a 128-core host with 1 TiB of memory.
-var cpuProperties = func() []string {
-	props := []string{"cpu_cores_count 128"}
-	for _, k := range []string{"simd_count", "mem_banks_count 1", "caches_count", "io_links_count", "p2p_links_count",
-		"cpu_core_id_base", "simd_id_base", "max_waves_per_simd", "lds_size_in_kb", "gds_size_in_kb", "num_gws",
+// cpuNode writes CPU node cpu of n. Each has a link to every other one, with
+// the distance Linux reports between two EPYC sockets as its weight.
+func cpuNode(l *layout, p *profile.Profile, cpu, n int) error {
+	dir, cores := node(cpu), hostCores/n
+	var hive uint64 // KFD puts a CPU wired to its GPU over xGMI in the hive too
+	for _, d := range p.Devices {
+		if p.Card.Device == mi300a && p.NUMA(d.BDF) == cpu {
+			var err error
+			if hive, err = hiveOf(p, d); err != nil {
+				return err
+			}
+		}
+	}
+	l.line(dir+"/gpu_id", "0")
+	l.line(dir+"/name", "CPU")
+	l.lines(dir+"/properties", cpuProperties(cores, cpu*cores, n-1, hive)...)
+	l.lines(dir+"/mem_banks/0/properties", "heap_type 0", fmt.Sprintf("size_in_bytes %d", hostMemory/uint64(n)),
+		"flags 0", "width 0", "mem_clk_max 0")
+	link := 0
+	for peer := range n {
+		if peer != cpu {
+			l.file(fmt.Sprintf("%s/io_links/%d/properties", dir, link), ioLink(1, cpu, peer, 32, 0, 0, true))
+			link++
+		}
+	}
+	return nil
+}
+
+func cpuProperties(cores, firstCore, links int, hive uint64) []string {
+	props := []string{fmt.Sprintf("cpu_cores_count %d", cores)}
+	for _, k := range []string{"simd_count", "mem_banks_count 1", "caches_count", fmt.Sprintf("io_links_count %d", links), "p2p_links_count",
+		fmt.Sprintf("cpu_core_id_base %d", firstCore), "simd_id_base", "max_waves_per_simd", "lds_size_in_kb", "gds_size_in_kb", "num_gws",
 		"wave_front_size", "array_count", "simd_arrays_per_engine", "cu_per_simd_array", "simd_per_cu",
 		"max_slots_scratch_cu", "gfx_target_version", "vendor_id", "device_id", "location_id", "domain",
-		"drm_render_minor", "hive_id", "num_sdma_engines", "num_sdma_xgmi_engines", "num_sdma_queues_per_engine",
+		"drm_render_minor", fmt.Sprintf("hive_id %d", hive), "num_sdma_engines", "num_sdma_xgmi_engines", "num_sdma_queues_per_engine",
 		"num_cp_queues", "max_engine_clk_fcompute", "local_mem_size", "fw_version", "capability", "debug_prop",
 		"sdma_fw_version", "unique_id", "num_xcc"} {
 		if !strings.Contains(k, " ") {
@@ -125,9 +172,9 @@ var cpuProperties = func() []string {
 		props = append(props, k)
 	}
 	return props
-}()
+}
 
-func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device) error {
+func gpuNode(l *layout, p *profile.Profile, d profile.Device) error {
 	// KFD prints unique_id and hive_id in decimal, even where a profile
 	// holds hex; a decimal-only reader would take 0x... for zero.
 	unique, err := profile.ParseID(d.UniqueID)
@@ -136,7 +183,7 @@ func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device) error {
 	}
 	c, k := p.Card, p.Card.Compute
 	bdf := profile.ParseBDF(d.BDF)
-	dir := node(pos)
+	dir := node(gpuAt(p, d))
 	links := peers(p, d)
 	hive, err := hiveOf(p, d)
 	if err != nil {
@@ -175,7 +222,7 @@ func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device) error {
 		"num_sdma_queues_per_engine 8",
 		fmt.Sprintf("num_cp_queues %d", k.CPQueues),
 		fmt.Sprintf("max_engine_clk_fcompute %d", c.Clocks.GFXMax),
-		fmt.Sprintf("local_mem_size %d", c.Memory.VRAM),
+		"local_mem_size 0", // KFD always prints 0, the size is in mem_banks
 		"fw_version 0",
 		"capability 11066",
 		"debug_prop 2304",
@@ -190,8 +237,14 @@ func gpuNode(l *layout, p *profile.Profile, pos int, d profile.Device) error {
 		fmt.Sprintf("width %d", c.Memory.BusWidth),
 		fmt.Sprintf("mem_clk_max %d", c.Memory.MaxClockMHz),
 	)
-	// Link 0 is PCIe to the CPU, then one xGMI link per peer card.
-	l.file(dir+"/io_links/0/properties", ioLink(2, d.Index+1, 0, 40, 0, 0, true))
+	// Link 0 leads to the CPU node next to the card, then one xGMI link per
+	// peer card. The APU reaches its CPU inside the package.
+	cpu := max(p.NUMA(d.BDF), 0)
+	up := ioLink(2, gpuAt(p, d), cpu, 20, 0, 0, true)
+	if c.Device == mi300a {
+		up = ioLink(p.XGMI.LinkType, gpuAt(p, d), cpu, inSocket, inSocketMBps, inSocketMBps, true)
+	}
+	l.file(dir+"/io_links/0/properties", up)
 	for i, peer := range links {
 		l.file(fmt.Sprintf("%s/io_links/%d/properties", dir, i+1), xgmiLink(p, d, peer, true))
 	}
@@ -240,11 +293,14 @@ func ioLink(kind uint32, from, to, weight int, minMBps, maxMBps uint32, up bool)
 	}, "\n") + "\n"
 }
 
+// Weight and bandwidth of a link inside one package, and the weight of one to
+// another card, as the driver sets them.
+const inSocket, inSocketMBps, hop = 13, 819200, 15
+
 func xgmiLink(p *profile.Profile, from, to profile.Device, up bool) string {
-	// Weights and bandwidth as kfd_fill_gpu_xgmi_link_to_gpu sets them: a
-	// partitioned card knows no bandwidth to other cards.
-	const inSocket, inSocketMBps, hop = 13, 819200, 15
-	kind, a, b := p.XGMI.LinkType, from.Index+1, to.Index+1
+	// As kfd_fill_gpu_xgmi_link_to_gpu does: a partitioned card knows no
+	// bandwidth to other cards.
+	kind, a, b := p.XGMI.LinkType, gpuAt(p, from), gpuAt(p, to)
 	switch {
 	case from.BDF == to.BDF:
 		return ioLink(kind, a, b, inSocket, inSocketMBps, inSocketMBps, up)
@@ -431,7 +487,11 @@ func host(l *layout, p *profile.Profile) {
 	l.line("sys/class/dmi/id/product_serial", "mock-serial")
 	l.line("sys/class/dmi/id/product_uuid", zero)
 	l.line("sys/devices/virtual/dmi/id/product_uuid", zero) // kind mounts the host UUID here
-	l.line("sys/devices/system/node/node0/cpulist", "0-127")
+	n := cpus(p)
+	for cpu := range n {
+		first := cpu * (hostCores / n)
+		l.line(fmt.Sprintf("sys/devices/system/node/node%d/cpulist", cpu), fmt.Sprintf("%d-%d", first, first+hostCores/n-1))
+	}
 }
 
 // powerSensor is the hwmon file with the socket power. From GC 9.4.3 on the

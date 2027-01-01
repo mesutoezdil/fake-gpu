@@ -94,7 +94,9 @@ func scan(sys string) []*gpu {
 		}
 		links, _ := filepath.Glob(filepath.Join(dir, "io_links/*/properties"))
 		for _, link := range links {
-			if l := ReadProps(link); l["type"] == xgmiType {
+			l := ReadProps(link)
+			to := ReadProps(filepath.Join(filepath.Dir(dir), strconv.FormatUint(l["node_to"], 10), "properties"))
+			if cpu := to["cpu_cores_count"] > 0 && to["simd_count"] == 0; l["type"] == xgmiType && !cpu { // an MI300A reaches its CPU over xGMI
 				if g.xgmi == 0 {
 					g.linkMBps = l["max_bandwidth"]
 				}

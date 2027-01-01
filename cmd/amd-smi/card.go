@@ -46,20 +46,27 @@ func load(dir string) ([]*card, error) {
 	cards := make([]*card, len(gpus))
 	partitions := map[string]int{}
 	for i, g := range gpus {
-		c := &card{GPU: g, root: root, slice: partitions[g.BDF], links: map[int]map[string]uint64{}}
+		c := &card{GPU: g, root: root, slice: partitions[g.BDF]}
 		partitions[g.BDF]++
 		if d, ok := nodes[g.RenderMinor]; ok {
 			node, _ := strconv.ParseUint(filepath.Base(d), 10, 31)
 			c.node = int(node)
-			files, _ := filepath.Glob(filepath.Join(d, "io_links/*/properties"))
-			for _, f := range files {
-				p := capture.ReadProps(f)
-				c.links[capture.Int(p["node_to"])] = p
-			}
+			c.links = readLinks(d)
 		}
 		cards[i] = c
 	}
 	return cards, nil
+}
+
+// readLinks are the io_links of a KFD node, by the node they lead to.
+func readLinks(node string) map[int]map[string]uint64 {
+	links := map[int]map[string]uint64{}
+	files, _ := filepath.Glob(filepath.Join(node, "io_links/*/properties"))
+	for _, f := range files {
+		p := capture.ReadProps(f)
+		links[capture.Int(p["node_to"])] = p
+	}
+	return links
 }
 
 var (
@@ -263,15 +270,24 @@ const (
 )
 
 // to finds the link the way rocm_smi does: a direct one, else PCIe through
-// the CPU both hang on, at the sum of the two weights.
+// the CPU both hang on, or through the two CPUs and the link between them. The
+// weights add up.
 func (c *card) to(d *card) link {
 	if p, ok := c.links[d.node]; ok && d.node != 0 && p["type"] == xgmi {
 		return link{"XGMI", 1, int(p["weight"]), fmt.Sprintf("%d-%d", p["min_bandwidth"], p["max_bandwidth"]),
 			p["max_bandwidth"], true, p["flags"]&1 == 1}
 	}
-	for cpu, p := range c.links {
-		if q, ok := d.links[cpu]; ok && p["type"] == pcie && q["type"] == pcie {
-			return link{kind: "PCIE", hops: 2, weight: int(p["weight"] + q["weight"]), speed: na}
+	for near, p := range c.links {
+		for far, q := range d.links {
+			if p["type"] != pcie || q["type"] != pcie {
+				continue
+			}
+			if near == far {
+				return link{kind: "PCIE", hops: 2, weight: int(p["weight"] + q["weight"]), speed: na}
+			}
+			if between, ok := readLinks(filepath.Join(c.root, kfdNodes, strconv.Itoa(near)))[far]; ok {
+				return link{kind: "PCIE", hops: 3, weight: int(p["weight"] + between["weight"] + q["weight"]), speed: na}
+			}
 		}
 	}
 	return link{kind: na, hops: na, weight: na, speed: na}

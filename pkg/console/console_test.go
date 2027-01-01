@@ -502,7 +502,7 @@ func TestProfileSwitchUpdatesCDI(t *testing.T) {
 
 func TestTickRetriesFailedFaultSync(t *testing.T) {
 	x := setup(t, "SPX", true)
-	blocked := filepath.Join(x.srv.tree.Root(), "sys/class/kfd/kfd/topology/nodes/1/ras/fatal_error")
+	blocked := filepath.Join(x.srv.tree.Root(), "sys/class/kfd/kfd/topology/nodes/2/ras/fatal_error")
 	if err := os.MkdirAll(blocked, 0o755); err != nil {
 		t.Fatal(err)
 	}

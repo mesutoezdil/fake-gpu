@@ -6,21 +6,26 @@ FIXTURE="$(mktemp -d)"
 trap 'rm -rf "$FIXTURE"' EXIT
 mkdir -p "$FIXTURE/smi" "$FIXTURE/hip" && chmod 777 "$FIXTURE" "$FIXTURE/hip"
 printf '8\n' > "$FIXTURE/smi/count"
+# The CPU nodes come first: enough of them that the last cards are past node 64,
+# as on a host with 64 partitions.
+CPUS=60
+for ((i = 0; i < CPUS; i++)); do
+  mkdir -p "$FIXTURE/sys/class/kfd/kfd/topology/nodes/$i"
+  printf 'cpu_cores_count 8\nsimd_count 0\n' > "$FIXTURE/sys/class/kfd/kfd/topology/nodes/$i/properties"
+done
 for i in 0 1 2 3 4 5 6 7; do
   printf '45 120 750 0 300 196608 0 500 1300\nAMD Instinct MI300X\n00000000-0000-0000-0000-00000000000%d\n0000:0%d:00.0\nhealthy 0 0\n29857 304 90402 %d 2100 1300\n' \
     "$i" "$((i + 1))" "$((128 + i))" > "$FIXTURE/smi/gpu$i"
-  # KFD node 0 is the CPU. Unique IDs are printed in decimal and exceed 2^63;
-  # in hex they are 9c4f000000000000 to 9c4f000000000007.
-  node="$FIXTURE/sys/class/kfd/kfd/topology/nodes/$((i + 1))"
+  # Unique IDs are printed in decimal and exceed 2^63; in hex they are
+  # 9c4f000000000000 to 9c4f000000000007.
+  node="$FIXTURE/sys/class/kfd/kfd/topology/nodes/$((CPUS + i))"
   mkdir -p "$node/io_links/0" "$node/io_links/1"
   printf 'simd_count 1216\nlds_size_in_kb 64\nwave_front_size 64\ncapability 0x00002b3a\ndrm_render_minor %d\nunique_id 1126322119307689984%d\n' \
     "$((128 + i))" "$i" > "$node/properties"
   # Every card links to the CPU and to its neighbour: 0-1, 2-3, 4-5, 6-7.
-  printf 'type 2\nnode_from %d\nnode_to 0\n' "$((i + 1))" > "$node/io_links/0/properties"
-  printf 'type 11\nnode_from %d\nnode_to %d\n' "$((i + 1))" "$(((i ^ 1) + 1))" > "$node/io_links/1/properties"
+  printf 'type 2\nnode_from %d\nnode_to 0\n' "$((CPUS + i))" > "$node/io_links/0/properties"
+  printf 'type 11\nnode_from %d\nnode_to %d\n' "$((CPUS + i))" "$((CPUS + (i ^ 1)))" > "$node/io_links/1/properties"
 done
-mkdir -p "$FIXTURE/sys/class/kfd/kfd/topology/nodes/0"
-printf 'cpu_cores_count 8\nsimd_count 0\n' > "$FIXTURE/sys/class/kfd/kfd/topology/nodes/0/properties"
 # Expanded by the test shell, including inside the compiler container.
 # shellcheck disable=SC2016
 CHECK='

@@ -49,6 +49,7 @@ const page = `<!DOCTYPE html>
   button.reset { grid-column: span 2; }
   button:active { box-shadow: none; transform: translateY(3px); }
   .fader { --tall: clamp(170px, 100vh - 522px, 380px); display: grid; grid-template-columns: 1fr 44px 1fr; gap: 8px; height: var(--tall); }
+  .tray:not(:only-child) .fader { --tall: 170px; }
   .scale { display: flex; flex-direction: column; justify-content: space-between; text-align: right; font-size: 12px; padding: 5px 0; }
   .load { background: var(--groove); position: relative; margin: 13px 0; width: 14px; }
   .load i { position: absolute; inset: auto 0 0; background: #b9e08a; transition: height .6s; }
@@ -124,10 +125,10 @@ function update(g) {
   el('state-' + i).textContent = { healthy: g.utilization_pct + ' %', throttling: 'Throttling', overheating: 'Overheating', ecc_error: 'ECC error',
     page_retired: 'Page retired', xgmi_link_down: 'xGMI down', crashed: 'Crashed' }[g.status];
   el('needle-' + i).style.transform = 'rotate(' + angle(dead ? 20 : g.temperature_c) + 'deg)';
-  el('temp-' + i).textContent = g.temperature_c + ' C';
-  el('power-' + i).textContent = g.power_w + ' W';
+  el('temp-' + i).textContent = dead ? '-' : g.temperature_c + ' C';
+  el('power-' + i).textContent = dead ? '-' : g.power_w + ' W';
   el('power-' + i).title = 'of ' + g.power_cap_w + ' W';
-  el('vram-' + i).textContent = gib(g.memory_used_mb) + ' / ' + gib(g.memory_total_mb) + ' GB';
+  el('vram-' + i).textContent = dead ? '-' : gib(g.memory_used_mb) + ' / ' + gib(g.memory_total_mb) + ' GB';
   el('load-' + i).style.height = g.utilization_pct + '%';
   FAULTS.forEach(function (f) {
     var key = el(f[0] + '-' + i);

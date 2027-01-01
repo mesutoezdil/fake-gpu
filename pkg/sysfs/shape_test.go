@@ -49,9 +49,13 @@ func TestDevicesHaveTheKernelsShape(t *testing.T) {
 					}
 				}
 			}
-			for pos := range len(p.Devices) + 1 {
+			nodes, _ := filepath.Glob(filepath.Join(root, "sys/class/kfd/kfd/topology/nodes/*"))
+			if len(nodes) <= len(p.Devices) {
+				t.Errorf("%d KFD nodes for %d GPUs", len(nodes), len(p.Devices))
+			}
+			for _, node := range nodes {
 				for _, name := range []string{"mem_banks/0", "caches", "io_links", "p2p_links", "perf"} {
-					if _, err := os.Stat(filepath.Join(root, "sys/class/kfd/kfd/topology/nodes", fmt.Sprint(pos), name)); err != nil {
+					if _, err := os.Stat(filepath.Join(node, name)); err != nil {
 						t.Error(err)
 					}
 				}
