@@ -17,7 +17,9 @@ node test/console/dashboard.js
 ```
 
 `test/chart/run.sh` renders the chart with Helm and compares the result with what
-AMD's components need, including the values it must refuse. The console test needs
+AMD's components need, including the values it must refuse. It also runs
+`test/e2e/dra/test_manifests.py`, which checks the DRA chart's names and
+`deploy/dra/sys-remap.sh`. The console test needs
 Node.js.
 
 The linters, with the versions CI uses:
@@ -30,12 +32,24 @@ scripts/check-links.py
 scripts/ci/check-repository.py
 ```
 
-Creating device nodes needs root, so those tests skip themselves elsewhere. On
-Linux:
+Creating device nodes needs root, so those tests skip themselves elsewhere. A
+skip reads `NOT RUN, needs root for mknod`, and `go test -v` shows it. On Linux:
 
 ```bash
-sudo "$(command -v go)" test -count=1 ./cmd/node-agent ./pkg/mockdriver ./pkg/sysfs
+sudo FAKE_GPU_REQUIRE_ROOT=1 "$(command -v go)" test -count=1 -v ./cmd/node-agent ./cmd/nri-plugin ./pkg/mockdriver ./pkg/sysfs
 ```
+
+With `FAKE_GPU_REQUIRE_ROOT=1` a test that cannot run as root fails instead of
+skipping.
+
+What CI does not cover: the `unit-and-docker` job runs this command without
+`./cmd/nri-plugin` and without the variable, so the NRI plugin's
+`TestDeviceTakesNumbersOfStagedNode` is skipped there, and any root test that
+lost its root would skip without failing. The NRI plugin's behaviour in a
+cluster is covered by the `nri` suite. `TestNodesUncoversStaleMount` in
+`pkg/mockdriver` also skips, with the reason of the failed bind mount, where
+the runner does not allow mounting. Neither macOS nor Windows runs the Linux
+tests at all.
 
 ## Containers
 
@@ -72,7 +86,7 @@ scripts/ci/cluster.sh allocation
 | Suite | Covers |
 | --- | --- |
 | `allocation` | Console, a pod on a card, restarts; with DRA also claims, sharing, exhaustion, constraints |
-| `upstream-dra` | AMD's own chart and image of the DRA driver. Its image is for amd64 |
+| `upstream-dra` | The DRA driver installed on its own: the chart of this repository with its image, then AMD's own chart and image, which is for amd64 |
 | `partition` | MI300X in DPX: two containers on one card, reuse of a released half |
 | `profile` | Count, scheduling, crash and recovery with the device plugin, for one `PROFILE` |
 | `switch` | `helm upgrade` to other GPUs; with the device plugin also that a faulty card leaves `allocatable` and returns |

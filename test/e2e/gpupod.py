@@ -159,7 +159,18 @@ def restart_driver(k):
     found = [d['metadata'] for d in k.items('daemonsets', all_namespaces=True)
              if d['metadata']['name'].endswith('-kubeletplugin')]
     assert len(found) == 1, f'expected one DRA driver: {found}'
-    k.rollout_restart('daemonset/' + found[0]['name'], namespace=found[0]['namespace'])
+    name, namespace = found[0]['name'], found[0]['namespace']
+    generation = k.get('daemonset', name, namespace=namespace)['metadata']['generation']
+    k.rollout_restart('daemonset/' + name, namespace=namespace)
+
+    def replaced():
+        ds = k.get('daemonset', name, namespace=namespace)
+        status, want = ds['status'], ds['status']['desiredNumberScheduled']
+        assert ds['metadata']['generation'] > generation, 'the restart did not reach the DaemonSet'
+        return (status.get('observedGeneration') == ds['metadata']['generation'] and want > 0
+                and status.get('updatedNumberScheduled') == want and status.get('numberReady') == want)
+
+    e2e.wait_for(replaced, f'every pod of {name} is replaced and ready', timeout=180)
 
 
 def allocatable(k, count):

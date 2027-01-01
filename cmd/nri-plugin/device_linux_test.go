@@ -1,19 +1,17 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/mesutoezdil/fake-gpu/internal/needroot"
 	"golang.org/x/sys/unix"
 )
 
 // The CUSE backend registers a dynamic major, so an injected device has to
 // carry the numbers of the staged node.
 func TestDeviceTakesNumbersOfStagedNode(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("mknod needs root")
-	}
+	needroot.Require(t)
 	p := testPlugin()
 	p.overlayHostPath = t.TempDir()
 	if err := unix.Mknod(filepath.Join(p.overlayHostPath, "renderD130"), unix.S_IFCHR|0o600, int(unix.Mkdev(511, 130))); err != nil {

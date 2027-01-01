@@ -23,10 +23,11 @@ STEPS = [('mi250x', 'SPX', 16, 64), ('mi300a', 'SPX', 4, 128), ('mi300x', 'DPX',
 k = e2e.Kubectl(namespace=NS)
 
 
-def upgrade(profile, partition):
+def upgrade(profile, partition, check=True):
     version = ['--version', os.environ['CHART_VERSION']] if 'CHART_VERSION' in os.environ else []
-    e2e.run(['helm', 'upgrade', 'fake-gpu', CHART, *version, '--namespace', 'fake-gpu', '--reuse-values',
-             '--set', f'gpu.profile={profile},gpu.partition={partition}', '--wait', '--timeout', '5m'], timeout=330)
+    return e2e.run(['helm', 'upgrade', 'fake-gpu', CHART, *version, '--namespace', 'fake-gpu', '--reuse-values',
+                    '--set', f'gpu.profile={profile},gpu.partition={partition}', '--wait', '--timeout', '5m'],
+                   check=check, timeout=330)
 
 
 def offered(dra, count, gib):
@@ -57,6 +58,13 @@ def main():
             if dra:
                 k.delete('resourceclaim', 'all')
             e2e.ok(what + ', and a pod can use them all')
+        # Only the MI300X has partitions; the chart refuses the mix before it
+        # touches the cluster, so the last GPUs stay on offer.
+        result = upgrade('mi210', 'DPX', check=False)
+        assert result.returncode and 'needs gpu.profile=mi300x' in result.stderr, result
+        gpus, gib = STEPS[-1][2:]
+        e2e.wait_for(lambda: offered(dra, gpus, gib), f'{gpus} devices of {gib} GiB after a refused upgrade', timeout=60)
+        e2e.ok('an upgrade to a partition the GPU lacks is refused and changes nothing')
     e2e.summary()
 
 

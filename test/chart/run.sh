@@ -79,3 +79,8 @@ PY
 pass "both monitoring stacks get one dashboard, which shows every metric they keep"
 
 for check in dra demo driver_mock; do "$ROOT/test/chart/$check.sh"; done
+
+# The DRA chart on its own and the post-renderer; needs Helm and Python.
+python3 -m unittest discover -s "$ROOT/test/e2e/dra" -p 'test_*.py' -v 2>&1 | tail -n 20
+[ "${PIPESTATUS[0]}" -eq 0 ] || fail "test/e2e/dra/test_manifests.py"
+pass "the DRA chart's names and the post-renderer behave"

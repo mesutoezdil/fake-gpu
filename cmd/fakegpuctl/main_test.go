@@ -302,7 +302,8 @@ func TestExecHoldsTheCardBusyWhileTheCommandRuns(t *testing.T) {
 	server := httptest.NewServer(console.New(state, nil))
 	defer server.Close()
 
-	marker := filepath.Join(t.TempDir(), "started")
+	dir := t.TempDir()
+	marker, release := filepath.Join(dir, "started"), filepath.Join(dir, "release")
 	done := make(chan int)
 	if _, err := state.Busy(3, 95, 70); err != nil {
 		t.Fatal(err)
@@ -310,7 +311,7 @@ func TestExecHoldsTheCardBusyWhileTheCommandRuns(t *testing.T) {
 	go func() {
 		var out, errOut bytes.Buffer
 		done <- run([]string{"-api", server.URL, "exec", "-gpu", "3", "util=80", "--",
-			"sh", "-c", "touch " + marker + "; sleep 0.4; exit 3"}, &out, &errOut)
+			"sh", "-c", "touch " + marker + "; while [ ! -e " + release + " ]; do sleep 0.02; done; exit 3"}, &out, &errOut)
 	}()
 	for i := 0; ; i++ {
 		if _, err := os.Stat(marker); err == nil {
@@ -323,6 +324,9 @@ func TestExecHoldsTheCardBusyWhileTheCommandRuns(t *testing.T) {
 	}
 	if g, _ := state.Get(3); g.TargetUtil != 80 {
 		t.Fatalf("card not busy while the command runs: %+v", g)
+	}
+	if err := os.WriteFile(release, nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
 	if code := <-done; code != 3 {
 		t.Fatalf("exit code %d, want the command's 3", code)

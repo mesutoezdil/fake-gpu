@@ -4,7 +4,8 @@
 # run the checks, delete the cluster.
 #
 #   scripts/ci/cluster.sh allocation     dashboards, allocation and restarts
-#   scripts/ci/cluster.sh upstream-dra   AMD's DRA driver from AMD's own chart
+#   scripts/ci/cluster.sh upstream-dra   the DRA driver installed on its own: from the
+#                                        chart of this repository, then AMD's own
 #   scripts/ci/cluster.sh partition      fixed MI300X DPX partitions
 #   scripts/ci/cluster.sh profile        scheduling and faults for one PROFILE
 #   scripts/ci/cluster.sh switch         helm upgrade to other GPUs; with the
@@ -61,7 +62,7 @@ case $suite in
     *) echo "unknown suite $suite" >&2; exit 1 ;;
 esac
 case $allocator in
-    dra) [ "$suite" = upstream-dra ] || images+=(dra) ;;
+    dra) images+=(dra) ;;
     device-plugin) values+=(--set dra.enabled=false --set devicePlugin.enabled=true) ;;
     *) echo "ALLOCATOR must be dra or device-plugin" >&2; exit 1 ;;
 esac
@@ -234,7 +235,8 @@ case $suite in
         ;;
     upstream-dra)
         install
-        check test/e2e/dra/run.sh
+        check DRA_CHART=shipped test/e2e/dra/run.sh
+        check DRA_CHART=upstream test/e2e/dra/run.sh
         ;;
     partition)
         install
