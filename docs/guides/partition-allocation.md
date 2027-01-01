@@ -79,6 +79,20 @@ satisfy the constraint, and the container runtime gives each container the nodes
 of its own request. Nothing below that exists: no memory or compute limit
 separates the halves.
 
+## What amd-smi shows
+
+`amd-smi partition -a` in the agent lists the profiles the card supports. It
+prints the GPU on its first row and a `*` on the current mode, and the partition
+ID only on that row. Each profile has its partition count, memory modes and XCCs
+per partition:
+
+```bash
+fgpu amd-smi partition -a
+```
+
+It is not the list of modes you can switch to. Cards with one XCC, such as MI210
+and MI250X, print N/A. See [Troubleshooting](../troubleshooting.md#rocm-smi-or-amd-smi-prints-na).
+
 ## Limits
 
 - The mode is fixed when the agent starts. The API refuses to change it with

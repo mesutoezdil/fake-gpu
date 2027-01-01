@@ -61,6 +61,18 @@ fall-off-the-bus fault, apart from `crash`. Fault state lives in the memory of t
 agent. It is not saved, so a restart of the agent brings every card back to
 healthy.
 
+A crashed card reports power 0 and one uncorrectable ECC error through AMD SMI,
+even when none was injected. The error is there because the exporter's high
+resolution mode has no other record of a crash and calls a GPU unhealthy by its
+uncorrectable counters alone. Separately, a power field that the card's
+generation does not fill (`average_socket_power` on MI300 and later,
+`current_socket_power` on MI200) reads `0xFFFF` (`UINT16_MAX`) instead of
+`0xFFFFFFFF`, the not-available value that GPU Agent v1.5.4 tests for. The
+chart's exporter is v1.5.2, which does not need either. For high resolution mode
+the field list of the exporter needs `GPU_ECC_UNCORRECT_UMC`; the chart's
+list has only `GPU_ECC_UNCORRECT_TOTAL`, so it would have to be added, see
+[Telemetry](telemetry.md#why-v152).
+
 `amd-smi metric --throttle` shows the limit a hot card hits as `socket_thermal`
 and any other throttled card as `ppt`.
 

@@ -9,3 +9,23 @@ Third-party files kept under their own terms:
 - pkg/mocksmi/amdsmi.h: AMD, MIT license (notice in the file).
 - charts/fake-gpu/charts/k8s-gpu-dra-driver: AMD, Apache License 2.0
   (LICENSE in that directory).
+- deploy/dra/image: the image around AMD's DRA driver (ROCm/k8s-gpu-dra-driver,
+  Apache License 2.0). The build compiles AMD's unmodified source and ships its
+  LICENSE in /licenses.
+- deploy/kind-node: the kind node image carries AMD's container toolkit
+  (ROCm/container-toolkit, Apache License 2.0), compiled from source. Its
+  LICENSE is in /usr/share/doc/amd-container-toolkit.
+- deploy/metrics-exporter: the exporter image wraps AMD's
+  rocm/device-metrics-exporter v1.5.2 (Apache License 2.0, as the LICENSE of
+  ROCm/device-metrics-exporter states), with this project's libamd_smi in place
+  of AMD's.
+
+Go modules linked into the programs of this repository, each under its own
+license (LICENSE in the module):
+- github.com/containerd/nri, github.com/containerd/ttrpc,
+  github.com/containerd/log, github.com/opencontainers/runtime-spec,
+  github.com/tetratelabs/wazero, google.golang.org/grpc,
+  google.golang.org/genproto/googleapis/rpc: Apache License 2.0.
+- github.com/sirupsen/logrus, github.com/knqyf263/go-plugin: MIT.
+- google.golang.org/protobuf, golang.org/x/sys, golang.org/x/mod: BSD 3-Clause.
+- gopkg.in/yaml.v3: MIT and Apache License 2.0.

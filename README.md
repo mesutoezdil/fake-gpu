@@ -71,6 +71,19 @@ helm install fake-gpu charts/fake-gpu -n fake-gpu --create-namespace \
     --set monitoring.enabled=false --set metricsExporter.enabled=false
 ```
 
+`docker.io/rocm/k8s-gpu-dra-driver` is AMD's image and exists for amd64 only, so
+it does not run on an arm64 machine such as an Apple silicon Mac. There, build the
+driver image instead, load it and drop the two `dra.image` settings:
+
+```bash
+ARCHES=arm64 scripts/build-images.sh dra
+kind load docker-image ghcr.io/mesutoezdil/amd-gpu-dra-driver:v1.0.1-fake.1 --name fake-gpu
+```
+
+`scripts/build-images.sh` builds the driver, node, agent, exporter and driver-mock
+images of a release for amd64 and arm64. The one exception inside them is AMD's
+exporter program, which is x86-64 only and runs under QEMU on arm64.
+
 After about a minute, `kubectl get resourceslices` lists eight GPUs. Now a pod can
 [ask for one](docs/guides/dra.md).
 

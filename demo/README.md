@@ -23,8 +23,8 @@ The console is then on [localhost:8080](http://localhost:8080) and Grafana on
 [config.yaml](config.yaml) holds the ports; pass a copy with `--config`.
 
 `FAKE_GPU_CHART=oci://ghcr.io/mesutoezdil/fake-gpu demo/setup.sh` installs the
-published release instead of building. It needs 0.2.1 or
-newer. If the registry refuses, log in to `ghcr.io` with docker and helm, and set
+published release instead of building. It installs the version in
+`scripts/release.env`, so that release must be published. If the registry refuses, log in to `ghcr.io` with docker and helm, and set
 `KIND_NODE_REGISTRY_AUTH=1`.
 
 ## Allocation

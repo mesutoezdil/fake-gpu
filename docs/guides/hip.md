@@ -121,7 +121,8 @@ What the NRI plugin adds to a container:
 The annotation `fake-gpu.amd.com/inject: "false"` keeps a pod out of it.
 `fake-gpu.amd.com/devices: "true"` does the opposite: a pod without an
 allocation gets `/dev/kfd` and all render nodes. Pods in `kube-system` and in the
-namespace of the release are left alone.
+namespace of the release are left alone, and so are privileged containers: they
+are allowed every device, which is not a GPU allocation.
 
 ## Without a cluster
 
