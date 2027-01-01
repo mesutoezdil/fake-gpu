@@ -865,16 +865,31 @@ var partitionOptions = []opt{
 }
 
 func partitions(r *request) (page, error) {
-	var current, memory, profiles []obj
+	var current, memory, profiles, resources []obj
 	for _, c := range r.cards {
 		current = append(current, obj{{"gpu_id", c.Index}, {"memory", c.mode("memory")}, {"accelerator_type", c.mode("compute")},
 			{"accelerator_profile_index", na}, {"partition_id", strconv.Itoa(c.slice)}})
 		caps := strings.ReplaceAll(c.device("available_memory_partition"), ", ", ",")
 		memory = append(memory, obj{{"gpu_id", c.Index}, {"memory_partition_caps", orNA(caps)}, {"current_memory_partition", c.mode("memory")}})
-		profiles = append(profiles, append(obj{{"gpu_id", c.Index}}, nothing("profile_index memory_partition_caps accelerator_type partition_id "+
-			"num_partitions num_resources resource_index resource_type resource_instances resources_shared")...))
+		list := computeProfiles(c.CardXCCs, c.DeviceID, c.GFXTarget)
+		if c.slice > 0 || len(list) == 0 {
+			profiles = append(profiles, append(obj{{"gpu_id", c.Index}}, nothing("profile_index memory_partition_caps accelerator_type partition_id "+
+				"num_partitions num_resources resource_index resource_type resource_instances resources_shared")...))
+			continue
+		}
+		for _, q := range list {
+			profiles = append(profiles, obj{{"gpu_id", c.Index}, {"profile_index", strconv.Itoa(q.index)}, {"memory_partition_caps", q.memory},
+				{"accelerator_type", q.mode}, {"partition_id", idList(q.partitions)}, {"num_partitions", q.partitions}, {"num_resources", 1},
+				{"resource_index", strconv.Itoa(q.index)}, {"resource_type", "XCC"}, {"resource_instances", q.xccs}, {"resources_shared", 1}})
+			row := obj{{"resource_index", strconv.Itoa(q.index)}, {"resource_type", "XCC"}, {"resource_instances", q.xccs}, {"resources_shared", 1}}
+			if !slices.ContainsFunc(resources, func(o obj) bool { return fmt.Sprint(o) == fmt.Sprint(row) }) {
+				resources = append(resources, row)
+			}
+		}
 	}
-	resources := []obj{nothing("resource_index resource_type resource_instances resources_shared")}
+	if len(resources) == 0 {
+		resources = []obj{nothing("resource_index resource_type resource_instances resources_shared")}
+	}
 	var p page
 	var all obj
 	for _, t := range []struct {
@@ -895,13 +910,22 @@ func partitions(r *request) (page, error) {
 		if len(t.rows) == 0 {
 			continue
 		}
-		for _, f := range t.rows[0] {
-			p.text += fmt.Sprintf("%-*s", len(f.key)+2, strings.ToUpper(f.key))
+		width := make([]int, len(t.rows[0]))
+		for i, f := range t.rows[0] {
+			width[i] = len(f.key) + 2
+		}
+		for _, row := range t.rows {
+			for i, f := range row {
+				width[i] = max(width[i], len(fmt.Sprint(f.val))+2)
+			}
+		}
+		for i, f := range t.rows[0] {
+			p.text += fmt.Sprintf("%-*s", width[i], strings.ToUpper(f.key))
 		}
 		for _, row := range t.rows {
 			p.text += "\n"
-			for _, f := range row {
-				p.text += fmt.Sprintf("%-*v", len(f.key)+2, f.val)
+			for i, f := range row {
+				p.text += fmt.Sprintf("%-*v", width[i], f.val)
 			}
 		}
 		p.text += "\n"

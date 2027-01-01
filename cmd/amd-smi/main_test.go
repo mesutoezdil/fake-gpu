@@ -601,3 +601,54 @@ func TestROCmSMIOtherFlags(t *testing.T) {
 	}
 	_ = n
 }
+
+// Every profile of the card is listed, by the XCC count the snapshot holds.
+func TestPartitionProfiles(t *testing.T) {
+	for _, c := range []struct {
+		file, want string
+	}{
+		{"mi210", ""},
+		{"mi250x", ""},
+		{"mi300x", "SPX:1:NPS1:8 DPX:2:NPS1,NPS2:4 QPX:4:NPS1,NPS4:2 CPX:8:NPS1,NPS4:1"},
+		{"mi300a", "SPX:1:NPS1:6 TPX:3:NPS1:2 CPX:6:NPS1:1"},
+		{"mi350x", "SPX:1:NPS1:8 DPX:2:NPS1,NPS2:4 QPX:4:NPS1,NPS2,NPS4:2 CPX:8:NPS1,NPS2,NPS4:1"},
+	} {
+		p, err := profile.Load("../../profiles/" + c.file + ".yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := t.TempDir()
+		if err := smistate.Sync(filepath.Join(root, "smi"), fleet.FromProfile(p, c.file)[:1]); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("FAKE_GPU_STATE_DIR", root)
+		var got []string
+		var sections map[string][]map[string]any
+		if err := json.Unmarshal([]byte(must(t, "amd-smi partition -a --json")), &sections); err != nil {
+			t.Fatal(err)
+		}
+		rows := sections["partition_profiles"]
+		for _, r := range rows {
+			if r["accelerator_type"] == na {
+				continue
+			}
+			got = append(got, fmt.Sprintf("%v:%v:%v:%v", r["accelerator_type"], r["num_partitions"], r["memory_partition_caps"], r["resource_instances"]))
+		}
+		if strings.Join(got, " ") != c.want {
+			t.Errorf("%s: profiles %q, want %q", c.file, got, c.want)
+		}
+	}
+}
+
+func TestPartitionProfilesText(t *testing.T) {
+	state(t, "DPX", nil)
+	out := must(t, "amd-smi partition -a")
+	for _, want := range []string{"PROFILE_INDEX", "0,1  ", "XCC", "ACCELERATOR_PARTITION_RESOURCES:"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "N/A") == false {
+		t.Error("the second partition of the card should stay N/A")
+	}
+}

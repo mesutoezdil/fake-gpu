@@ -248,6 +248,10 @@ func parse(dir string, i int, g *fleet.GPU) error {
 		if v, ok := strings.CutPrefix(row, "vram_type "); ok {
 			g.VRAMType = v
 		}
+		if v, ok := strings.CutPrefix(row, "card_xcc "); ok {
+			n, _ := strconv.ParseUint(v, 10, 32)
+			g.CardXCCs = uint32(n)
+		}
 	}
 	return nil
 }
