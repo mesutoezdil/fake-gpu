@@ -5,6 +5,11 @@
     "HealthService": {
       "Enable": true,
       "PollingRate": "30s"
+    },
+    "HighResolution": {
+      "Enable": true,
+      "FastPeriodSecs": 1,
+      "SlowPeriodSecs": 5
     }
   },
   "GPUConfig": {
