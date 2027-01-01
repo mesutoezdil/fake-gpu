@@ -21,8 +21,11 @@ Versions and image names are in `scripts/release.env`. `dra` and `node` compile 
 on your machine, so they need Go. `IMAGE_REGISTRY` changes the prefix of the names;
 the chart then needs the new names in its values.
 
-Docker builds for the architecture of your machine. Podman, the default when it is
-installed, builds amd64 and arm64 under one tag.
+Docker builds, for the architecture of your machine. With Podman installed you get
+amd64 and arm64 under one tag, and the script runs a program from each image to see
+that it has the right architecture. That needs a buildx builder which can export
+images, as `docker buildx create --use` makes one, and QEMU for the other
+architecture.
 
 While you work on the agent, a plain `docker build -t fake-gpu:dev .` is enough;
 the [quick start](../getting-started.md) installs that image.
@@ -30,10 +33,12 @@ the [quick start](../getting-started.md) installs that image.
 ## Release
 
 `scripts/build-images.sh --push` publishes, from the workflow `release-images`,
-started by hand on `main`. It needs Podman and skopeo. It asks the registry for
+started by hand on `main`. It needs Docker, Podman and skopeo. It asks the registry for
 every tag first and stops if one exists, so a new release starts with new versions
 in `scripts/release.env` and the chart. `scripts/ci/check-repository.py` finds the
-places that still name the old one.
+places that still name the old one. A pull request with a new version, or a changed
+Dockerfile, gets the same build without the push. After a release, start
+`driver-backend-published`, which installs what users get.
 
 ## Chart
 

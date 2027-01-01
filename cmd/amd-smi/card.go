@@ -40,7 +40,7 @@ func load(dir string) ([]*card, error) {
 	dirs, _ := filepath.Glob(filepath.Join(root, kfdNodes, "*"))
 	for _, d := range dirs {
 		if p := capture.ReadProps(filepath.Join(d, "properties")); p["simd_count"] > 0 {
-			nodes[int(p["drm_render_minor"])] = d
+			nodes[capture.Int(p["drm_render_minor"])] = d
 		}
 	}
 	cards := make([]*card, len(gpus))
@@ -49,11 +49,12 @@ func load(dir string) ([]*card, error) {
 		c := &card{GPU: g, root: root, slice: partitions[g.BDF], links: map[int]map[string]uint64{}}
 		partitions[g.BDF]++
 		if d, ok := nodes[g.RenderMinor]; ok {
-			c.node, _ = strconv.Atoi(filepath.Base(d))
+			node, _ := strconv.ParseUint(filepath.Base(d), 10, 31)
+			c.node = int(node)
 			files, _ := filepath.Glob(filepath.Join(d, "io_links/*/properties"))
 			for _, f := range files {
 				p := capture.ReadProps(f)
-				c.links[int(p["node_to"])] = p
+				c.links[capture.Int(p["node_to"])] = p
 			}
 		}
 		cards[i] = c

@@ -1,17 +1,20 @@
 # Publishes the versions in scripts/release.env. Started by hand, from main.
+# A pull request that changes the build gets the same build without the push.
 name: release-images
 on:
   workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/release-images.yaml, scripts/build-images.sh, scripts/release.env, "**/Dockerfile"]
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -29,10 +32,12 @@ jobs:
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64
+      - run: docker buildx create --use
       - name: Log in to the registry
+        if: github.event_name == 'workflow_dispatch'
         run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
         env:
           TOKEN: ${{ github.token }}
-      - run: scripts/build-images.sh --push
+      - run: scripts/build-images.sh ${{ github.event_name == 'workflow_dispatch' && '--push' || '' }}
         env:
           CONTAINER_RUNTIME: podman

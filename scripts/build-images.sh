@@ -7,9 +7,10 @@
 # --push never replaces a tag: it checks every tag first and publishes only
 # after all builds have succeeded.
 #
-#   CONTAINER_RUNTIME  podman (default when installed) or docker. Publishing
-#                      needs podman, which keeps both architectures in one tag,
-#                      and skopeo, which asks the registry about tags.
+#   CONTAINER_RUNTIME  podman (default when installed) or docker. Docker builds
+#                      either way. Publishing needs podman, which keeps both
+#                      architectures in one tag, and skopeo, which asks the
+#                      registry about tags.
 #   ARCHES             default "amd64 arm64" with podman, this machine's with docker
 #   IMAGE_REGISTRY     default ghcr.io/mesutoezdil
 #   REGISTRY_AUTHFILE  registry credentials for podman and helm
@@ -82,7 +83,16 @@ image() {
     shift 2
     echo "==> $ref ($arch)"
     if [ "$runtime" = podman ]; then
-        podman build --platform "linux/$arch" --manifest "$ref" "$@"
+        # Podman 4.9 mixes the platforms up when a Dockerfile names two.
+        local archive=$WORK/$arch.tar machine
+        docker buildx build --platform "linux/$arch" --provenance=false --output "type=oci,dest=$archive" "$@"
+        machine=$(podman run --rm --platform "linux/$arch" --entrypoint uname "oci-archive:$archive" -m)
+        case $arch-$machine in
+            amd64-x86_64 | arm64-aarch64) ;;
+            *) die "$ref for $arch has programs for $machine" ;;
+        esac
+        podman manifest add "$ref" "oci-archive:$archive"
+        rm "$archive"
     else
         # Attestations would turn the tag into an index kind cannot load.
         docker buildx build --platform "linux/$arch" --provenance=false --load --tag "$ref" "$@"
@@ -151,8 +161,9 @@ for part in ${todo[@]+"${todo[@]}"}; do
         continue
     fi
     # A manifest list left by an earlier build would keep its old entries.
-    if [ "$runtime" = podman ] && podman manifest exists "$(ref "$part")"; then
-        podman manifest rm "$(ref "$part")"
+    if [ "$runtime" = podman ]; then
+        ! podman manifest exists "$(ref "$part")" || podman manifest rm "$(ref "$part")"
+        podman manifest create "$(ref "$part")"
     fi
     for arch in $arches; do build "$part" "$arch"; done
 done

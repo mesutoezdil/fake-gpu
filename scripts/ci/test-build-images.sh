@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # build-images.sh --push must never replace a published tag, and must not
 # publish anything before every tag is known to be free. Runs against stand-ins
-# for podman, skopeo and helm.
+# for docker, podman, skopeo and helm.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 source "$ROOT/test/lib/common.sh"
@@ -11,7 +11,16 @@ trap 'rm -rf "$WORK"' EXIT
 cat > "$WORK/podman" <<'STUB'
 #!/usr/bin/env bash
 echo "podman $*" >> "$CALLS"
-[ "$1 $2" != 'manifest exists' ]
+case $* in
+    'manifest exists'*) exit 1 ;;
+    *run*arm64*) echo "${ARM_MACHINE:-aarch64}" ;;
+    *run*) echo x86_64 ;;
+esac
+STUB
+cat > "$WORK/docker" <<'STUB'
+#!/usr/bin/env bash
+echo "docker $*" >> "$CALLS"
+for arg; do case $arg in type=oci,dest=*) : > "${arg#type=oci,dest=}" ;; esac; done
 STUB
 cat > "$WORK/skopeo" <<'STUB'
 #!/usr/bin/env bash
@@ -24,7 +33,7 @@ cat > "$WORK/helm" <<'STUB'
 #!/bin/sh
 echo "helm $*" >> "$CALLS"
 STUB
-chmod +x "$WORK/podman" "$WORK/skopeo" "$WORK/helm"
+chmod +x "$WORK/podman" "$WORK/docker" "$WORK/skopeo" "$WORK/helm"
 export PATH="$WORK:$PATH" CALLS="$WORK/calls" CONTAINER_RUNTIME=podman
 
 # release TAKEN ANSWER PART...: TAKEN is a published tag, ANSWER what the
@@ -36,11 +45,15 @@ release() {
 changed_nothing() { ! grep -Eq 'build|push' "$CALLS"; }
 
 release none 'manifest unknown' mock driver || fail 'a new version was refused' "$(cat "$WORK/out")"
-[ "$(grep -c '^podman build' "$CALLS")" = 4 ] || fail 'expected two images for two architectures' "$(cat "$CALLS")"
+[ "$(grep -c '^docker buildx build' "$CALLS")" = 4 ] || fail 'expected two images for two architectures' "$(cat "$CALLS")"
 [ "$(grep -c '^podman manifest push' "$CALLS")" = 2 ] || fail 'expected two pushes' "$(cat "$CALLS")"
-[ "$(grep -n '^podman build' "$CALLS" | tail -1 | cut -d: -f1)" -lt \
+[ "$(grep -n '^docker buildx build' "$CALLS" | tail -1 | cut -d: -f1)" -lt \
     "$(grep -n 'manifest push' "$CALLS" | head -1 | cut -d: -f1)" ] || fail 'pushed before all builds were done' "$(cat "$CALLS")"
 pass 'a new version is built, then pushed'
+
+if ARM_MACHINE=x86_64 release none 'manifest unknown' mock; then fail 'an arm64 image with x86 programs was accepted'; fi
+if grep -q 'manifest push' "$CALLS"; then fail 'pushed an image of the wrong architecture' "$(cat "$CALLS")"; fi
+pass 'an image with programs for another architecture stops the release'
 
 if release fake-gpu-driver: 'manifest unknown' mock driver; then fail 'a published tag was replaced' "$(cat "$CALLS")"; fi
 changed_nothing || fail 'built or pushed next to a published tag' "$(cat "$CALLS")"
