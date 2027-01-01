@@ -1,10 +1,5 @@
 package main
 
-import (
-	"strconv"
-	"strings"
-)
-
 // computeProfile is a compute partition mode of a card with the given XCC
 // count, as the amdgpu driver accepts it (__aqua_vanjaram_is_valid_mode) and
 // as pkg/mocksmi lists it in amdsmi_get_gpu_accelerator_partition_profile_config.
@@ -58,12 +53,4 @@ func memoryCaps(mode string, device, target uint32) string {
 		return "NPS1,NPS2,NPS4"
 	}
 	return "NPS1,NPS4"
-}
-
-func idList(n int) string {
-	ids := make([]string, n)
-	for i := range ids {
-		ids[i] = strconv.Itoa(i)
-	}
-	return strings.Join(ids, ",")
 }

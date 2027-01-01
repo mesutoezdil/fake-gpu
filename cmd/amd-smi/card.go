@@ -71,7 +71,7 @@ func unusable(cards []*card, named bool) error {
 			return failf(-1, "Unable to read the state of GPU %d: %v", c.Index, c.bad)
 		}
 		if named && c.Status == fleet.Crashed {
-			return failf(-3, "Can not find a device: GPU '%d' has crashed and is not responding", c.Index)
+			return failf(-3, "Can not find a device: GPU '%d'", c.Index)
 		}
 	}
 	return nil
