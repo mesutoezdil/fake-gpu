@@ -1,6 +1,6 @@
 # DRA
 
-The chart installs AMD's DRA driver v1.0.0. The driver reads the mock sysfs,
+The chart installs AMD's DRA driver v1.0.1. The driver reads the mock sysfs,
 publishes the cards of a node in a ResourceSlice, and hands a pod the device
 nodes of the card its claim was given. You need a cluster from the
 [quick start](../getting-started.md) or the [install guide](install.md), with
@@ -111,7 +111,7 @@ For two containers on one card, see
 
 ## A broken card stays on offer
 
-AMD's driver v1.0.0 looks at the cards once, when it starts. A crashed or faulty
+AMD's driver v1.0.1 looks at the cards once, when it starts. A crashed or faulty
 card stays in the ResourceSlice and can still be claimed. A pod that gets a
 crashed one hangs in `ContainerCreating` with the event
 `FailedPrepareDynamicResources`, because the device nodes are gone. Restart the
@@ -146,7 +146,7 @@ cert-manager without any restart.
 ## The driver image
 
 The chart's default is a small image around AMD's released driver binary. AMD's
-own image is `docker.io/rocm/k8s-gpu-dra-driver:v1.0.0`. It exists for amd64
+own image is `docker.io/rocm/k8s-gpu-dra-driver:v1.0.1`. It exists for amd64
 only, and the quick start uses it so that there is one image less to build.
 
 The chart mounts `/var/lib/fake-gpu/sys` where the driver expects `/sys`. To

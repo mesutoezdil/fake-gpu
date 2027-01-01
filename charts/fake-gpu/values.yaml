@@ -72,7 +72,7 @@ dra:
   mockSysPath: /var/lib/fake-gpu/sys
   image:
     repository: ghcr.io/mesutoezdil/amd-gpu-dra-driver
-    tag: v1.0.0-fake.1
+    tag: v1.0.1-fake.1
     pullPolicy: IfNotPresent
   kubeletPlugin:
     nodeSelector: {}
