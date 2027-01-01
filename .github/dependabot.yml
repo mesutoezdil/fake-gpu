@@ -24,6 +24,11 @@ updates:
       - /deploy/kind-node
       - /deploy/metrics-exporter
       - /examples/hip-cpu
+    # The exporter stays at v1.5.2, see deploy/metrics-exporter/UPSTREAM.md.
+    ignore:
+      - dependency-name: rocm/device-metrics-exporter
+      - dependency-name: "*gcc"
+        update-types: ["version-update:semver-major"]
     schedule:
       interval: weekly
     groups:
