@@ -17,8 +17,9 @@ import e2e
 NS = 'fake-gpu-driver'
 STATE = '/var/lib/fake-gpu'
 IMAGE = os.environ.get('DRIVER_IMAGE', 'local/fake-gpu-driver:test')
-# Compute units and bytes of memory of an MI300X, whole and halved.
-CARD = {'SPX': (304, 192 << 30), 'DPX': (152, 96 << 30)}[os.environ.get('PARTITION_MODE', 'SPX')]
+# Compute units and bytes of memory of an MI300X. libdrm reports the whole card
+# on a partition node too, as the real driver does.
+CARD = (304, 192 << 30)
 k = e2e.Kubectl(namespace=NS)
 
 

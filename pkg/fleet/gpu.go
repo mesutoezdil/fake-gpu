@@ -23,6 +23,9 @@ const (
 type GPU struct {
 	DeviceID        uint32 `json:"-"`
 	ComputeUnits    uint32 `json:"-"`
+	CardCUs         uint32 `json:"-"` // of the whole card, which libdrm reports on every partition
+	CardVRAMMB      int    `json:"-"`
+	CardXCCs        uint32 `json:"-"`
 	GFXTarget       uint32 `json:"-"`
 	RenderMinor     int    `json:"-"`
 	GFXMaxMHz       uint32 `json:"-"`
@@ -86,9 +89,18 @@ func FromProfile(p *profile.Profile, slug string) []GPU {
 	gpus := make([]GPU, len(p.Devices))
 	for i, d := range p.Devices {
 		unique, _ := profile.ParseID(d.UniqueID) // 0 is "none"; the renderer rejects a malformed one
+		parts := 0                               // the partitions of this card share its address
+		for _, o := range p.Devices {
+			if o.BDF == d.BDF {
+				parts++
+			}
+		}
 		gpus[i] = GPU{
 			DeviceID:        c.Device,
 			ComputeUnits:    c.Compute.CUs,
+			CardCUs:         c.Compute.CUs * uint32(parts),
+			CardVRAMMB:      int(c.Memory.VRAM/mib) * parts,
+			CardXCCs:        c.Compute.XCCs * uint32(parts),
 			GFXTarget:       c.GFXTarget,
 			RenderMinor:     d.RenderMinor,
 			GFXMaxMHz:       c.Clocks.GFXMax,

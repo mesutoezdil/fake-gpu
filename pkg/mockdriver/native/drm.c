@@ -27,8 +27,8 @@ struct amdgpu_device {
 
 struct gpu {
   char name[256];
-  uint32_t device_id, compute_units;
-  uint64_t vram, used; // bytes
+  uint32_t device_id, compute_units; // of the whole card, see load
+  uint64_t vram, used;               // bytes
 };
 
 static FILE *open_state(const char *file) {
@@ -41,7 +41,7 @@ static FILE *open_state(const char *file) {
 // load fills g, or fails with ENODEV for a GPU that is absent or has a fatal
 // fault, and EIO for a snapshot it cannot parse.
 static int load(int index, struct gpu *g) {
-  char file[32], row[6][256], status[32];
+  char file[32], row[6][256], line[256], status[32];
   snprintf(file, sizeof(file), "smi/gpu%d", index);
   FILE *f = open_state(file);
   if (!f)
@@ -49,6 +49,13 @@ static int load(int index, struct gpu *g) {
   int rows = 0;
   while (rows < 6 && fgets(row[rows], sizeof(row[rows]), f))
     rows++;
+  // The rows hold this partition. Like the real driver, libdrm answers with
+  // the whole card on every partition node, which the key lines give.
+  unsigned long long card_vram = 0, card_cus = 0;
+  while (fgets(line, sizeof(line), f)) {
+    sscanf(line, "card_cus %llu", &card_cus);
+    sscanf(line, "card_vram %llu", &card_vram);
+  }
   fclose(f);
 
   unsigned long long used, total, uncorrectable;
@@ -61,6 +68,10 @@ static int load(int index, struct gpu *g) {
     return -ENODEV;
   row[1][strcspn(row[1], "\n")] = 0;
   strcpy(g->name, row[1]);
+  if (card_cus && card_cus <= UINT32_MAX)
+    g->compute_units = (uint32_t)card_cus;
+  if (card_vram > total && card_vram <= UINT64_MAX >> 20)
+    total = card_vram;
   g->vram = (uint64_t)total << 20;
   g->used = (uint64_t)used << 20;
   return 0;

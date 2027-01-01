@@ -9,6 +9,9 @@ gfx_min 500
 mem_min 900
 subsystem 1002 74a2
 other_vram 150
+card_cus 304
+card_vram 196608
+card_xcc 8
 pcie_gen 4
 pcie_max_gen 4
 pcie_width 16

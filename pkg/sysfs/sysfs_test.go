@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -944,5 +945,27 @@ func TestValidationClampingAndHostSwitch(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(host, "dri/renderD120")); err != nil {
 		t.Fatal("unrelated host renderD120 was removed")
+	}
+}
+
+// A card whose root complex has numa_node -1 gets one CPU node and -1 in sysfs.
+func TestNoNUMAAffinity(t *testing.T) {
+	p := *catalog(t).Profiles["mi300a"]
+	roots := slices.Clone(p.Topology.RootComplexes)
+	for i := range roots {
+		roots[i].NUMA = -1
+	}
+	p.Topology.RootComplexes = roots
+	_, read := rendered(t, &p)
+	for _, d := range p.Devices {
+		if read("sys/bus/pci/devices/"+d.BDF+"/numa_node") != "-1\n" {
+			t.Fatalf("%s: numa_node not -1", d.BDF)
+		}
+		if up := props(read(fmt.Sprintf("%s/io_links/0/properties", node(1+d.Index)))); up["node_to"] != "0" {
+			t.Fatalf("%s: link to CPU node %s, want 0", d.BDF, up["node_to"])
+		}
+	}
+	if got := props(read(node(1) + "/properties"))["simd_count"]; got == "0" {
+		t.Fatal("node 1 is a CPU, want the first GPU")
 	}
 }
