@@ -26,9 +26,10 @@ struct amdgpu_device {
 };
 
 struct gpu {
-  char name[256];
+  char name[256], bdf[256];
   uint32_t device_id, compute_units;
   uint64_t vram, used; // bytes
+  int failed;
 };
 
 static FILE *open_state(const char *file) {
@@ -38,9 +39,9 @@ static FILE *open_state(const char *file) {
   return n < (int)sizeof(path) ? fopen(path, "re") : NULL;
 }
 
-// load fills g, or fails with ENODEV for a GPU that is absent or has a fatal
-// fault, and EIO for a snapshot it cannot parse.
-static int load(int index, struct gpu *g) {
+// read_snapshot fills g, or fails with ENODEV for a GPU that is absent and EIO
+// for a snapshot it cannot parse.
+static int read_snapshot(int index, struct gpu *g) {
   char file[32], row[6][256], status[32];
   snprintf(file, sizeof(file), "smi/gpu%d", index);
   FILE *f = open_state(file);
@@ -57,12 +58,32 @@ static int load(int index, struct gpu *g) {
       total > UINT64_MAX >> 20 || used > total)
     return -EIO;
   // The same rule as ras/fatal_error in the agent's sysfs tree.
-  if (!strcmp(status, "crashed") || uncorrectable)
-    return -ENODEV;
+  g->failed = !strcmp(status, "crashed") || uncorrectable;
   row[1][strcspn(row[1], "\n")] = 0;
   strcpy(g->name, row[1]);
+  strcpy(g->bdf, row[3]);
   g->vram = (uint64_t)total << 20;
   g->used = (uint64_t)used << 20;
+  return 0;
+}
+
+// load fills g with the whole card, also when index is one partition of it:
+// amdgpu sends the ioctls of every partition node to the card's own device.
+// It fails like read_snapshot, and with ENODEV after a fatal fault.
+static int load(int index, struct gpu *g) {
+  int err = read_snapshot(index, g);
+  if (err || g->failed)
+    return err ? err : -ENODEV;
+  struct gpu other;
+  for (int i = 0; i < MAX_GPUS && (err = read_snapshot(i, &other)) != -ENODEV; i++) {
+    if (err)
+      return err;
+    if (i == index || strcmp(other.bdf, g->bdf))
+      continue;
+    g->compute_units += other.compute_units;
+    g->vram += other.vram;
+    g->used += other.used;
+  }
   return 0;
 }
 

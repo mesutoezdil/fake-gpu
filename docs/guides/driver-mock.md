@@ -62,6 +62,9 @@ plugin](hip.md#in-a-pod) is on. Otherwise mount `/var/lib/fake-gpu` and set
   container restarts with a new set.
 - On a crashed card or one with an ECC error, libdrm fails to initialize with
   `ENODEV`. The other cards are not affected.
+- In [DPX](partition-allocation.md) either half of a card answers with the compute
+  units and memory of the whole card, as amdgpu does. The split sizes are in KFD
+  and AMD SMI.
 - A DRM node of the host that has the number of a mock card is covered while the
   agent runs, not deleted.
 
