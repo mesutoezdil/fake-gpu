@@ -36,6 +36,19 @@ platforms and none was loaded. Load the images you built without it.
 | `additional properties ... not allowed` | A key is misspelt or in the wrong place |
 | Message about `dra.mockSysPath` or `nodeSelector` | Two settings must agree, see [Settings](guides/install.md#settings) |
 
+### The agent crash-loops with `belongs to a real device`
+
+```bash
+kubectl -n fake-gpu logs ds/fake-gpu -c node-agent
+```
+
+`/dev/dri/renderD128 belongs to a real device` means that the node has a GPU or
+display adapter whose device nodes the mock needs too. kind on Docker Desktop
+or OrbStack is the common case, and any Linux host with a display adapter.
+Install, or upgrade, with `--set keepRealNodes=true` so that the agent keeps
+that node and goes on, as long as no pod asks for the real device. See
+[install](guides/install.md#kind-on-a-machine-with-a-display-adapter).
+
 ### kind fails before any pod starts
 
 Kubernetes 1.37 needs kind v0.33 or newer. A port that is taken shows as `port is

@@ -2,8 +2,9 @@
 A web server with one replica, its settings from a ConfigMap and scratch space
 for its data: Deployment and Service of Prometheus and of Grafana.
 Takes a dict: name, namespace, user, port, ready (path of the probe), values
-(image and resources), config (a volume), configPath, dataPath, stamp (what a
-restart depends on), and optionally args, env, nodePort and secrets (imagePullSecrets).
+(image and resources), tags (labels), config (a volume), configPath, dataPath,
+stamp (what a restart depends on), and optionally args, env, nodePort, secrets
+(imagePullSecrets) and nodeSelector and tolerations.
 */}}
 {{- define "fake-gpu.web" -}}
 apiVersion: apps/v1
@@ -11,14 +12,18 @@ kind: Deployment
 metadata:
   name: {{ .name }}
   namespace: {{ .namespace }}
+  labels: {{- .tags | nindent 4 }}
 spec:
   selector: {matchLabels: {app.kubernetes.io/name: {{ .name }}}}
   template:
     metadata:
-      labels: {app.kubernetes.io/name: {{ .name }}}
+      labels:
+        app.kubernetes.io/name: {{ .name }}
+        {{- .tags | nindent 8 }}
       annotations: {checksum/config: {{ sha256sum .stamp }}}
     spec:
       automountServiceAccountToken: false
+      {{- include "fake-gpu.placementOf" . | nindent 6 }}
       {{- with .secrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -26,6 +31,7 @@ spec:
       containers:
         - name: server
           image: {{ .values.image }}
+          securityContext: {{- include "fake-gpu.hardened" . | nindent 12 }}
           {{- with .args }}
           args: {{- toYaml . | nindent 12 }}
           {{- end }}
@@ -48,6 +54,7 @@ kind: Service
 metadata:
   name: {{ .name }}
   namespace: {{ .namespace }}
+  labels: {{- .tags | nindent 4 }}
 spec:
   type: {{ ternary "NodePort" "ClusterIP" (hasKey . "nodePort") }}
   selector: {app.kubernetes.io/name: {{ .name }}}

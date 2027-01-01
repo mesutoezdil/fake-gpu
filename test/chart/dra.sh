@@ -27,11 +27,14 @@ render moved --set mockRootDir=/srv/mock,dra.mockSysPath=/srv/mock/sys \
 pass "driver and agent cannot be configured apart"
 
 render install
-lacks "$OUT/install" 'dra-restart'
-render upgrade --is-upgrade
-has "$OUT/upgrade" 'helm.sh/hook: post-upgrade'
-has "$OUT/upgrade" 'args: [rollout, restart, daemonset/fake-gpu-dra-kubeletplugin]'
+# A rollback runs the hooks of the revision it goes back to, the install included.
+has "$OUT/install" 'helm.sh/hook: post-upgrade,post-rollback'
 has "$OUT/install" 'name: fake-gpu-dra-kubeletplugin'
+hook_stamp() { grep -o 'fake-gpu.amd.com/config.*' "$OUT/$1" | head -1; }
+render hook --show-only templates/dra-restart.yaml
+has "$OUT/hook" 'args: [patch, daemonset/fake-gpu-dra-kubeletplugin, --type=merge'
+render hook_moved --show-only templates/dra-restart.yaml --set gpu.profile=mi250x
+[ "$(hook_stamp hook)" != "$(hook_stamp hook_moved)" ] || fail "the driver is not stamped with the GPU configuration"
 render upgrade --is-upgrade --set dra.enabled=false
 lacks "$OUT/upgrade" 'dra-restart'
-pass "an upgrade restarts the driver so that it finds the new GPUs"
+pass "upgrades and rollbacks stamp the driver so that it finds the new GPUs"

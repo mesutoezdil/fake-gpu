@@ -1,8 +1,10 @@
 {{- with .Values.monitoring }}
+{{- $mon := . }}
 {{- if .enabled }}
 {{- $ns := $.Release.Namespace }}
 {{- $base := include "fake-gpu.fullname" $ }}
 {{- $prometheus := printf "%s-prometheus" $base }}
+{{- $tags := include "fake-gpu.tags" $ }}
 {{- $scrape := tpl ($.Files.Get "files/prometheus.yml") $ }}
 # Prometheus asks DNS for its targets. A headless Service answers with the pod
 # on every node.
@@ -14,6 +16,7 @@ kind: Service
 metadata:
   name: {{ $base }}-{{ $name }}-headless
   namespace: {{ $ns }}
+  labels: {{- $tags | nindent 4 }}
 spec:
   clusterIP: None
   selector: {{- index $of 0 | nindent 4 }}
@@ -25,10 +28,11 @@ kind: ConfigMap
 metadata:
   name: {{ $prometheus }}
   namespace: {{ $ns }}
+  labels: {{- $tags | nindent 4 }}
 data:
   prometheus.yml: {{ toJson $scrape }}
 ---
-{{ include "fake-gpu.web" (dict "name" $prometheus "namespace" $ns "values" .prometheus "secrets" $.Values.imagePullSecrets "stamp" $scrape
+{{ include "fake-gpu.web" (dict "name" $prometheus "namespace" $ns "values" .prometheus "secrets" $.Values.imagePullSecrets "tags" $tags "nodeSelector" $mon.nodeSelector "tolerations" $mon.tolerations "stamp" $scrape
     "user" 65534 "port" 9090 "ready" "/-/ready"
     "config" (dict "name" $prometheus) "configPath" "/etc/prometheus" "dataPath" "/prometheus"
     "args" (list "--config.file=/etc/prometheus/prometheus.yml" "--storage.tsdb.path=/prometheus" "--storage.tsdb.retention.time=24h")) }}
@@ -45,6 +49,7 @@ kind: Secret
 metadata:
   name: {{ $grafana }}
   namespace: {{ $ns }}
+  labels: {{- $tags | nindent 4 }}
 stringData:
   password: {{ .adminPassword | quote }}
 ---
@@ -53,12 +58,13 @@ kind: ConfigMap
 metadata:
   name: {{ $grafana }}
   namespace: {{ $ns }}
+  labels: {{- $tags | nindent 4 }}
 data:
   source: {{ dict "apiVersion" 1 "datasources" (list $source) | toJson | quote }}
   folder: {{ dict "apiVersion" 1 "providers" (list $folder) | toJson | quote }}
   board: {{ toJson $board }}
 ---
-{{ include "fake-gpu.web" (dict "name" $grafana "namespace" $ns "values" . "secrets" $.Values.imagePullSecrets "stamp" (print $board .adminPassword)
+{{ include "fake-gpu.web" (dict "name" $grafana "namespace" $ns "values" . "secrets" $.Values.imagePullSecrets "tags" $tags "nodeSelector" $mon.nodeSelector "tolerations" $mon.tolerations "stamp" (print $board .adminPassword)
     "user" 472 "port" 3000 "nodePort" .nodePort "ready" "/api/health"
     "config" (dict "name" $grafana "items" (list
       (dict "key" "source" "path" "datasources/prometheus.yaml")

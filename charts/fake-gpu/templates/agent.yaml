@@ -34,6 +34,9 @@ spec:
         {{- include "fake-gpu.selector" . | nindent 8 }}
         fake-gpu.amd.com/config: {{ $hash | quote }}
     spec:
+      {{- with .Values.agent.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
       {{- include "fake-gpu.placement" . | nindent 6 }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets: {{- toYaml . | nindent 8 }}
@@ -53,6 +56,9 @@ spec:
             - --device-backend=cuse
             - --cuse-host-dev=/host-dev
             {{- end }}
+            {{- with .Values.agent.leaseTTL }}
+            - --lease-ttl={{ . }}
+            {{- end }}
             {{- if .Values.keepRealNodes }}
             - --keep-real-nodes
             {{- end }}
@@ -66,6 +72,12 @@ spec:
           readinessProbe:
             httpGet: {path: /healthz, port: api}
             periodSeconds: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: api}
+            {{- toYaml .Values.agent.livenessProbe | nindent 12 }}
+          {{- with .Values.agent.resources }}
+          resources: {{- toYaml . | nindent 12 }}
+          {{- end }}
           # mknod in the node's /dev.
           securityContext:
             privileged: true
@@ -84,8 +96,10 @@ spec:
             - --overlay-host={{ $root }}
             - --overlay-mount=/opt/fake-gpu
             - --release-namespace={{ .Release.Namespace }}
-          securityContext:
-            privileged: true
+          {{- with .Values.nri.resources }}
+          resources: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext: {{- include "fake-gpu.hardened" . | nindent 12 }}
           volumeMounts:
             - name: nri
               mountPath: /var/run/nri
@@ -127,6 +141,7 @@ kind: Service
 metadata:
   name: {{ $name }}-agent-{{ $hash }}
   namespace: {{ .Release.Namespace }}
+  labels: {{- include "fake-gpu.labels" . | nindent 4 }}
 spec:
   internalTrafficPolicy: Local
   selector:

@@ -15,6 +15,12 @@ app.kubernetes.io/version: {{ .Chart.AppVersion }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
+{{/* For resources whose own app.kubernetes.io/name is not the chart's. */}}
+{{- define "fake-gpu.tags" -}}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
 {{- define "fake-gpu.partition" -}}
 {{ .Values.gpu.partition | default "SPX" }}
 {{- end }}
@@ -50,10 +56,21 @@ agent's own image does the waiting, as the node has it already.
 {{- end }}
 
 {{- define "fake-gpu.placement" -}}
-{{- with .Values.nodeSelector }}
+{{- include "fake-gpu.placementOf" .Values }}
+{{- end }}
+
+{{- define "fake-gpu.hardened" -}}
+allowPrivilegeEscalation: false
+capabilities: {drop: [ALL]}
+seccompProfile: {type: RuntimeDefault}
+{{- end }}
+
+{{/* Takes a dict with nodeSelector and tolerations. */}}
+{{- define "fake-gpu.placementOf" -}}
+{{- with .nodeSelector }}
 nodeSelector: {{- toYaml . | nindent 2 }}
 {{- end }}
-{{- with .Values.tolerations }}
+{{- with .tolerations }}
 tolerations: {{- toYaml . | nindent 2 }}
 {{- end }}
 {{- end }}

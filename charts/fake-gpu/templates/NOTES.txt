@@ -27,6 +27,19 @@ http://localhost:8080 unless you changed it. It has no login.
 Grafana: node port {{ .Values.monitoring.grafana.nodePort }}, mapped to http://localhost:3000, user admin.
 {{- end }}
 
+{{- if not .Values.keepRealNodes }}
+
+If the agent pod crash-loops with "belongs to a real device", the node has a
+real GPU or display adapter that owns /dev/kfd or a node in /dev/dri. That is
+the case for kind on Docker Desktop and OrbStack. Install with
+--set keepRealNodes=true to keep that node and go on, if no pod asks for it.
+{{- end }}
+{{- if .Values.cleanup.enabled }}
+
+helm uninstall removes the state on the nodes and the ResourceSlices with a
+hook. Device plugin files in the kubelet's directory stay, see the install guide.
+{{- end }}
+
 To switch cards, delete the pods that hold a GPU, then run
 
   helm upgrade {{ .Release.Name }} CHART -n {{ $ns }} --reuse-values --set gpu.profile=mi250x
