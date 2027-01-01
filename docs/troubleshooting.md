@@ -112,7 +112,7 @@ If this lists the cards, look at the targets of Prometheus on
 
 ### A fault does not appear in the exporter
 
-Retired pages and xGMI have no metric in AMD's exporter v1.5.4. The table in
+Retired pages and xGMI have no metric in AMD's exporter v1.5.2. The table in
 [Faults](guides/faults.md#what-each-fault-changes) names the metric for each
 fault.
 
