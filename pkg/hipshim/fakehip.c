@@ -198,7 +198,7 @@ static int read_card(int card, gpu_t *g) {
   size_t total = 0, other = 0;
   char line[256];
   int offset = 0;
-  int ok = fgets(line, sizeof(line), f) && sscanf(line, "%*s %*s %*s %*s %*s %n", &offset) == 0 &&
+  int ok = fgets(line, sizeof(line), f) && sscanf(line, "%*s %*s %*s %*s %*s %n", &offset) >= 0 &&
            offset > 0 && number(line + offset, SIZE_MAX >> 20, &total) &&
            fscanf(f, "%127[^\n]", g->name) == 1;
   if (!ok) {

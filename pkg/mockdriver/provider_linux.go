@@ -217,7 +217,7 @@ func (p *Provider) gpu(index int) ([]*endpoint, error) {
 // one gets a major from the kernel; the others join it.
 func (p *Provider) start(minor uint32, path string) error {
 	name := fmt.Sprintf("%s-%d", p.prefix, minor)
-	cmd := exec.Command(p.helper, name, strconv.Itoa(int(p.major)), strconv.Itoa(int(minor)))
+	cmd := exec.Command(p.helper, name, strconv.FormatUint(uint64(p.major), 10), strconv.FormatUint(uint64(minor), 10))
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
 		return err
