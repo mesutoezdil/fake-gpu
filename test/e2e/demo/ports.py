@@ -50,10 +50,10 @@ def answers(url):
     except urllib.error.HTTPError:
         return True
     except urllib.error.URLError as error:
-        if isinstance(error.reason, ConnectionRefusedError):
+        if isinstance(error.reason, (ConnectionRefusedError, ConnectionResetError)):
             return False
         raise
-    except ConnectionRefusedError:
+    except (ConnectionRefusedError, ConnectionResetError):
         return False
     return True
 
