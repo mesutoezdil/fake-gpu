@@ -1,0 +1,22 @@
+# amd-smi and rocm-smi in a pod that holds one GPU, device plugin. They see only
+# the card the pod was given. Needs nri.enabled=true, which mounts them at
+# /opt/fake-gpu/driver/usr/bin and puts that directory at the end of PATH. Any
+# image works, the tools are static. For DRA, replace limits with the claim of
+# dra-claim.yaml.
+#
+#   helm upgrade fake-gpu charts/fake-gpu -n fake-gpu --reuse-values --set nri.enabled=true --wait
+#   kubectl apply -f deploy/workloads/amd-smi.yaml
+#   kubectl exec amd-smi -- amd-smi list
+apiVersion: v1
+kind: Pod
+metadata:
+  name: amd-smi
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 1
+  containers:
+    - name: app
+      image: public.ecr.aws/docker/library/busybox:1.37.0
+      command: [sleep, infinity]
+      resources:
+        limits: {amd.com/gpu: 1}

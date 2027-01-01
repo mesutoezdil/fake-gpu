@@ -110,13 +110,22 @@ As with ROCm, the program sees only the cards whose render nodes are in the
 container's `/dev/dri`, numbered from 0. Which card of the node that is shows in
 `amd-smi process` on the agent.
 
+`amd-smi` and `rocm-smi` are in the pod as well, whatever the image, and show the
+same cards. They keep the node's numbers, so a pod that has only `renderD130`
+lists GPU 2:
+
+```bash
+kubectl exec hip -- amd-smi list
+```
+
 The images must use glibc; Alpine images cannot load the library.
 
 What the NRI plugin adds to a container:
 
-- `/opt/fake-gpu` with the libraries and the state of the cards, read-only except
-  for its `hip` directory.
-- `LD_LIBRARY_PATH`, `FAKE_GPU_STATE_DIR` and `FAKE_GPU=1`.
+- `/opt/fake-gpu` with the libraries, `amd-smi`, `rocm-smi` and the state of the
+  cards, read-only except for its `hip` directory.
+- `LD_LIBRARY_PATH`, `FAKE_GPU_STATE_DIR` and `FAKE_GPU=1`, and
+  `/opt/fake-gpu/driver/usr/bin` at the end of `PATH`.
 
 The annotation `fake-gpu.amd.com/inject: "false"` keeps a pod out of it.
 `fake-gpu.amd.com/devices: "true"` does the opposite: a pod without an
