@@ -214,7 +214,7 @@ static size_t allocated(int gpu) {
 
 // kfd_node fills in what the KFD topology says about a card.
 static void kfd_node(gpu_t *g) {
-  for (int node = 0; node <= MAX_GPUS; node++) {
+  for (int node = 0;; node++) { // CPU nodes come first, one per NUMA node
     char path[512], key[64], value[64];
     unsigned long long unique_id = 0;
     int minor = 0, lds = 0, wave = 0;

@@ -17,23 +17,23 @@ const MaxBadPages = 1024
 // device returns the rendered device behind a GPU of the API. Entries of the
 // console's virtual partition modes that are not one of the profile's own
 // devices have none: they are display state and touch nothing here.
-func (t *Tree) device(g *fleet.GPU) (pos int, d profile.Device, ok bool) {
+func (t *Tree) device(g *fleet.GPU) (d profile.Device, ok bool) {
 	if g.Virtual() {
-		return 0, profile.Device{}, false
+		return profile.Device{}, false
 	}
-	for pos, d := range t.prof.Devices {
+	for _, d := range t.prof.Devices {
 		if d.Index == g.Index && d.BDF == g.BDF && d.Slice == g.Slice {
-			return pos, d, true
+			return d, true
 		}
 	}
-	return 0, profile.Device{}, false
+	return profile.Device{}, false
 }
 
 // SMI writes the AMD SMI snapshot of one GPU.
 func (t *Tree) SMI(g *fleet.GPU) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if _, _, ok := t.device(g); !ok {
+	if _, ok := t.device(g); !ok {
 		return nil
 	}
 	return smistate.Write(t.path("smi"), g)
@@ -44,7 +44,7 @@ func (t *Tree) SMI(g *fleet.GPU) error {
 func (t *Tree) Telemetry(g *fleet.GPU) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	_, d, ok := t.device(g)
+	d, ok := t.device(g)
 	if !ok {
 		return nil
 	}
@@ -90,7 +90,7 @@ func hotspot(edge int) int {
 func (t *Tree) Apply(g *fleet.GPU) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	pos, d, ok := t.device(g)
+	d, ok := t.device(g)
 	if !ok {
 		return nil
 	}
@@ -99,7 +99,7 @@ func (t *Tree) Apply(g *fleet.GPU) error {
 		return err
 	}
 
-	ras := node(pos+1) + "/ras"
+	ras := node(gpuAt(t.prof, d)) + "/ras"
 	fatal := "0"
 	if g.Status == fleet.Crashed || g.ECCErrors > 0 {
 		fatal = "1"
@@ -252,10 +252,10 @@ func (t *Tree) setXGMI(card profile.Device, down bool) error {
 			return err
 		}
 	}
-	for pos, d := range p.Devices {
+	for _, d := range p.Devices {
 		for i, peer := range peers(p, d) {
 			up := peer.BDF == d.BDF || !t.xgmiOff[d.Index] && !t.xgmiOff[peer.Index]
-			path := fmt.Sprintf("%s/io_links/%d/properties", node(pos+1), i+1)
+			path := fmt.Sprintf("%s/io_links/%d/properties", node(gpuAt(p, d)), i+1)
 			if err := writeFile(t.path(path), xgmiLink(p, d, peer, up)); err != nil {
 				return err
 			}

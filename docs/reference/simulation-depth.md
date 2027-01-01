@@ -5,7 +5,7 @@ fails when the surface breaks.
 
 | Surface | Simulated | Not simulated | Checked by |
 | --- | --- | --- | --- |
-| KFD topology | Node properties, memory banks, PCIe and xGMI `io_links`, link flags that follow xGMI faults | KFD ioctls, queues, process state | `go test ./pkg/sysfs`, `test/container/dra_discovery/run.sh` |
+| KFD topology | A CPU node per NUMA node, node properties, memory banks, PCIe and xGMI `io_links`, link flags that follow xGMI faults | KFD ioctls, queues, process state | `go test ./pkg/sysfs`, `test/container/dra_discovery/run.sh` |
 | Device nodes | `/dev/kfd`, card and render nodes with the real numbers | `open()`, unless the [CUSE image](../guides/driver-mock.md) is used; ioctls in either case | `test/e2e/profile/scheduling.py`, `test/e2e/driver/` |
 | PCI and DRM sysfs | IDs, NUMA node, root complex, product name, xGMI hive, memory, clocks, hwmon, RAS and retired pages, updated every second | Attributes that can be written, fan, voltage, firmware files, PCI resources | `TestTelemetry` in `pkg/sysfs` |
 | Allocation | AMD's device plugin and DRA driver on the mock tree, health through the device plugin, MI300X in DPX | Partition changes at run time as schedulable devices; health in the DRA driver, which has none | `test/e2e/profile/`, `test/e2e/dra/` |

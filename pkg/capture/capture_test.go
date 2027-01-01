@@ -231,6 +231,19 @@ func TestCaptureRefusesPartitionedCards(t *testing.T) {
 	}
 }
 
+// An MI300A reaches its CPU over xGMI as well, which is no link to a card.
+func TestCaptureCountsLinksToCards(t *testing.T) {
+	p, _, err := Capture(tree(t, map[string]string{
+		kfdNode + "0/properties":            "cpu_cores_count 24\nsimd_count 0\n",
+		kfdNode + "1/properties":            mi300x + "location_id 1280\nhive_id 7\n",
+		kfdNode + "1/io_links/0/properties": "type 11\nnode_to 0\nmax_bandwidth 819200\n",
+		kfdNode + "1/io_links/1/properties": "type 11\nnode_to 2\nmax_bandwidth 64000\n",
+	}), Options{})
+	if err != nil || p.XGMI.LinksPerGPU != 1 || p.XGMI.LinkGBps != 64 {
+		t.Fatalf("%+v, %v", p, err)
+	}
+}
+
 // People publish captures, so nothing that identifies the machine goes in
 // unasked.
 func TestCaptureHidesIDs(t *testing.T) {

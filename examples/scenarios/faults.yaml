@@ -22,16 +22,16 @@ steps:
     expect: {status: ecc_error, ecc_errors: ">= 1"}
     files:
       sys/class/drm/card0/device/ras/umc_err_count: "~ ue: 1"
-      sys/class/kfd/kfd/topology/nodes/1/ras/ecc_uncorrectable: ">= 1"
-      sys/class/kfd/kfd/topology/nodes/1/ras/fatal_error: "1"
+      sys/class/kfd/kfd/topology/nodes/{node}/ras/ecc_uncorrectable: ">= 1"
+      sys/class/kfd/kfd/topology/nodes/{node}/ras/fatal_error: "1"
 
   - at: 5s
     gpu: 0
     do: recover
     files:
       sys/class/drm/card0/device/ras/umc_err_count: "~ ue: 0"
-      sys/class/kfd/kfd/topology/nodes/1/ras/ecc_uncorrectable: "0"
-      sys/class/kfd/kfd/topology/nodes/1/ras/fatal_error: "0"
+      sys/class/kfd/kfd/topology/nodes/{node}/ras/ecc_uncorrectable: "0"
+      sys/class/kfd/kfd/topology/nodes/{node}/ras/fatal_error: "0"
 
   - at: 6s
     gpu: 0
@@ -40,7 +40,7 @@ steps:
     expect: {status: page_retired, retired_pages: "2"}
     files:
       sys/class/drm/card0/device/ras/gpu_vram_bad_pages: "lines 2"
-      sys/class/kfd/kfd/topology/nodes/1/ras/fatal_error: "0"
+      sys/class/kfd/kfd/topology/nodes/{node}/ras/fatal_error: "0"
 
   - at: 8s
     gpu: 0
@@ -54,15 +54,15 @@ steps:
     expect: {status: xgmi_link_down}
     files:
       sys/class/drm/card0/device/xgmi_error: "1"
-      sys/class/kfd/kfd/topology/nodes/1/io_links/1/properties: "~ flags 0"
-      sys/class/kfd/kfd/topology/nodes/1/io_links/0/properties: "~ flags 1"
+      sys/class/kfd/kfd/topology/nodes/{node}/io_links/1/properties: "~ flags 0"
+      sys/class/kfd/kfd/topology/nodes/{node}/io_links/0/properties: "~ flags 1"
 
   - at: 11s
     gpu: 0
     do: recover
     files:
       sys/class/drm/card0/device/xgmi_error: "0"
-      sys/class/kfd/kfd/topology/nodes/1/io_links/1/properties: "~ flags 1"
+      sys/class/kfd/kfd/topology/nodes/{node}/io_links/1/properties: "~ flags 1"
 
   - at: 12s
     gpu: 0

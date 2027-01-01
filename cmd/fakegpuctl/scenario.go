@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,7 +29,7 @@ type step struct {
 	Do     string            `yaml:"do"`     // an API action; empty for a pure check
 	Args   map[string]string `yaml:"args"`   // action options such as util or count
 	Expect map[string]string `yaml:"expect"` // field: "<op> value", e.g. temperature_c: ">= 80"
-	Files  map[string]string `yaml:"files"`  // path below the state directory: "<op> value", "~ text" or "lines N"
+	Files  map[string]string `yaml:"files"`  // path below the state directory, {node} is the GPU's KFD node: "<op> value", "~ text" or "lines N"
 	Within time.Duration     `yaml:"within"` // how long expect may take; default 30s
 	number int               // place in the file, from 1
 }
@@ -135,7 +137,7 @@ func await(client *http.Client, api string, st step) error {
 			}
 		}
 		for path, want := range st.Files {
-			if problem := fileHolds(path, want); problem != "" {
+			if problem := fileHolds(strings.ReplaceAll(path, "{node}", kfdNode(st.GPU)), want); problem != "" {
 				unmet = problem
 			}
 		}
@@ -187,15 +189,26 @@ func holds(got any, want string) (bool, error) {
 	return false, fmt.Errorf("%s needs a number, got %q", op, text)
 }
 
+func stateDir() string { return cmp.Or(os.Getenv("FAKE_GPU_STATE_DIR"), "/var/lib/fake-gpu") }
+
+// kfdNode is the number of a GPU's KFD node, which depends on how many CPU
+// nodes come first. The agent gives GPU N the gpu_id N+1. Without a match the
+// path stays wrong and the check says so.
+func kfdNode(gpu int) string {
+	nodes, _ := filepath.Glob(stateDir() + "/sys/class/kfd/kfd/topology/nodes/*")
+	for _, node := range nodes {
+		if id, _ := os.ReadFile(node + "/gpu_id"); strings.TrimSpace(string(id)) == strconv.Itoa(gpu+1) {
+			return filepath.Base(node)
+		}
+	}
+	return "{node}"
+}
+
 // fileHolds checks a file the agent rendered, such as a sysfs attribute. It
 // only works where the state directory is visible: inside the agent container
 // or one that mounts its volume. It returns what is wrong, or "".
 func fileHolds(path, want string) string {
-	root := os.Getenv("FAKE_GPU_STATE_DIR")
-	if root == "" {
-		root = "/var/lib/fake-gpu"
-	}
-	data, err := os.ReadFile(root + "/" + path)
+	data, err := os.ReadFile(stateDir() + "/" + path)
 	if err != nil {
 		return err.Error()
 	}

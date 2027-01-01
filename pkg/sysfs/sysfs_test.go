@@ -63,11 +63,26 @@ func TestKFDTopology(t *testing.T) {
 		t.Run(slug, func(t *testing.T) {
 			tree, read := rendered(t, p)
 			c := p.Card
-			if cpu := props(read(node(0) + "/properties")); cpu["cpu_cores_count"] != "128" || cpu["simd_count"] != "0" || len(cpu) != 37 {
-				t.Fatalf("CPU node %v", cpu)
+			sockets := map[string]int{"mi210": 2, "mi250x": 2, "mi300a": 4, "mi300x": 2, "mi325x": 2, "mi350x": 2, "mi355x": 2}[slug]
+			cores := 0
+			for i := range sockets {
+				cpu := props(read(node(i) + "/properties"))
+				n, _ := strconv.Atoi(cpu["cpu_cores_count"])
+				if cores += n; n == 0 || cpu["simd_count"] != "0" || len(cpu) != 37 || cpu["io_links_count"] != strconv.Itoa(sockets-1) {
+					t.Fatalf("CPU node %d: %v", i, cpu)
+				}
+				if got, want := read(fmt.Sprintf("sys/devices/system/node/node%d/cpulist", i)), fmt.Sprintf("%d-%d\n", i*n, i*n+n-1); got != want {
+					t.Errorf("cpulist of node %d is %q, want %q", i, got, want)
+				}
+				if link := props(read(node(i) + "/io_links/0/properties")); link["node_from"] != strconv.Itoa(i) || link["node_to"] == strconv.Itoa(i) || link["weight"] != "32" {
+					t.Errorf("link of CPU node %d: %v", i, link)
+				}
+			}
+			if cores != 128 {
+				t.Errorf("%d CPU cores", cores)
 			}
 			for pos, d := range p.Devices {
-				dir := node(pos + 1)
+				dir := node(sockets + pos)
 				if read(dir+"/name") != c.Name+"\n" || read(dir+"/gpu_id") != fmt.Sprintf("%d\n", d.Index+1) {
 					t.Fatal("node identity")
 				}
@@ -75,7 +90,7 @@ func TestKFDTopology(t *testing.T) {
 				bdf := profile.ParseBDF(d.BDF)
 				for key, want := range map[string]uint64{
 					"simd_count": uint64(c.Compute.SIMDs), "gfx_target_version": uint64(c.GFXTarget), "vendor_id": uint64(c.Vendor),
-					"device_id": uint64(c.Device), "drm_render_minor": uint64(d.RenderMinor), "local_mem_size": c.Memory.VRAM,
+					"device_id": uint64(c.Device), "drm_render_minor": uint64(d.RenderMinor), "local_mem_size": 0,
 					"location_id": uint64(bdf.Location()), "domain": uint64(bdf.Domain), "io_links_count": uint64(1 + len(p.Peers(d))),
 				} {
 					if k[key] != strconv.FormatUint(want, 10) {
@@ -85,8 +100,12 @@ func TestKFDTopology(t *testing.T) {
 				if bank := props(read(dir + "/mem_banks/0/properties")); bank["size_in_bytes"] != strconv.FormatUint(c.Memory.VRAM, 10) {
 					t.Fatal("memory bank")
 				}
-				if pcie := props(read(dir + "/io_links/0/properties")); pcie["type"] != "2" || pcie["node_to"] != "0" {
-					t.Fatal("link 0 must be PCIe to the CPU")
+				up, want := props(read(dir+"/io_links/0/properties")), [4]string{"2", "20", "0", strconv.Itoa(p.NUMA(d.BDF))}
+				if slug == "mi300a" { // the CPU is in the same package
+					want = [4]string{"11", "13", "819200", strconv.Itoa(d.Index)}
+				}
+				if got := [4]string{up["type"], up["weight"], up["max_bandwidth"], up["node_to"]}; got != want {
+					t.Errorf("GPU %d: link to the CPU %v, want %v", d.Index, got, want)
 				}
 				if exists(t, tree, fmt.Sprintf("%s/io_links/%d", dir, 1+len(p.Peers(d)))) {
 					t.Fatal("one link too many")
@@ -133,7 +152,7 @@ func TestUniqueIDIsDecimal(t *testing.T) {
 		p.Devices = append([]profile.Device(nil), base.Devices...)
 		p.Devices[0].UniqueID = in
 		_, read := rendered(t, &p)
-		if got := props(read(node(1) + "/properties"))["unique_id"]; got != want {
+		if got := props(read(node(2) + "/properties"))["unique_id"]; got != want {
 			t.Errorf("%q: unique_id %s, want %s", in, got, want)
 		}
 	}
@@ -229,7 +248,7 @@ func TestRerenderKeepsMountedDirectories(t *testing.T) {
 		t.Fatal("a mounted directory was replaced")
 	}
 	nodes, _ := os.ReadDir(filepath.Join(tree.Root(), topology, "nodes"))
-	if len(nodes) != 5 || exists(t, tree, "smi/gpu15") || exists(t, tree, card(15)) {
+	if len(nodes) != 8 || exists(t, tree, "smi/gpu15") || exists(t, tree, card(15)) {
 		t.Fatalf("stale inventory: %d KFD nodes", len(nodes))
 	}
 }
@@ -325,7 +344,7 @@ func TestSchedulablePartitions(t *testing.T) {
 			t.Fatalf("card%d: only the first slice has the attributes of a PCI device", d.Index)
 		}
 		// One link to the CPU, one to the sibling, one to each slice elsewhere.
-		k := props(read(node(d.Index+1) + "/properties"))
+		k := props(read(node(gpuAt(p, d)) + "/properties"))
 		if want := profile.ParseBDF(d.BDF).Location() + uint32(d.Slice); k["io_links_count"] != "16" || k["location_id"] != fmt.Sprint(want) {
 			t.Fatalf("GPU %d: io_links_count %s, location_id %s", d.Index, k["io_links_count"], k["location_id"])
 		}
@@ -335,8 +354,8 @@ func TestSchedulablePartitions(t *testing.T) {
 	for _, status := range []fleet.Status{fleet.Healthy, fleet.XGMIDown} {
 		apply(t, tree, g, func(g *fleet.GPU) { g.Status = status })
 		outside := map[fleet.Status]string{fleet.Healthy: "1", fleet.XGMIDown: "0"}[status]
-		for link, want := range map[int][5]string{1: {"2", "13", "819200", "819200", "1"}, 2: {"3", "41", "0", "0", outside}} {
-			k := props(read(fmt.Sprintf("%s/io_links/%d/properties", node(1), link)))
+		for link, want := range map[int][5]string{1: {"3", "13", "819200", "819200", "1"}, 2: {"4", "41", "0", "0", outside}} {
+			k := props(read(fmt.Sprintf("%s/io_links/%d/properties", node(2), link)))
 			if got := [5]string{k["node_to"], k["weight"], k["min_bandwidth"], k["max_bandwidth"], k["flags"]}; got != want {
 				t.Errorf("%s: link %d of GPU 0 = %v, want %v", status, link, got, want)
 			}
@@ -422,7 +441,7 @@ func TestFaultsReachTheTree(t *testing.T) {
 	p := catalog(t).Profiles["mi300x"]
 	tree, read := rendered(t, p)
 	g := fleet.FromProfile(p, "mi300x")[0]
-	ras := node(1) + "/ras/"
+	ras := node(2) + "/ras/"
 	pages := card(0) + "/ras/gpu_vram_bad_pages"
 	umc := card(0) + "/ras/umc_err_count"
 	if read(umc) != "ue: 0\nce: 0\nde: 0\n" || read(card(0)+"/ras/features") != "feature mask: 0x1\n" {
@@ -502,7 +521,7 @@ func TestReadersNeverSeeAnEmptyFile(t *testing.T) {
 	g := apply(t, tree, fleet.FromProfile(p, "mi300x")[0], func(*fleet.GPU) {}) // creates the ras files
 	stop := make(chan struct{})
 	var readers sync.WaitGroup
-	for _, rel := range []string{node(1) + "/ras/fatal_error", node(1) + "/ras/ecc_uncorrectable",
+	for _, rel := range []string{node(2) + "/ras/fatal_error", node(2) + "/ras/ecc_uncorrectable",
 		node(2) + "/io_links/1/properties", card(0) + "/xgmi_error", card(0) + "/gpu_busy_percent"} {
 		readers.Add(1)
 		go func() {
@@ -538,8 +557,8 @@ func TestXGMILinksNeedBothEnds(t *testing.T) {
 	up := func(from, to int) bool {
 		t.Helper()
 		for i := 1; i < len(p.Devices); i++ {
-			k := props(read(fmt.Sprintf("%s/io_links/%d/properties", node(from+1), i)))
-			if k["node_to"] == strconv.Itoa(to+1) {
+			k := props(read(fmt.Sprintf("%s/io_links/%d/properties", node(from+2), i)))
+			if k["node_to"] == strconv.Itoa(to+2) {
 				return k["flags"] == "1"
 			}
 		}
@@ -552,7 +571,7 @@ func TestXGMILinksNeedBothEnds(t *testing.T) {
 	if up(0, 1) || up(1, 0) || !up(1, 2) || read(card(0)+"/xgmi_error") != "1\n" {
 		t.Fatal("GPU 0 down")
 	}
-	if !strings.Contains(read(node(1)+"/io_links/0/properties"), "flags 1\n") {
+	if !strings.Contains(read(node(2)+"/io_links/0/properties"), "flags 1\n") {
 		t.Fatal("PCIe link to the CPU went down")
 	}
 	set(1, fleet.XGMIDown)
@@ -732,12 +751,12 @@ func TestLinksStayInTheHive(t *testing.T) {
 	apply(t, tree, fleet.FromProfile(p, "mi210")[0], func(g *fleet.GPU) { g.Status = fleet.XGMIDown })
 	for _, d := range p.Devices {
 		up, down := 0, 0
-		for i := 1; exists(t, tree, fmt.Sprintf("%s/io_links/%d", node(d.Index+1), i)); i++ {
-			link := props(read(fmt.Sprintf("%s/io_links/%d/properties", node(d.Index+1), i)))
+		for i := 1; exists(t, tree, fmt.Sprintf("%s/io_links/%d", node(gpuAt(p, d)), i)); i++ {
+			link := props(read(fmt.Sprintf("%s/io_links/%d/properties", node(gpuAt(p, d)), i)))
 			var to int
 			fmt.Sscan(link["node_to"], &to)
-			if p.HiveID(p.Devices[to-1]) != p.HiveID(d) {
-				t.Errorf("GPU %d is linked to GPU %d of another hive", d.Index, to-1)
+			if p.HiveID(p.Devices[to-cpus(p)]) != p.HiveID(d) {
+				t.Errorf("GPU %d is linked to GPU %d of another hive", d.Index, to-cpus(p))
 			}
 			if link["flags"] == "1" {
 				up++

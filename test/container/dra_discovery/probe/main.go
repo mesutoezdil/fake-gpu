@@ -68,6 +68,10 @@ func load(slug string) (*profile.Profile, error) {
 func expected(p *profile.Profile) devices {
 	c := p.Card
 	want := devices{}
+	cpus := 1 // KFD counts the CPU nodes first, one per NUMA node
+	for _, rc := range p.Topology.RootComplexes {
+		cpus = max(cpus, rc.NUMA+1)
+	}
 	for i, d := range p.Devices {
 		// A partition besides the first is a platform device, not a PCI one.
 		name := d.BDF
@@ -79,7 +83,7 @@ func expected(p *profile.Profile) devices {
 		want[name] = map[string]any{
 			"card":                 d.Index,
 			"renderD":              d.RenderMinor,
-			"nodeId":               i + 1, // KFD node 0 is the CPU
+			"nodeId":               cpus + i,
 			"pciAddr":              d.BDF,
 			"kfdID":                slot + ":0", // shared by the partitions of a GPU
 			"pcieRoot":             root.ID,

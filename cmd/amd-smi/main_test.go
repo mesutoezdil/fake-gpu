@@ -279,6 +279,34 @@ func TestJSONHasAMDsShape(t *testing.T) {
 	}
 }
 
+// Cards without xGMI between them meet at their CPU, or cross to the other one.
+func TestLinksThroughTheCPUs(t *testing.T) {
+	p, err := profile.Load("../../profiles/mi210.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.XGMI.Hive = ""
+	for i := range p.Devices {
+		p.Devices[i].Hive = ""
+	}
+	root := t.TempDir()
+	if err := sysfs.New(p, root).Render(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_GPU_STATE_DIR", root)
+	near, far := 1, len(p.Devices)-1
+	if p.NUMA(p.Devices[0].BDF) != p.NUMA(p.Devices[near].BDF) || p.NUMA(p.Devices[0].BDF) == p.NUMA(p.Devices[far].BDF) {
+		t.Fatal("the profile puts the cards elsewhere")
+	}
+	for to, want := range map[int][2]float64{near: {2, 40}, far: {3, 72}} {
+		link := fmt.Sprintf("0.links.%d.", to)
+		kind, hops, weight := at(t, "amd-smi topology --json", link+"link_type"), at(t, "amd-smi topology --json", link+"num_hops"), at(t, "amd-smi topology --json", link+"weight")
+		if kind != "PCIE" || hops != want[0] || weight != want[1] {
+			t.Errorf("GPU 0 to %d: %v, %v hops, weight %v, want %v", to, kind, hops, weight, want)
+		}
+	}
+}
+
 func TestTextAndCSV(t *testing.T) {
 	n := state(t, "", nil)
 	root, first, second := n.root, n.bdf(0), n.bdf(1)

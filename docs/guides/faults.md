@@ -89,7 +89,8 @@ steps:
 
 `expect` compares fields of `/api/gpus/N` with `==`, `!=`, `<`, `<=`, `>` or
 `>=`. `files` looks at files below the state directory: `~ text` for a
-substring, `lines N` for a line count, or a comparison. Both are retried for
+substring, `lines N` for a line count, or a comparison. `{node}` in a path is
+the KFD node of the GPU. Both are retried for
 `within`, 30 seconds unless set.
 
 The image has three examples in `/usr/share/fake-gpu/scenarios`; their sources
