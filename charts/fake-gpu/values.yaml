@@ -55,11 +55,20 @@ agent:
 api:
   port: 8080
 
-# The console on a node port. The API behind it always runs. Neither asks for a
-# login, so anyone who reaches a node can use the node port.
+# The console on a node port. The API behind it always runs, inside the
+# cluster. Neither asks for a login, so with this on anyone who reaches a node
+# can use the node port. Off, reach the console with kubectl port-forward.
 dashboard:
-  enabled: true
+  enabled: false
   nodePort: 30080
+
+# Limits the agent's API to the release namespace and to the peers in allowFrom
+# (NetworkPolicyPeer entries, such as the namespace of a Prometheus operator or
+# an ipBlock). Needs a CNI that enforces NetworkPolicy. With dashboard.enabled
+# a node port reaches the API from the node's address, so add that as well.
+networkPolicy:
+  enabled: false
+  allowFrom: []
 
 # Go on when a real device owns a node the mock needs, keeping that node.
 # Pods that get the mock card then get the real device's node, so leave this
@@ -81,7 +90,9 @@ nri:
 
 # helm uninstall runs a hook that deletes the DRA driver's ResourceSlices and
 # removes the mock from every node: the state directory, the device nodes that
-# do not belong to a real device and the CDI specs. Without it they stay.
+# do not belong to a real device, the CDI specs and what the DRA driver and the
+# device plugin left in the kubelet's directories. Without it they stay. The
+# node's amd.com/gpu capacity stays either way, see docs/guides/install.md.
 cleanup:
   enabled: true
 
@@ -152,8 +163,11 @@ monitoring:
   grafana:
     enabled: true
     image: docker.io/grafana/grafana:13.2.3-distroless
-    nodePort: 30300
-    adminPassword: fake-gpu
+    # 0 opens no node port: Grafana is then a ClusterIP Service.
+    nodePort: 0
+    # Empty generates a random password once and keeps it in the Secret
+    # <fullname>-grafana, key password.
+    adminPassword: ""
     resources:
       requests: {cpu: 100m, memory: 256Mi}
       limits: {memory: 1Gi}

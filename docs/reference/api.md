@@ -2,7 +2,8 @@
 
 The agent on every node serves an HTTP API, the console and a metrics endpoint
 on one port. In the Docker mode and on the example kind cluster that is
-`localhost:8080`. There is no authentication. Browsers may only change state from
+`localhost:8080`. There is no authentication, and the chart does not publish the port
+on the nodes unless `dashboard.enabled` is set. Browsers may only change state from
 the console itself; a change asked for by another origin gets
 403, and a page there cannot read the answers. The check compares the page's origin
 with the `Host` header of the request, so it does not stop DNS rebinding: a page on a
@@ -13,7 +14,7 @@ their own. Keep the port inside a trusted network, as below.
 The agent listens on `:8080`, every interface, because Prometheus and the console
 reach it over the pod network. Anyone who can connect can inject faults, so keep
 the port inside a trusted network: do not publish it, and restrict it with a
-NetworkPolicy or a firewall. The agent logs a warning at start when the address
+NetworkPolicy (`networkPolicy.enabled` in the chart) or a firewall. The agent logs a warning at start when the address
 is not a loopback one. To serve one machine only, start it with
 `-api 127.0.0.1:8080`.
 

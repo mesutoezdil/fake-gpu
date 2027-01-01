@@ -47,7 +47,8 @@ if [ "$published" = 1 ]; then FAKE_GPU_CHART=oci://$IMAGE_REGISTRY/fake-gpu; fi
 
 # What the suite installs, and the images that takes.
 images=(node mock)
-values=()
+# The suites reach the console and Grafana through the kind node ports.
+values=(--set dashboard.enabled=true --set monitoring.grafana.nodePort=30300 --set-string monitoring.grafana.adminPassword=fake-gpu)
 # A runner with a display adapter owns one of the card numbers the mock uses.
 if compgen -G '/dev/dri/card*' >/dev/null; then values+=(--set keepRealNodes=true); fi
 exporter=true # chart default: AMD exporter, Prometheus and Grafana

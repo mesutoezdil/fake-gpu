@@ -429,7 +429,7 @@ func mknod(path string, major, minor uint32) error {
 			log.Printf("warning: keeping %s: it belongs to a real device", path)
 			return nil
 		}
-		return fmt.Errorf("%s %w: keep the chart off nodes with a GPU, or use a profile whose card and render numbers are free", path, errRealDevice)
+		return fmt.Errorf("%s %w: keep the chart off nodes with a GPU, use a profile whose card and render numbers are free, or set keepRealNodes=true (--keep-real-nodes) to keep the real node and go on", path, errRealDevice)
 	}
 	os.Remove(path)
 	if err := syscall.Mknod(path, syscall.S_IFCHR|0o660, int(makedev(major, minor))); err != nil {

@@ -1,10 +1,11 @@
 {{- /*
 helm uninstall leaves what the agent wrote to the nodes, and the DRA driver's
 ResourceSlices. This hook removes them once everything else is gone: it waits
-for the agent and driver pods, deletes the driver's slices, and runs a
-short-lived privileged DaemonSet that cleans every node. Device nodes that
-belong to a real device are left alone. What the device plugin left in the
-kubelet's directory is not touched, see the install guide.
+for the agent, driver and device plugin pods, deletes the driver's slices, and
+runs a short-lived privileged DaemonSet that cleans every node: the mock's
+files, the sockets and the checkpoint that the driver and the device plugin
+left in the kubelet's directories. Device nodes that belong to a real device
+are left alone. The node's amd.com/gpu capacity stays, see the install guide.
 */}}
 {{- if .Values.cleanup.enabled }}
 {{- $base := include "fake-gpu.fullname" . }}
@@ -18,10 +19,23 @@ kubelet's directory is not touched, see the install guide.
     (dict "name" "dev" "at" "/dev" "host" "/dev")
     (dict "name" "etc-cdi" "at" "/etc/cdi" "host" "/etc/cdi")
     (dict "name" "run-cdi" "at" "/var/run/cdi" "host" "/var/run/cdi") }}
-{{- $rules := "\n- {apiGroups: [apps], resources: [daemonsets], verbs: [create, get, list, watch, patch, delete]}\n- {apiGroups: [\"\"], resources: [pods], verbs: [get, list, watch]}" }}
-{{- $slices := "\n- {apiGroups: [resource.k8s.io], resources: [resourceslices], verbs: [list, delete]}" }}
+{{- /* The kubelet makes these directories, so they are never created here. */}}
+{{- $plugin := .Values.devicePlugin.enabled }}
 {{- if .Values.dra.enabled }}
-{{ include "fake-gpu.account" (dict "name" $name "namespace" $ns "cluster" true "annotations" (merge (dict "helm.sh/hook-weight" "-5") $hook) "rules" $slices) }}
+{{- $dirs = concat $dirs (list
+    (dict "name" "kubelet-plugins" "at" "/var/lib/kubelet/plugins" "host" "/var/lib/kubelet/plugins" "must" true)
+    (dict "name" "kubelet-registry" "at" "/var/lib/kubelet/plugins_registry" "host" "/var/lib/kubelet/plugins_registry" "must" true)) }}
+{{- end }}
+{{- if $plugin }}
+{{- $dirs = append $dirs (dict "name" "kubelet-device-plugins" "at" "/var/lib/kubelet/device-plugins" "host" "/var/lib/kubelet/device-plugins" "must" true) }}
+{{- end }}
+{{- $rules := "\n- {apiGroups: [apps], resources: [daemonsets], verbs: [create, get, list, watch, patch, delete]}\n- {apiGroups: [\"\"], resources: [pods], verbs: [get, list, watch]}" }}
+{{- $cluster := "" }}
+{{- if .Values.dra.enabled }}
+{{- $cluster = "\n- {apiGroups: [resource.k8s.io], resources: [resourceslices], verbs: [list, delete]}" }}
+{{- end }}
+{{- if $cluster }}
+{{ include "fake-gpu.account" (dict "name" $name "namespace" $ns "cluster" true "annotations" (merge (dict "helm.sh/hook-weight" "-5") $hook) "rules" $cluster) }}
 ---
 {{- else }}
 apiVersion: v1
@@ -41,6 +55,21 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}}
 subjects:
   - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ $ns }}}
 ---
+{{- if and $plugin (ne .Values.devicePlugin.namespace $ns) }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {{- dict "name" $name "namespace" .Values.devicePlugin.namespace "annotations" (merge (dict "helm.sh/hook-weight" "-5") $hook) | toYaml | nindent 2 }}
+rules:
+  - {apiGroups: [""], resources: [pods], verbs: [get, list, watch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {{- dict "name" $name "namespace" .Values.devicePlugin.namespace "annotations" (merge (dict "helm.sh/hook-weight" "-5") $hook) | toYaml | nindent 2 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ $ns }}}
+---
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata: {{- dict "name" $name "namespace" $ns "annotations" (merge (dict "helm.sh/hook-weight" "-5") $hook) | toYaml | nindent 2 }}
@@ -66,7 +95,7 @@ data:
           {{- with .Values.imagePullSecrets }}
           imagePullSecrets: {{- toYaml . | nindent 12 }}
           {{- end }}
-          containers:
+          initContainers:
             - name: cleanup
               image: {{ include "fake-gpu.image" . }}
               imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -93,15 +122,23 @@ data:
                     find "$ROOT/$dir" -xdev -delete 2>/dev/null
                   done
                   rmdir "$ROOT" 2>/dev/null
-                  touch /tmp/done
-                  exec sleep 3600
-              readinessProbe:
-                exec: {command: [test, -f, /tmp/done]}
-                periodSeconds: 1
+                  {{- if .Values.dra.enabled }}
+                  # The driver's socket and checkpoint, and its registration socket.
+                  rm -rf /var/lib/kubelet/plugins/gpu.amd.com
+                  rm -f /var/lib/kubelet/plugins_registry/gpu.amd.com-reg.sock
+                  {{- end }}
+                  {{- if $plugin }}
+                  rm -f /var/lib/kubelet/device-plugins/amd.com_gpu
+                  {{- end }}
               # mknod nodes in the node's /dev are removed from here.
               securityContext:
                 privileged: true
               volumeMounts: {{- include "fake-gpu.mounts" $dirs | nindent 16 }}
+          containers:
+            - name: done
+              image: {{ include "fake-gpu.image" . }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command: [sleep, "3600"]
           volumes: {{- include "fake-gpu.volumes" $dirs | nindent 12 }}
 ---
 apiVersion: batch/v1
@@ -136,6 +173,11 @@ spec:
           args: [apply, -f, /manifests/cleaner.yaml]
           volumeMounts:
             - {name: manifests, mountPath: /manifests}
+        {{- if and $plugin (ne .Values.devicePlugin.namespace $ns) }}
+        - name: plugin-pods-gone
+          image: {{ $kubectl }}
+          args: [wait, --for=delete, pods, -n, {{ .Values.devicePlugin.namespace }}, -l, "app.kubernetes.io/instance={{ .Release.Name }}", --timeout=120s]
+        {{- end }}
         - name: cleaners-done
           image: {{ $kubectl }}
           args: [rollout, status, daemonset/{{ $name }}-nodes, --timeout=240s]

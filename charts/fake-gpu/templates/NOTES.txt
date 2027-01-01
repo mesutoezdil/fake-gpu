@@ -18,13 +18,34 @@ error leaves allocatable within about 40 seconds and returns once it recovers.
 
 No allocator is enabled, so nothing can request these GPUs yet.
 {{- end }}
-{{- if .Values.dashboard.enabled }}
+{{- $agent := printf "%s-metrics" $name }}
 
-Console: node port {{ .Values.dashboard.nodePort }}, which the repository's kind configuration maps to
-http://localhost:8080 unless you changed it. It has no login.
+The console and the API have no login.
+{{- if .Values.dashboard.enabled }} The console is on node port {{ .Values.dashboard.nodePort }}, which the
+repository's kind configuration maps to http://localhost:8080 unless you changed it. Anyone who
+reaches a node can use it.
+{{- else }} Reach them with
+
+  kubectl -n {{ $ns }} port-forward svc/{{ $agent }} 8080:{{ .Values.api.port }}
 {{- end }}
 {{- if and .Values.monitoring.enabled .Values.monitoring.grafana.enabled }}
-Grafana: node port {{ .Values.monitoring.grafana.nodePort }}, mapped to http://localhost:3000, user admin.
+{{- $grafana := printf "%s-grafana" $name }}
+
+Grafana, user admin.
+{{- if .Values.monitoring.grafana.nodePort }} It is on node port {{ .Values.monitoring.grafana.nodePort }}, which the kind configuration maps to http://localhost:3000.
+{{- else }} Reach it with
+
+  kubectl -n {{ $ns }} port-forward svc/{{ $grafana }} 3000:3000
+{{- end }}
+{{- if not .Values.monitoring.grafana.adminPassword }}
+The password was generated. Read it with
+
+  kubectl -n {{ $ns }} get secret {{ $grafana }} -o jsonpath='{.data.password}' | base64 -d
+{{- end }}
+{{- end }}
+{{- if not .Values.networkPolicy.enabled }}
+
+--set networkPolicy.enabled=true limits the agent's API to this namespace.
 {{- end }}
 
 {{- if not .Values.keepRealNodes }}
@@ -36,8 +57,8 @@ the case for kind on Docker Desktop and OrbStack. Install with
 {{- end }}
 {{- if .Values.cleanup.enabled }}
 
-helm uninstall removes the state on the nodes and the ResourceSlices with a
-hook. Device plugin files in the kubelet's directory stay, see the install guide.
+helm uninstall removes the state on the nodes, the ResourceSlices and the
+kubelet plugin sockets with a hook, see the install guide.
 {{- end }}
 
 {{- $other := "mi250x" }}

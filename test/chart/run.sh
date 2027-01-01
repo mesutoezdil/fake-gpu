@@ -81,6 +81,8 @@ pass "both monitoring stacks get one dashboard, which shows every metric they ke
 render hardened --set nri.enabled=true
 has "$OUT/hardened" 'priorityClassName: system-node-critical'
 has "$OUT/hardened" 'livenessProbe:'
+render lease --show-only templates/agent.yaml
+lacks "$OUT/lease" '--lease-ttl'
 render lease --show-only templates/agent.yaml --set agent.leaseTTL=1m
 has "$OUT/lease" '--lease-ttl=1m'
 rejects '/agent/leaseTTL' --set agent.leaseTTL=soon
@@ -98,7 +100,34 @@ has "$OUT/cleanup" 'helm.sh/hook: post-delete'
 has "$OUT/cleanup" 'spec.driver=gpu.amd.com'
 render cleanup --show-only templates/cleanup.yaml --set dra.enabled=false
 lacks "$OUT/cleanup" 'resourceslices'
-pass "uninstall cleans the nodes and the ResourceSlices"
+render cleanup --show-only templates/cleanup.yaml
+has "$OUT/cleanup" 'rm -rf /var/lib/kubelet/plugins/gpu.amd.com'
+has "$OUT/cleanup" 'rm -f /var/lib/kubelet/plugins_registry/gpu.amd.com-reg.sock'
+lacks "$OUT/cleanup" 'amd.com_gpu'
+render cleanup --show-only templates/cleanup.yaml "${PLUGIN[@]}"
+has "$OUT/cleanup" 'rm -f /var/lib/kubelet/device-plugins/amd.com_gpu'
+lacks "$OUT/cleanup" 'nodes/status'
+has "$OUT/cleanup" 'name: plugin-pods-gone'
+lacks "$OUT/cleanup" '/var/lib/kubelet/plugins/gpu.amd.com'
+pass "uninstall cleans the nodes, the kubelet's plugin files and the ResourceSlices"
+
+render safe
+lacks "$OUT/safe" 'nodePort'
+lacks "$OUT/safe" 'kind: NetworkPolicy'
+has "$OUT/safe" 'type: ClusterIP'
+render open --set dashboard.enabled=true --set monitoring.grafana.nodePort=30300
+has "$OUT/open" 'nodePort: 30080'
+has "$OUT/open" 'nodePort: 30300'
+render pass --show-only templates/monitoring.yaml --set-string monitoring.grafana.adminPassword=chosen
+has "$OUT/pass" 'password: "chosen"'
+render pass --show-only templates/monitoring.yaml
+lacks "$OUT/pass" 'password: "chosen"'
+grep -Eq 'password: "[A-Za-z0-9]{24}"' "$OUT/pass" || fail "Grafana has no generated password"
+render policy --show-only templates/networkpolicy.yaml --set networkPolicy.enabled=true --set 'networkPolicy.allowFrom[0].namespaceSelector.matchLabels.team=obs'
+has "$OUT/policy" 'kind: NetworkPolicy'
+has "$OUT/policy" 'port: 8080'
+has "$OUT/policy" 'team: obs'
+pass "the defaults open no node port and generate the Grafana password"
 
 for check in dra demo driver_mock; do "$ROOT/test/chart/$check.sh"; done
 

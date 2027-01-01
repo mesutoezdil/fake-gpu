@@ -1,6 +1,16 @@
 # Values for demo/setup.sh. hostPorts is where this machine serves the two
-# pages; every other key belongs to charts/fake-gpu.
+# pages; every other key belongs to charts/fake-gpu. The chart opens no node
+# port and generates the Grafana password by default; the demo's cluster only
+# listens on 127.0.0.1, so it opts in to both pages and a known password.
 hostPorts: {console: 8080, grafana: 3000}
+
+dashboard:
+  enabled: true
+  nodePort: 30080
+monitoring:
+  grafana:
+    nodePort: 30300
+    adminPassword: fake-gpu
 
 gpu:
   profile: mi300x

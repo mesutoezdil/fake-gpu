@@ -21,8 +21,9 @@ its pod loses the history.
 
 ## Look at it
 
-Grafana is on [localhost:3000](http://localhost:3000), user `admin`, password
-`fake-gpu`. The dashboard is called "AMD GPUs". Give
+Grafana is on [localhost:3000](http://localhost:3000) on the demo cluster, user `admin`,
+password `fake-gpu`. Elsewhere, `kubectl -n fake-gpu port-forward svc/fake-gpu-grafana 3000:3000`
+and the generated password from the Secret `fake-gpu-grafana` (see [install](install.md#security-defaults)). The dashboard is called "AMD GPUs". Give
 it something to show:
 
 ```bash
