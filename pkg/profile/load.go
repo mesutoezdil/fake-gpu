@@ -163,8 +163,8 @@ func (p *Profile) Validate() error {
 		if !validRoot.MatchString(rc.ID) {
 			bad("root complex id %q: want the form pci0000:00", rc.ID)
 		}
-		if rc.NUMA < 0 {
-			bad("root complex %s: numa_node %d is negative", rc.ID, rc.NUMA)
+		if rc.NUMA < -1 {
+			bad("root complex %s: numa_node %d is below -1, which stands for none", rc.ID, rc.NUMA)
 		}
 		for _, bdf := range rc.Devices {
 			behind[bdf]++

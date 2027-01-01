@@ -180,7 +180,7 @@ func TestCaptureDesktop(t *testing.T) {
 	if d.PCIe.Gen != 5 || d.PCIe.Width != 16 || d.Thermal.Slowdown != 110 || d.Thermal.Shutdown != 115 || p.Software.Driver != "7.0.0-43-generic" {
 		t.Fatalf("pcie %+v thermal %+v software %+v", d.PCIe, d.Thermal, p.Software)
 	}
-	if rc := p.Topology.RootComplexes; len(rc) != 1 || rc[0].ID != "pci0000:00" || rc[0].NUMA != 0 {
+	if rc := p.Topology.RootComplexes; len(rc) != 1 || rc[0].ID != "pci0000:00" || rc[0].NUMA != -1 {
 		t.Fatalf("topology %+v", rc)
 	}
 	joined := strings.Join(notes, "\n")
