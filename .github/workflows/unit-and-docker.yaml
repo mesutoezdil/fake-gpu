@@ -75,7 +75,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: scripts/ci/pull.sh public.ecr.aws/docker/library/gcc:14
+      - uses: ./.github/actions/image-cache
+        with:
+          refs: host public.ecr.aws/docker/library/gcc:14
+      - run: |
+          scripts/ci/image-cache.sh docker-load tmp/image-cache host
+          scripts/ci/pull.sh public.ecr.aws/docker/library/gcc:14
       - run: ${{ matrix.check }}
 
   # The one check to require: a skipped job is fine, a failed or cancelled one is not.

@@ -127,7 +127,11 @@ All of them run on every pull request and every push to `main`, except `docs-sit
 and `release-images`, which look at their own files. `unit-and-docker` and `clusters`
 skip their jobs when a pull request changes only text, and still report through
 `unit-and-docker-result` and `clusters-result`. `clusters` builds each image once per
-architecture and the suites load it. The branch requires `lint`, `unit-and-docker-result`
+architecture and the suites load it. The public images the suites pull (Prometheus,
+Grafana, the test pods, `gcc`) come from a cache of `docker save` archives, filled by
+pushes and by pull requests from this repository and only read by pull requests from forks,
+so a fork cannot change what `main` loads. The cache is renewed weekly and whenever the
+image list changes; see `scripts/ci/image-cache.sh`. The branch requires `lint`, `unit-and-docker-result`
 and `clusters-result`.
 
 ## Write a test
