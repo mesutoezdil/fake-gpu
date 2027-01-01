@@ -16,6 +16,7 @@ import (
 	"github.com/mesutoezdil/fake-gpu/pkg/cdi"
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
+	"github.com/mesutoezdil/fake-gpu/pkg/smistate"
 	"github.com/mesutoezdil/fake-gpu/pkg/sysfs"
 )
 
@@ -378,7 +379,9 @@ func TestLinkMetricStaysInTheHive(t *testing.T) {
 
 func TestMetricsEscapeCustomIdentity(t *testing.T) {
 	x := setup(t, "SPX", false)
-	x.do("PATCH", "/api/gpus/0", `{"name":"custom \"gpu\"\\lab"}`, 200)
+	if _, err := x.fleet.Patch(0, json.RawMessage(`{"name":"custom \"gpu\"\\lab"}`)); err != nil {
+		t.Fatal(err)
+	}
 	text := x.do("GET", "/metrics", "", 200)
 	want := `gpu_temperature{gpu_id="0",card_model="custom \"gpu\"\\lab",pci_bdf="0000:05:00.0"} 49` + "\n"
 	if !strings.Contains(text, want) || strings.Count(text, "\n") != 8*12 {
@@ -422,6 +425,73 @@ func TestPatchCannotChangeTopology(t *testing.T) {
 	x := setup(t, "DPX", true)
 	for _, patch := range []string{`{"pci_bdf":"other"}`, `{"partition_index":3}`, `{"partition":"CPX"}`, `{"profile_slug":"mi210"}`} {
 		x.do("PATCH", "/api/gpus/0", patch, 400)
+	}
+}
+
+func TestPatchRefusesWhatItWouldIgnore(t *testing.T) {
+	x := setup(t, "SPX", false)
+	for _, body := range []string{`{"name":"x"}`, `{"nmae":1}`, `null`, `[1]`, `{"temperature_c":null}`, `{"status":"crashed"}`, `{"status":"healthy","temperature_c":60,"bogus":1}`} {
+		x.do("PATCH", "/api/gpus/0", body, 400)
+	}
+	if g, _ := x.fleet.Get(0); g.Name != "AMD Instinct MI300X" || g.Status != fleet.Healthy || g.TempC == 60 {
+		t.Fatalf("a refused patch changed the GPU: %+v", g)
+	}
+	// What a GET answered may be sent back.
+	body := x.do("GET", "/api/gpus/0", "", 200)
+	x.do("PUT", "/api/gpus/0", body, 200)
+	x.do("POST", "/api/actions/crash?gpu=0", "", 200)
+	x.do("PATCH", "/api/gpus/0", `{"temperature_c":70}`, 409)
+}
+
+func TestGPUResourceRefusesDelete(t *testing.T) {
+	x := setup(t, "SPX", false)
+	rec := httptest.NewRecorder()
+	x.srv.ServeHTTP(rec, httptest.NewRequest("DELETE", "/api/gpus/0", nil))
+	if rec.Code != 405 || !strings.Contains(rec.Header().Get("Allow"), "PATCH") {
+		t.Fatalf("DELETE: %d, Allow %q", rec.Code, rec.Header().Get("Allow"))
+	}
+	if _, ok := x.fleet.Get(0); !ok {
+		t.Fatal("DELETE removed the GPU")
+	}
+}
+
+func TestAPIUUIDIsTheOneTheToolsShow(t *testing.T) {
+	x := setup(t, "SPX", true)
+	x.do("POST", "/api/partitions/set?mode=DPX", "", 200)
+	var all struct{ GPUs []fleet.GPU }
+	if err := json.Unmarshal([]byte(x.do("GET", "/api/gpus", "", 200)), &all); err != nil {
+		t.Fatal(err)
+	}
+	shown, err := smistate.Read(filepath.Join(x.srv.tree.Root(), "smi"))
+	if err != nil || len(shown) != len(all.GPUs) {
+		t.Fatalf("tools see %d GPUs, API %d: %v", len(shown), len(all.GPUs), err)
+	}
+	for i, g := range all.GPUs {
+		if shown[i].UUID != g.UUID || g.UUID != x.gpu("GET", fmt.Sprintf("/api/gpus/%d", i)).UUID {
+			t.Fatalf("GPU %d: API %s, tools %s", i, g.UUID, shown[i].UUID)
+		}
+	}
+}
+
+func TestPartitionChangeRestagesNodesAndTools(t *testing.T) {
+	x := setup(t, "SPX", true)
+	var devices []int
+	x.srv.OnProfile = func(p *profile.Profile) error { devices = append(devices, len(p.Devices)); return nil }
+	smi := filepath.Join(x.srv.tree.Root(), "smi")
+	x.do("POST", "/api/partitions/set?mode=DPX", "", 200)
+	if shown, err := smistate.Read(smi); err != nil || len(shown) != 16 {
+		t.Fatalf("after DPX the tools see %d GPUs: %v", len(shown), err)
+	}
+	x.do("POST", "/api/actions/crash?gpu=9", "", 200)
+	if shown, _ := smistate.Read(smi); shown[9].Status != fleet.Crashed {
+		t.Fatalf("a fault of a partition did not reach the tools: %+v", shown[9])
+	}
+	x.do("POST", "/api/partitions/set?mode=SPX", "", 200)
+	if shown, err := smistate.Read(smi); err != nil || len(shown) != 8 {
+		t.Fatalf("after SPX the tools see %d GPUs: %v", len(shown), err)
+	}
+	if fmt.Sprint(devices) != "[16 8]" {
+		t.Fatalf("device nodes and CDI were staged for %v devices, want 16 then 8", devices)
 	}
 }
 
@@ -477,8 +547,8 @@ func TestLostLeasesEndWithTheirLoad(t *testing.T) {
 func TestPatchedCrashEndsWorkloads(t *testing.T) {
 	x := setup(t, "SPX", false)
 	x.do("POST", "/api/workloads/start?gpu=0&lease=dead&util=90", "", 200)
-	x.do("PATCH", "/api/gpus/0", `{"status":"crashed"}`, 200)
-	x.do("PATCH", "/api/gpus/0", `{"status":"healthy"}`, 200)
+	x.do("POST", "/api/actions/crash?gpu=0", "", 200)
+	x.do("POST", "/api/actions/recover?gpu=0", "", 200)
 	x.do("POST", "/api/workloads/start?gpu=0&lease=new&util=20", "", 200)
 	if g, _ := x.fleet.Get(0); g.TargetUtil != 20 {
 		t.Fatalf("the workload survived the crash: %+v", g)

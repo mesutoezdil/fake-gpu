@@ -50,7 +50,19 @@ Of these, `crash` and `ecc-error` take the card out of scheduling when the
 [device plugin](device-plugin.md#health) runs.
 [DRA](dra.md#a-broken-card-stays-on-offer) does not react.
 
-A crashed card accepts no other action until `recover`; the API answers 409.
+A crashed card accepts no other action until `recover`; the API answers 409. It
+also reads as lost: `amd-smi list` still shows it, but every other `amd-smi` and
+`rocm-smi` command that names it ends with error code -3, as it
+does for a device that fell off the bus. `crash` sets `gpu_xgmi_link_up` to 0 as
+well, for the card and for the others of its hive, like `xgmi-down`.
+
+The six faults above are all there are: there is no power cap, GPU hang or
+fall-off-the-bus fault, apart from `crash`. Fault state lives in the memory of the
+agent. It is not saved, so a restart of the agent brings every card back to
+healthy.
+
+`amd-smi metric --throttle` shows the limit a hot card hits as `socket_thermal`
+and any other throttled card as `ppt`.
 
 ## Load
 

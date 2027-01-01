@@ -444,3 +444,28 @@ func playFast(t *testing.T, state *fleet.Fleet, file string) (int, string) {
 	code := run([]string{"-api", server.URL, "run", fast}, &out, &errOut)
 	return code, out.String() + errOut.String()
 }
+
+func TestFileChecksStayInStateDir(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "state")
+	if err := os.MkdirAll(filepath.Join(root, "sys"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range map[string]string{filepath.Join(parent, "secret"): "hidden", filepath.Join(root, "sys/ok"): "1"} {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(parent, "secret"), filepath.Join(root, "sys/link")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_GPU_STATE_DIR", root)
+	if got := fileHolds("sys/ok", "1"); got != "" {
+		t.Fatalf("a file of the state dir failed: %s", got)
+	}
+	for _, path := range []string{"../secret", filepath.Join(parent, "secret"), "sys/link", "sys/../../secret"} {
+		if got := fileHolds(path, "~hidden"); !strings.Contains(got, "outside") && !strings.Contains(got, "leads") {
+			t.Errorf("%s was not refused: %q", path, got)
+		}
+	}
+}

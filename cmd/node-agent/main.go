@@ -25,6 +25,7 @@ import (
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
 	"github.com/mesutoezdil/fake-gpu/pkg/mockdriver"
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
+	"github.com/mesutoezdil/fake-gpu/pkg/smistate"
 	"github.com/mesutoezdil/fake-gpu/pkg/sysfs"
 	"golang.org/x/sys/unix"
 )
@@ -72,6 +73,7 @@ func run(c config) error {
 		return fmt.Errorf("API listener: %w", err)
 	}
 	defer listener.Close()
+	warnExposed(listener.Addr())
 
 	tree := sysfs.New(p, c.root)
 	tree.SetKernelLog(c.kernelLog)
@@ -101,6 +103,12 @@ func run(c config) error {
 	f := gpus(p, c)
 	sim := fleet.NewSimulator(f)
 	sim.OnTick = func(g *fleet.GPU) {
+		if g.Virtual() { // a partition the tree does not render, which the tools show
+			if err := smistate.Write(filepath.Join(c.root, "smi"), g); err != nil {
+				log.Printf("warning: GPU state sync: %v", err)
+			}
+			return
+		}
 		if err := tree.Apply(g); err != nil {
 			log.Printf("warning: GPU state sync: %v", err)
 		}
@@ -137,6 +145,16 @@ func run(c config) error {
 	go func() { failed <- server.Serve(listener) }()
 	log.Printf("dashboard listening on %s", listener.Addr())
 	return wait(stop, provider, failed)
+}
+
+// warnExposed says loudly that the API, which has no authentication and
+// changes GPU state, can be reached from other hosts. The chart binds every
+// interface on purpose: Prometheus and the console come through the pod network.
+func warnExposed(addr net.Addr) {
+	if tcp, ok := addr.(*net.TCPAddr); ok && !tcp.IP.IsLoopback() {
+		log.Printf("WARNING: the API on %s has no authentication and is open to every host that can reach this port; "+
+			"bind it to 127.0.0.1 with -api, or restrict the port with a NetworkPolicy or a firewall", addr)
+	}
 }
 
 // gpus boots the fleet. Helm mounts the selected profile as config.yaml, so

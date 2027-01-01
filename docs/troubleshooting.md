@@ -74,7 +74,7 @@ The claim was given a crashed card. Recover it, or see
 
 ### The number of cards did not change after a switch in the console
 
-The console switches the agent only. Use
+The console switches the agent, its CDI spec and `amd-smi`, not the allocators. Use
 [`helm upgrade`](guides/install.md#change-the-cards) to have the allocator follow.
 
 ## In the pod

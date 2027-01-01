@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"io"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -145,5 +146,19 @@ func TestMakedev(t *testing.T) {
 		if got := makedev(tc.major, tc.minor); got != tc.want {
 			t.Errorf("makedev(%d, %d) = %#x, want %#x", tc.major, tc.minor, got, tc.want)
 		}
+	}
+}
+
+func TestWarnExposed(t *testing.T) {
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	warnExposed(&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080})
+	if logged.Len() != 0 {
+		t.Fatalf("a loopback API warned: %s", logged.String())
+	}
+	warnExposed(&net.TCPAddr{IP: net.IPv6unspecified, Port: 8080})
+	if !strings.Contains(logged.String(), "no authentication") {
+		t.Fatalf("an open API did not warn: %q", logged.String())
 	}
 }

@@ -259,3 +259,51 @@ func TestWriteSanitizesStringsAndSyncNeverExposesMissingGPUs(t *testing.T) {
 		t.Fatalf("count was not updated before stale file removal: len=%d err=%v", len(list), err)
 	}
 }
+
+func TestReadRefusesWhatIsNotASnapshot(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "smi")
+	if err := Sync(dir, gpus(t, "mi300x")[:2]); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "gpu0")
+	if err := os.WriteFile(outside, []byte("0 0 0 0 0 0 0 0 0\nx\ny\nz\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, prepare := range map[string]func(path string) error{
+		"symlink out": func(path string) error { os.RemoveAll(path); return os.Symlink(outside, path) },
+		"directory":   func(path string) error { os.RemoveAll(path); return os.Mkdir(path, 0o755) },
+		"huge": func(path string) error {
+			os.RemoveAll(path)
+			return os.WriteFile(path, make([]byte, MaxFileSize+1), 0o644)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := prepare(filepath.Join(dir, "gpu0")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Read(dir); err == nil || !strings.Contains(err.Error(), "gpu0") {
+				t.Fatalf("Read took it: %v", err)
+			}
+		})
+	}
+}
+
+func TestReadInStaysInRoot(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "in"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("in", filepath.Join(root, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"in", "alias"} {
+		if b, err := ReadIn(root, rel); err != nil || string(b) != "ok" {
+			t.Fatalf("%s: %q %v", rel, b, err)
+		}
+	}
+	for _, rel := range []string{"../x", "/etc/passwd", "a/../../x"} {
+		if _, err := ReadIn(root, rel); err == nil {
+			t.Fatalf("%s was read", rel)
+		}
+	}
+}

@@ -28,7 +28,9 @@ package smistate
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -133,28 +135,86 @@ func Sync(dir string, gpus []fleet.GPU) error {
 // Read loads the snapshots of every GPU dir counts. Of the key lines it takes
 // only vram_type, the one the CLI prints.
 func Read(dir string) ([]fleet.GPU, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, "count"))
+	gpus, bad, err := ReadEach(dir)
 	if err != nil {
 		return nil, err
 	}
-	count, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil {
-		return nil, fmt.Errorf("smi count: %w", err)
-	}
-	if count < 0 || count > 64 {
-		return nil, fmt.Errorf("smi count out of range: %d", count)
-	}
-	gpus := make([]fleet.GPU, count)
-	for i := range gpus {
-		if err := parse(dir, i, &gpus[i]); err != nil {
+	for i, err := range bad {
+		if err != nil {
 			return nil, fmt.Errorf("gpu%d: %w", i, err)
 		}
 	}
 	return gpus, nil
 }
 
+// ReadEach is Read for a reader that can work with the GPUs whose snapshot is
+// good. bad[i] says what is wrong with the file of GPU i, which then has
+// nothing but its index.
+func ReadEach(dir string) (gpus []fleet.GPU, bad []error, err error) {
+	raw, err := ReadIn(dir, "count")
+	if err != nil {
+		return nil, nil, err
+	}
+	count, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		return nil, nil, fmt.Errorf("smi count: %w", err)
+	}
+	if count < 0 || count > 64 {
+		return nil, nil, fmt.Errorf("smi count out of range: %d", count)
+	}
+	gpus, bad = make([]fleet.GPU, count), make([]error, count)
+	for i := range gpus {
+		if bad[i] = parse(dir, i, &gpus[i]); bad[i] != nil {
+			gpus[i] = fleet.GPU{Index: i}
+		}
+	}
+	return gpus, bad, nil
+}
+
+// MaxFileSize bounds what ReadIn loads: a snapshot is under a kilobyte, and
+// the attributes of the tree are smaller still.
+const MaxFileSize = 1 << 20
+
+// ReadIn reads the regular file rel below root. It refuses an absolute or ".."
+// path, a symlink that leads out of root, anything but a regular file, and a
+// file over MaxFileSize.
+func ReadIn(root, rel string) ([]byte, error) {
+	if filepath.IsAbs(rel) || !filepath.IsLocal(rel) {
+		return nil, fmt.Errorf("%q is outside %s", rel, root)
+	}
+	base, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+	path, err := filepath.EvalSymlinks(filepath.Join(root, rel))
+	if err != nil {
+		return nil, err
+	}
+	if inside, err := filepath.Rel(base, path); err != nil || !filepath.IsLocal(inside) {
+		return nil, fmt.Errorf("%q leads outside %s", rel, root)
+	}
+	if info, err := os.Stat(path); err != nil {
+		return nil, err
+	} else if !info.Mode().IsRegular() { // before opening: a FIFO would block
+		return nil, fmt.Errorf("%s is not a regular file", rel)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, MaxFileSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxFileSize {
+		return nil, errors.New(rel + " is over " + strconv.Itoa(MaxFileSize) + " bytes")
+	}
+	return data, nil
+}
+
 func parse(dir string, i int, g *fleet.GPU) error {
-	data, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("gpu%d", i)))
+	data, err := ReadIn(dir, fmt.Sprintf("gpu%d", i))
 	if err != nil {
 		return err
 	}

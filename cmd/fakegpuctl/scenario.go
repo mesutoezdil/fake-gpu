@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mesutoezdil/fake-gpu/pkg/smistate"
 	"gopkg.in/yaml.v3"
 )
 
@@ -197,9 +198,10 @@ func stateDir() string { return cmp.Or(os.Getenv("FAKE_GPU_STATE_DIR"), "/var/li
 // nodes come first. The agent gives GPU N the gpu_id N+1. Without a match the
 // path stays wrong and the check says so.
 func kfdNode(gpu int) string {
-	nodes, _ := filepath.Glob(stateDir() + "/sys/class/kfd/kfd/topology/nodes/*")
-	for _, node := range nodes {
-		if id, _ := os.ReadFile(node + "/gpu_id"); strings.TrimSpace(string(id)) == strconv.Itoa(gpu+1) {
+	const nodes = "sys/class/kfd/kfd/topology/nodes"
+	found, _ := filepath.Glob(filepath.Join(stateDir(), nodes, "*"))
+	for _, node := range found {
+		if id, _ := smistate.ReadIn(stateDir(), filepath.Join(nodes, filepath.Base(node), "gpu_id")); strings.TrimSpace(string(id)) == strconv.Itoa(gpu+1) {
 			return filepath.Base(node)
 		}
 	}
@@ -210,7 +212,7 @@ func kfdNode(gpu int) string {
 // only works where the state directory is visible: inside the agent container
 // or one that mounts its volume. It returns what is wrong, or "".
 func fileHolds(path, want string) string {
-	data, err := os.ReadFile(stateDir() + "/" + path)
+	data, err := smistate.ReadIn(stateDir(), path)
 	if err != nil {
 		return err.Error()
 	}

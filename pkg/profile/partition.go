@@ -31,17 +31,26 @@ func Partition(p *Profile, mode string) (*Profile, error) {
 	if !ok {
 		return nil, fmt.Errorf("invalid partition mode %q: use SPX or DPX", mode)
 	}
+	if n > 1 && !strings.Contains(p.Card.Name, "MI300X") {
+		return nil, fmt.Errorf("schedulable partitions currently support MI300X only")
+	}
+	return Split(p, mode, n)
+}
+
+// Split is Partition for any mode of Card.ComputeModes: n devices of each
+// card, for a node that changes its mode while it runs.
+func Split(p *Profile, mode string, n int) (*Profile, error) {
 	if p.Card.Partition.Compute != "SPX" {
 		return nil, fmt.Errorf("partition input must be a physical SPX profile")
+	}
+	if n < 1 {
+		return nil, fmt.Errorf("cannot split a card into %d", n)
 	}
 	out := *p
 	out.Devices = append([]Device(nil), p.Devices...)
 	out.Card.Partition.Compute = mode
 	if n == 1 {
 		return &out, nil
-	}
-	if !strings.Contains(p.Card.Name, "MI300X") {
-		return nil, fmt.Errorf("schedulable partitions currently support MI300X only")
 	}
 	c := &out.Card
 	c.Partition.Memory = MemoryPartition(mode, c.Partition.Memory)
