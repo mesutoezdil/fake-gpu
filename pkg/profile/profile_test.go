@@ -197,7 +197,7 @@ func TestLoadRejects(t *testing.T) {
 		{"address under two roots", `"0000:04:00.0"]}`, `"0000:04:00.0"]}` + "\n" + `    - {id: "pci0000:80", devices: ["0000:04:00.0"]}`, "under 2 root complexes"},
 		{"address without device", `"0000:04:00.0"]}`, `"0000:04:00.0", "0000:05:00.0"]}`, "has no device"},
 		{"escaping root", `"pci0000:00"`, `"../../x"`, "root complex id"},
-		{"negative NUMA node", "numa_node: 0", "numa_node: -1", "negative"},
+		{"negative NUMA node", "numa_node: 0", "numa_node: -2", "below -1"},
 		{"second document", "devices:\n  - ", "---\ndevices:\n  - ", "single YAML document"},
 	} {
 		if !strings.Contains(listed, tc.old) {

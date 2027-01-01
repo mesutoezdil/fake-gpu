@@ -385,9 +385,9 @@ func devices(root string, gpus []*gpu, model uint32, keepIDs bool) ([]profile.De
 				id = m
 			}
 		}
-		// -1 means no NUMA affinity; the mock topology needs a real node.
+		// -1 means no NUMA affinity and is kept.
 		if s, ok := g.attr("numa_node"); ok {
-			if n, err := strconv.Atoi(s); err == nil && n >= 0 {
+			if n, err := strconv.Atoi(s); err == nil && n >= -1 {
 				numa = n
 			}
 		}

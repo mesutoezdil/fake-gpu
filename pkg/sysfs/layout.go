@@ -170,7 +170,7 @@ func cpuNode(l *layout, p *profile.Profile, cpu, n int) error {
 		if max(p.NUMA(d.BDF), 0) == cpu {
 			attached = append(attached, d)
 		}
-		if p.Card.Device == mi300a && p.NUMA(d.BDF) == cpu {
+		if p.Card.Device == mi300a && max(p.NUMA(d.BDF), 0) == cpu {
 			var err error
 			if hive, err = hiveOf(p, d); err != nil {
 				return err

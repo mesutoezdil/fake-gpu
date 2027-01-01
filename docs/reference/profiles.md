@@ -109,7 +109,7 @@ device_defaults:
 pcie_topology:
   root_complexes:
     - id: pci0000:00
-      numa_node: 0
+      numa_node: 0 # -1 for a card without NUMA affinity
       devices: ["0000:05:00.0", "0000:06:00.0"]
 ```
 
