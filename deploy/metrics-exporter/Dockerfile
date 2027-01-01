@@ -3,7 +3,7 @@
 #
 # AMD ships x86-64 only. On arm64 the two binaries run under QEMU, started by a
 # native shell, so the node needs no binfmt handler.
-FROM --platform=linux/amd64 docker.io/rocm/device-metrics-exporter:v1.5.2@sha256:d4f2706cc42a526aeba36da082f07bbdd74be9b4d6988ae16d914fb474de9f75 AS amd
+FROM --platform=linux/amd64 docker.io/rocm/device-metrics-exporter:v1.5.4@sha256:435f01bb20470c905f65e5fa09756210030a96fd6c9c17ab1a0c4fb5cda9185c AS amd
 
 FROM --platform=$BUILDPLATFORM public.ecr.aws/docker/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS smi
 RUN apt-get update && apt-get install -y --no-install-recommends gcc-x86-64-linux-gnu libc6-dev-amd64-cross make

@@ -5,7 +5,7 @@
 ARG FAKE_GPU_IMAGE=fake-gpu:local
 FROM ${FAKE_GPU_IMAGE} AS tools
 
-FROM public.ecr.aws/docker/library/gcc:14@sha256:5a07fd96b737548c7e4a006560bbec0b7b9ee49903d23b25d0241def7d372567
+FROM public.ecr.aws/docker/library/gcc:16@sha256:5738433af0b366a8cd0108c4e009c92c252d10c1123ac5383fd63133a670d1cf
 RUN apt-get update && apt-get install -y --no-install-recommends libtbb-dev \
     && rm -rf /var/lib/apt/lists/*
 # Header-only and archived upstream, so a pinned commit is all there is to track.
