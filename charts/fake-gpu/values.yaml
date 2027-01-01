@@ -29,8 +29,9 @@ imagePullSecrets: []
 
 # Placement of the agent, the device plugin and the exporter. The DRA driver
 # has its own copy under dra.kubeletPlugin.
-# The privileged agent replaces /dev/kfd, /dev/dri/card* and renderD* on every
-# node it runs on, so keep it off nodes with a real GPU.
+# The privileged agent creates /dev/kfd, /dev/dri/card* and renderD* on every
+# node it runs on. It stops with an error when a real device of any vendor owns
+# one of those nodes, so keep it off nodes with a GPU.
 nodeSelector: {}
 tolerations:
   - operator: Exists

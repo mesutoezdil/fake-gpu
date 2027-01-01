@@ -14,6 +14,18 @@ class ManifestTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, '')
 
+    def test_mock_smi_mounts_over_the_drivers_copy(self):
+        manifest = ('containers:\n  - volumeMounts:\n    - name: sys\n      mountPath: /sys\n'
+                    'volumes:\n  - name: sys\n    hostPath:\n      path: /sys\n')
+        run = lambda env: subprocess.run([ROOT / 'deploy/dra/sys-remap.sh'], text=True, capture_output=True,
+                                         check=True, input=manifest, env=env).stdout
+        plain = run({})
+        self.assertNotIn('mock-amd-smi', plain)
+        out = run({'MOCK_SMI_AT': '/usr/lib64/libamd_smi.so.27'})
+        self.assertIn('    - name: mock-amd-smi\n      mountPath: /usr/lib64/libamd_smi.so.27\n', out)
+        self.assertIn('  - name: mock-amd-smi\n    hostPath:\n      path: /var/lib/fake-gpu/driver/usr/lib64/libamd_smi.so\n'
+                      '      type: File\n', out)
+
     def test_webhook_service_and_certificate_agree(self):
         name = 'a' * 63
         service = name[:55] + '-webhook'

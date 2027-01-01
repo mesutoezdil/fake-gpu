@@ -143,6 +143,26 @@ another reason; run `kubectl rollout restart` on the webhook Deployment after
 a renewal. The CA bundle of the webhook configuration is refreshed by
 cert-manager without any restart.
 
+## HAMi's driver
+
+[HAMi's amd-dra-driver](https://github.com/Project-HAMi/amd-dra-driver) also
+works on the fake cards, with GPU sharing on. It needs the same change as AMD's
+driver, its `/sys` at `/var/lib/fake-gpu/sys`, and it asks its own copy of
+`libamd_smi` for the uuid of a card, which finds no real card. Render HAMi's
+chart through [sys-remap.sh](../../deploy/dra/sys-remap.sh) and set
+`MOCK_SMI_AT` to the library's path in the driver's image, so that the mock
+library the agent stages is mounted over it:
+
+```bash
+helm template amd-gpu-dra helm-charts-k8s --namespace amd-gpu-dra \
+    | MOCK_SMI_AT=/usr/lib64/libamd_smi.so.27 deploy/dra/sys-remap.sh \
+    | kubectl apply -f -
+```
+
+`MOCK_SYS` and `MOCK_SMI` move the two host paths if `mockRootDir` is not the
+default. Without `MOCK_SMI_AT` only the `/sys` volume changes, and the cards
+have no uuid.
+
 ## The driver image
 
 The chart's default is a small image around AMD's released driver binary. AMD's
