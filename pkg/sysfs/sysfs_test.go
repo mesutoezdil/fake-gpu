@@ -64,12 +64,32 @@ func TestKFDTopology(t *testing.T) {
 			tree, read := rendered(t, p)
 			c := p.Card
 			sockets := map[string]int{"mi210": 2, "mi250x": 2, "mi300a": 4, "mi300x": 2, "mi325x": 2, "mi350x": 2, "mi355x": 2}[slug]
-			cores := 0
+			cores, memory := 0, uint64(0)
 			for i := range sockets {
+				var attached []profile.Device
+				for _, d := range p.Devices {
+					if max(p.NUMA(d.BDF), 0) == i {
+						attached = append(attached, d)
+					}
+				}
 				cpu := props(read(node(i) + "/properties"))
 				n, _ := strconv.Atoi(cpu["cpu_cores_count"])
-				if cores += n; n == 0 || cpu["simd_count"] != "0" || len(cpu) != 37 || cpu["io_links_count"] != strconv.Itoa(sockets-1) {
+				if cores += n; n == 0 || cpu["simd_count"] != "0" || len(cpu) != 37 || cpu["io_links_count"] != strconv.Itoa(sockets-1+len(attached)) {
 					t.Fatalf("CPU node %d: %v", i, cpu)
+				}
+				if slug == "mi300a" && n != 24 {
+					t.Errorf("CPU node %d has %d cores, an APU has 24", i, n)
+				}
+				bank, _ := strconv.ParseUint(props(read(node(i) + "/mem_banks/0/properties"))["size_in_bytes"], 10, 64)
+				memory += bank
+				// every card's link to its CPU has its reverse here
+				for k, d := range attached {
+					back := props(read(fmt.Sprintf("%s/io_links/%d/properties", node(i), sockets-1+k)))
+					forth := props(read(fmt.Sprintf("%s/io_links/0/properties", node(sockets+d.Index))))
+					if back["node_from"] != strconv.Itoa(i) || back["node_to"] != strconv.Itoa(sockets+d.Index) ||
+						back["type"] != forth["type"] || back["weight"] != forth["weight"] {
+						t.Errorf("CPU node %d: link to GPU %d is %v, forth is %v", i, d.Index, back, forth)
+					}
 				}
 				if got, want := read(fmt.Sprintf("sys/devices/system/node/node%d/cpulist", i)), fmt.Sprintf("%d-%d\n", i*n, i*n+n-1); got != want {
 					t.Errorf("cpulist of node %d is %q, want %q", i, got, want)
@@ -78,8 +98,11 @@ func TestKFDTopology(t *testing.T) {
 					t.Errorf("link of CPU node %d: %v", i, link)
 				}
 			}
-			if cores != 128 {
-				t.Errorf("%d CPU cores", cores)
+			if want := map[bool]int{true: 96, false: 128}[slug == "mi300a"]; cores != want {
+				t.Errorf("%d CPU cores, want %d", cores, want)
+			}
+			if memory != hostMemory || c.Memory.GTT != hostMemory/2 {
+				t.Errorf("host memory %d, GTT %d", memory, c.Memory.GTT)
 			}
 			for pos, d := range p.Devices {
 				dir := node(sockets + pos)
@@ -109,6 +132,11 @@ func TestKFDTopology(t *testing.T) {
 				}
 				if exists(t, tree, fmt.Sprintf("%s/io_links/%d", dir, 1+len(p.Peers(d)))) {
 					t.Fatal("one link too many")
+				}
+				if k["p2p_links_count"] != strconv.Itoa(len(p.Peers(d))) || len(p.Peers(d)) > 0 &&
+					!exists(t, tree, fmt.Sprintf("%s/p2p_links/%d/properties", dir, len(p.Peers(d))-1)) ||
+					exists(t, tree, fmt.Sprintf("%s/p2p_links/%d", dir, len(p.Peers(d)))) {
+					t.Errorf("GPU %d: p2p_links_count %s for %d peers", d.Index, k["p2p_links_count"], len(p.Peers(d)))
 				}
 			}
 		})
@@ -378,7 +406,7 @@ func TestPartitionModes(t *testing.T) {
 		{c["mi300x"], "SPX", "SPX, DPX, QPX, CPX", "NPS1", "NPS1, NPS2, NPS4"},
 		{c["mi300a"], "SPX", "SPX, TPX, CPX", "NPS1", ""},
 		{c["mi355x"], "SPX", "SPX, DPX, QPX, CPX", "NPS1", "NPS1, NPS2"},
-		{dpx, "DPX", "DPX", "NPS2", "NPS1, NPS2, NPS4"},
+		{dpx, "DPX", "DPX", "NPS2", "NPS1, NPS2"},
 	} {
 		_, read := rendered(t, x.p)
 		for _, dir := range []string{card(0), bound + "/" + x.p.Devices[0].BDF} {

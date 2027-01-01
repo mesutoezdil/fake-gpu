@@ -9,12 +9,21 @@ import (
 // startup mode. Only MI300X DPX (with NPS2 memory) is modelled beyond SPX.
 var startupModes = map[string]int{"SPX": 1, "DPX": 2}
 
+// MemoryPartition is the memory mode a card runs in when its compute mode is
+// mode and nothing else chose one: DPX on MI300X takes NPS2, the rest keep base.
+func MemoryPartition(mode, base string) string {
+	if mode == "DPX" {
+		return "NPS2"
+	}
+	return base
+}
+
 // Partition returns the profile a node reports when its cards boot in mode.
 //
 // In DPX every card becomes two DRM/KFD devices: they keep the card's PCI
 // address and unique ID, because AMD's discovery finds the parent of each
 // amdgpu_xcp platform device through them, and get their own index, render
-// minor and UUID. Capacity is split evenly. This is what discovery and
+// minor and UUID. Capacity is split evenly; the power caps stay those of the socket. This is what discovery and
 // allocation see; there is no execution or isolation behind it.
 func Partition(p *Profile, mode string) (*Profile, error) {
 	mode = strings.ToUpper(mode)
@@ -35,7 +44,7 @@ func Partition(p *Profile, mode string) (*Profile, error) {
 		return nil, fmt.Errorf("schedulable partitions currently support MI300X only")
 	}
 	c := &out.Card
-	c.Partition.Memory = "NPS2"
+	c.Partition.Memory = MemoryPartition(mode, c.Partition.Memory)
 	c.Memory.VRAM /= uint64(n)
 	c.Memory.VRAMUsed /= uint64(n)
 	c.Memory.VisibleVRAM /= uint64(n)
@@ -50,8 +59,6 @@ func Partition(p *Profile, mode string) (*Profile, error) {
 	c.Compute.SDMAXGMIEngines = sdma - c.Compute.SDMAEngines
 	c.Compute.XCCs /= uint32(n)
 	c.Power.Socket /= uint32(n)
-	c.Power.DefaultCap /= uint32(n)
-	c.Power.MaxCap /= uint32(n)
 
 	out.Devices = make([]Device, 0, n*len(p.Devices))
 	for _, card := range p.Devices {

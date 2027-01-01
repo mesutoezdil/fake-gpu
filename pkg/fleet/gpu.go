@@ -32,6 +32,10 @@ type GPU struct {
 	VisibleVRAM     uint64 `json:"-"` // bytes
 	GTT             uint64 `json:"-"` // bytes
 	VRAMType        string `json:"-"`
+	PCIeGen         uint32 `json:"-"`
+	PCIeMaxGen      uint32 `json:"-"`
+	PCIeWidth       uint32 `json:"-"`
+	PCIeMaxWidth    uint32 `json:"-"`
 	SubsystemVendor uint32 `json:"-"`
 	SubsystemDevice uint32 `json:"-"`
 	UniqueID        uint64 `json:"-"` // of the card; its slices share it
@@ -94,6 +98,10 @@ func FromProfile(p *profile.Profile, slug string) []GPU {
 			VisibleVRAM:     c.Memory.VisibleVRAM,
 			GTT:             c.Memory.GTT,
 			VRAMType:        c.Memory.Type,
+			PCIeGen:         c.PCIe.Gen,
+			PCIeMaxGen:      c.PCIe.MaxGen,
+			PCIeWidth:       c.PCIe.Width,
+			PCIeMaxWidth:    c.PCIe.MaxWidth,
 			SubsystemVendor: c.SubsystemVendor,
 			SubsystemDevice: c.SubsystemDevice,
 			UniqueID:        unique,

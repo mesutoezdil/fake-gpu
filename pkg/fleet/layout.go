@@ -3,6 +3,8 @@ package fleet
 import (
 	"fmt"
 	"slices"
+
+	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 )
 
 // Tray is one server tray of the rack the console draws.
@@ -26,6 +28,7 @@ func TraySize(gpus int) int {
 
 // oam models sit on a fixed eight-GPU baseboard that cannot be split.
 var oam = map[string]bool{
+	"AMD Instinct MI250X": true,
 	"AMD Instinct MI300X": true,
 	"AMD Instinct MI325X": true,
 	"AMD Instinct MI350X": true,
@@ -71,6 +74,7 @@ func (f *Fleet) SwitchTray(i int, slug string) ([]GPU, bool) {
 		if !g.virtual {
 			f.hidden = append(f.hidden, cards[j])
 		}
+		g.PCIeGen, g.PCIeMaxGen, g.PCIeWidth, g.PCIeMaxWidth = c.PCIe.Gen, c.PCIe.MaxGen, c.PCIe.Width, c.PCIe.MaxWidth
 		g.DeviceID, g.ComputeUnits, g.GFXTarget = c.Device, c.Compute.CUs, c.GFXTarget
 		g.GFXMaxMHz, g.MemMaxMHz = c.Clocks.GFXMax, c.Clocks.MemMax
 		g.Name, g.Architecture, g.Partition, g.Profile = c.Name, c.Architecture, c.Partition.Compute, slug
@@ -145,7 +149,10 @@ func (f *Fleet) SetMode(name string) (Mode, bool) {
 				g.UUID = fmt.Sprintf("%s-part%d", card.UUID, s)
 				g.MemTotalMB, g.MemUsedMB = card.MemTotalMB/n, card.MemUsedMB/n
 				g.memoryBase = g.MemUsedMB
-				g.PowerCapW, g.PowerW = card.PowerCapW/n, card.PowerW/n
+				g.PowerW = card.PowerW / n // the cap stays the socket's
+				g.ComputeUnits = card.ComputeUnits / uint32(n)
+				g.RenderMinor = 128 + g.Index
+				g.MemoryPartition = profile.MemoryPartition(m.Name, card.MemoryPartition)
 			}
 			gpus = append(gpus, g)
 		}

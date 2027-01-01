@@ -257,8 +257,11 @@ func TestPartition(t *testing.T) {
 	if len(dpx.Devices) != 16 || dpx.Card.Partition.Memory != "NPS2" || dpx.Card.Partition.Compute != "DPX" {
 		t.Fatalf("DPX shape: %d devices, %+v", len(dpx.Devices), dpx.Card.Partition)
 	}
-	if dpx.Card.Memory.VRAM*2 != spx.Card.Memory.VRAM || dpx.Card.Compute.CUs*2 != spx.Card.Compute.CUs || dpx.Card.Power.MaxCap*2 != spx.Card.Power.MaxCap {
+	if dpx.Card.Memory.VRAM*2 != spx.Card.Memory.VRAM || dpx.Card.Compute.CUs*2 != spx.Card.Compute.CUs {
 		t.Fatal("capacity not split in two")
+	}
+	if dpx.Card.Power.MaxCap != spx.Card.Power.MaxCap || dpx.Card.Power.DefaultCap != spx.Card.Power.DefaultCap {
+		t.Fatal("partitions do not keep the socket power cap")
 	}
 	if k := dpx.Card.Compute; k.Arrays != 16 || k.SDMAEngines != 2 || k.SDMAXGMIEngines != 6 || k.StreamProcessors != 9728 {
 		t.Fatalf("DPX compute %+v", k)

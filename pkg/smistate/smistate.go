@@ -16,6 +16,8 @@
 //
 //	slice, compute, memory           partition index and modes
 //	gfx_min, mem_min                 MHz
+//	pcie_gen, pcie_max_gen           PCIe generation
+//	pcie_width, pcie_max_width       lanes
 //	visible_vram, gtt                bytes
 //	vram_type, driver                text without spaces
 //	subsystem <vendor> <device>      hex
@@ -71,6 +73,10 @@ func Write(dir string, g *fleet.GPU) error {
 	text += fmt.Sprintf("slice %d\ngfx_min %d\nmem_min %d\nsubsystem %x %x\nother_vram %d\n",
 		g.Slice, g.GFXMinMHz, g.MemMinMHz, g.SubsystemVendor, g.SubsystemDevice, g.MemOutsideHIP())
 	for _, kv := range [][2]string{
+		{"pcie_gen", number("%d", uint64(g.PCIeGen))},
+		{"pcie_max_gen", number("%d", uint64(g.PCIeMaxGen))},
+		{"pcie_width", number("%d", uint64(g.PCIeWidth))},
+		{"pcie_max_width", number("%d", uint64(g.PCIeMaxWidth))},
 		{"compute", cleanToken(g.Partition, "")},
 		{"memory", cleanToken(g.MemoryPartition, "")},
 		{"visible_vram", number("%d", g.VisibleVRAM)},

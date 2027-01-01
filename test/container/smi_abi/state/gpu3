@@ -1,4 +1,4 @@
-49 90 375 0 150 98304 0 600 1300
+49 90 750 0 150 98304 0 600 1300
 AMD Instinct MI300X
 7c1974b2-0628-8252-b1a0-5e7490eb163c
 0001:26:00.0
@@ -9,6 +9,10 @@ gfx_min 500
 mem_min 900
 subsystem 1002 74a2
 other_vram 150
+pcie_gen 4
+pcie_max_gen 4
+pcie_width 16
+pcie_max_width 16
 compute DPX
 memory NPS2
 visible_vram 68719476736

@@ -53,6 +53,8 @@ func TestSMIStateFollowsTheRenderedProfile(t *testing.T) {
 				"subsystem " + hex("subsystem_vendor") + " " + hex("subsystem_device"),
 				"driver " + read(module+"/version"),
 				"vram_type " + p.Card.Memory.Type,
+				fmt.Sprintf("pcie_gen %d", p.Card.PCIe.Gen),
+				fmt.Sprintf("pcie_max_width %d", p.Card.PCIe.MaxWidth),
 				fmt.Sprintf("gfx_min %d", p.Card.Clocks.GFXMin),
 				fmt.Sprintf("mem_min %d", p.Card.Clocks.MemMin),
 			} {

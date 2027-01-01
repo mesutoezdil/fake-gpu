@@ -36,6 +36,7 @@ struct gpu {
   unsigned throttled, pages;
   unsigned device, cus, target, render, gfx_max, mem_max;
   unsigned slice, gfx_min, mem_min, sub_vendor, sub_device;
+  unsigned pcie_gen, pcie_max_gen, pcie_width, pcie_max_width;
   char compute[16], memory[16], vram_type[16], driver[128], serial[17], hive[32];
   unsigned long long visible, gtt; // bytes
 };
@@ -109,7 +110,10 @@ static bool parse_line(struct gpu *g, int row, const char *line) {
   default: // "key value" lines; a key this library does not know is skipped
     (void)(sscanf(line, "slice %u", &g->slice) == 1 || sscanf(line, "compute %15s", g->compute) == 1 ||
            sscanf(line, "memory %15s", g->memory) == 1 || sscanf(line, "gfx_min %u", &g->gfx_min) == 1 ||
-           sscanf(line, "mem_min %u", &g->mem_min) == 1 || sscanf(line, "visible_vram %llu", &g->visible) == 1 ||
+           sscanf(line, "mem_min %u", &g->mem_min) == 1 ||
+           sscanf(line, "pcie_gen %u", &g->pcie_gen) == 1 || sscanf(line, "pcie_max_gen %u", &g->pcie_max_gen) == 1 ||
+           sscanf(line, "pcie_width %u", &g->pcie_width) == 1 ||
+           sscanf(line, "pcie_max_width %u", &g->pcie_max_width) == 1 || sscanf(line, "visible_vram %llu", &g->visible) == 1 ||
            sscanf(line, "gtt %llu", &g->gtt) == 1 || sscanf(line, "vram_type %15s", g->vram_type) == 1 ||
            sscanf(line, "subsystem %x %x", &g->sub_vendor, &g->sub_device) == 2 ||
            sscanf(line, "unique_id %16s", g->serial) == 1 || sscanf(line, "driver %127s", g->driver) == 1 ||
@@ -126,7 +130,7 @@ static amdsmi_status_t read_gpu(unsigned index, struct gpu *g) {
   text[fread(text, 1, sizeof text - 1, f)] = 0;
   fclose(f);
 
-  *g = (struct gpu){.index = index, .render = 128 + index};
+  *g = (struct gpu){.index = index, .render = 128 + index, .pcie_gen = 5, .pcie_max_gen = 5, .pcie_width = 16, .pcie_max_width = 16};
   int row = 0;
   for (; (line = strsep(&rest, "\n")); row++) {
     if (!parse_line(g, row, line)) return AMDSMI_STATUS_UNEXPECTED_DATA;
@@ -667,16 +671,22 @@ amdsmi_status_t amdsmi_get_gpu_activity(amdsmi_processor_handle handle, amdsmi_e
   return AMDSMI_STATUS_SUCCESS;
 }
 
-// Every model is a Gen5 x16 device here. Counters are not simulated.
+// PCIe MT/s of a generation, as sysfs prints link speed. Counters are not simulated.
+static unsigned mt_per_s(unsigned gen) {
+  static const unsigned speeds[] = {0, 2500, 5000, 8000, 16000, 32000, 64000};
+  return gen < sizeof speeds / sizeof *speeds ? speeds[gen] : 0;
+}
+
 amdsmi_status_t amdsmi_get_pcie_info(amdsmi_processor_handle handle, amdsmi_pcie_info_t *info) {
   QUERY(handle, info);
-  enum { GEN = 5, LANES = 16, MT_PER_S = 32000 };
   memset(info, 0, sizeof *info);
   memset(&info->pcie_metric, 0xFF, sizeof info->pcie_metric);
   info->pcie_static.slot_type = AMDSMI_CARD_FORM_FACTOR_PCIE;
-  info->pcie_static.pcie_interface_version = info->pcie_static.max_pcie_interface_version = GEN;
-  info->pcie_static.max_pcie_width = info->pcie_metric.pcie_width = LANES;
-  info->pcie_static.max_pcie_speed = info->pcie_metric.pcie_speed = MT_PER_S;
+  info->pcie_static.pcie_interface_version = info->pcie_static.max_pcie_interface_version = g.pcie_max_gen;
+  info->pcie_static.max_pcie_width = g.pcie_max_width;
+  info->pcie_static.max_pcie_speed = mt_per_s(g.pcie_max_gen);
+  info->pcie_metric.pcie_width = g.pcie_width;
+  info->pcie_metric.pcie_speed = mt_per_s(g.pcie_gen);
   return AMDSMI_STATUS_SUCCESS;
 }
 
@@ -704,8 +714,8 @@ amdsmi_status_t amdsmi_get_gpu_metrics_info(amdsmi_processor_handle handle, amds
   for (int i = 0; i < AMDSMI_MAX_NUM_GFX_CLKS; i++) m->current_gfxclks[i] = g.gfx;
   m->current_uclk = g.mem;
   m->throttle_status = m->indep_throttle_status = g.throttled;
-  m->pcie_link_width = 16;
-  m->pcie_link_speed = 320; // 0.1 GT/s
+  m->pcie_link_width = g.pcie_width;
+  m->pcie_link_speed = mt_per_s(g.pcie_gen) / 100; // 0.1 GT/s
   fill_links(&g, m->xgmi_link_status);
   return AMDSMI_STATUS_SUCCESS;
 }

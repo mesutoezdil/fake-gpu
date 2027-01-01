@@ -128,10 +128,11 @@ func build(p *profile.Profile) (*layout, error) {
 	return l, nil
 }
 
-// The host has 128 cores and 1 TiB of memory, split evenly over its NUMA nodes.
+// The host has 128 cores and 512 GiB of memory, split evenly over its NUMA nodes.
 const (
 	hostCores  = 128
-	hostMemory = uint64(1) << 40
+	apuCores   = 24 // Zen 4 cores of one MI300A
+	hostMemory = uint64(512) << 30
 )
 
 // kfd writes the topology KFD exposes: the CPU nodes, then the GPUs.
@@ -162,9 +163,13 @@ func kfd(l *layout, p *profile.Profile) error {
 // cpuNode writes CPU node cpu of n. Each has a link to every other one, with
 // the distance Linux reports between two EPYC sockets as its weight.
 func cpuNode(l *layout, p *profile.Profile, cpu, n int) error {
-	dir, cores := node(cpu), hostCores/n
-	var hive uint64 // KFD puts a CPU wired to its GPU over xGMI in the hive too
+	dir, cores := node(cpu), coresPerNode(p, n)
+	var attached []profile.Device // the cards this CPU node is the nearest of
+	var hive uint64               // KFD puts a CPU wired to its GPU over xGMI in the hive too
 	for _, d := range p.Devices {
+		if max(p.NUMA(d.BDF), 0) == cpu {
+			attached = append(attached, d)
+		}
 		if p.Card.Device == mi300a && p.NUMA(d.BDF) == cpu {
 			var err error
 			if hive, err = hiveOf(p, d); err != nil {
@@ -174,7 +179,7 @@ func cpuNode(l *layout, p *profile.Profile, cpu, n int) error {
 	}
 	l.line(dir+"/gpu_id", "0")
 	l.line(dir+"/name", "CPU")
-	l.lines(dir+"/properties", cpuProperties(cores, cpu*cores, n-1, hive)...)
+	l.lines(dir+"/properties", cpuProperties(cores, cpu*cores, n-1+len(attached), hive)...)
 	l.lines(dir+"/mem_banks/0/properties", "heap_type 0", fmt.Sprintf("size_in_bytes %d", hostMemory/uint64(n)),
 		"flags 0", "width 0", "mem_clk_max 0")
 	link := 0
@@ -184,7 +189,35 @@ func cpuNode(l *layout, p *profile.Profile, cpu, n int) error {
 			link++
 		}
 	}
+	// The reverse of each card's first link.
+	for _, d := range attached {
+		l.file(fmt.Sprintf("%s/io_links/%d/properties", dir, link), cpuLink(p, gpuAt(p, d), cpu, false))
+		link++
+	}
 	return nil
+}
+
+// coresPerNode is the cores of one CPU node: an APU has its own 24 Zen 4
+// cores, the other hosts share their 128 evenly.
+func coresPerNode(p *profile.Profile, n int) int {
+	if p.Card.Device == mi300a {
+		return apuCores
+	}
+	return hostCores / n
+}
+
+// cpuLink is the link between a card and its CPU node, seen from the card
+// when toCPU is set and from the CPU otherwise. The APU reaches its CPU inside
+// the package.
+func cpuLink(p *profile.Profile, gpu, cpu int, toCPU bool) string {
+	from, to := cpu, gpu
+	if toCPU {
+		from, to = gpu, cpu
+	}
+	if p.Card.Device == mi300a {
+		return ioLink(p.XGMI.LinkType, from, to, inSocket, inSocketMBps, inSocketMBps, true)
+	}
+	return ioLink(2, from, to, 20, 0, 0, true)
 }
 
 func cpuProperties(cores, firstCore, links int, hive uint64) []string {
@@ -227,7 +260,7 @@ func gpuNode(l *layout, p *profile.Profile, d profile.Device) error {
 		"mem_banks_count 1",
 		"caches_count 0",
 		fmt.Sprintf("io_links_count %d", 1+len(links)),
-		"p2p_links_count 0",
+		fmt.Sprintf("p2p_links_count %d", len(links)),
 		"cpu_core_id_base 0",
 		"simd_id_base 0",
 		fmt.Sprintf("max_waves_per_simd %d", k.WavesPerSIMD),
@@ -270,13 +303,10 @@ func gpuNode(l *layout, p *profile.Profile, d profile.Device) error {
 	// Link 0 leads to the CPU node next to the card, then one xGMI link per
 	// peer card. The APU reaches its CPU inside the package.
 	cpu := max(p.NUMA(d.BDF), 0)
-	up := ioLink(2, gpuAt(p, d), cpu, 20, 0, 0, true)
-	if c.Device == mi300a {
-		up = ioLink(p.XGMI.LinkType, gpuAt(p, d), cpu, inSocket, inSocketMBps, inSocketMBps, true)
-	}
-	l.file(dir+"/io_links/0/properties", up)
+	l.file(dir+"/io_links/0/properties", cpuLink(p, gpuAt(p, d), cpu, true))
 	for i, peer := range links {
 		l.file(fmt.Sprintf("%s/io_links/%d/properties", dir, i+1), xgmiLink(p, d, peer, true))
+		l.file(fmt.Sprintf("%s/p2p_links/%d/properties", dir, i), xgmiLink(p, d, peer, true))
 	}
 	return nil
 }
@@ -447,6 +477,9 @@ func partitions(l *layout, dir string, c profile.Card) {
 	if c.Partition.Memory == "NPS2" {
 		compute = c.Partition.Compute
 	}
+	if c.Partition.Compute == "DPX" && memory != "" {
+		memory = "NPS1, NPS2" // two partitions cannot be split four ways
+	}
 	l.line(dir+"/available_compute_partition", compute)
 	l.line(dir+"/available_memory_partition", memory)
 }
@@ -522,8 +555,8 @@ func host(l *layout, p *profile.Profile) {
 	l.line("sys/devices/virtual/dmi/id/product_uuid", zero) // kind mounts the host UUID here
 	n := cpus(p)
 	for cpu := range n {
-		first := cpu * (hostCores / n)
-		l.line(fmt.Sprintf("sys/devices/system/node/node%d/cpulist", cpu), fmt.Sprintf("%d-%d", first, first+hostCores/n-1))
+		cores := coresPerNode(p, n)
+		l.line(fmt.Sprintf("sys/devices/system/node/node%d/cpulist", cpu), fmt.Sprintf("%d-%d", cpu*cores, (cpu+1)*cores-1))
 	}
 }
 
