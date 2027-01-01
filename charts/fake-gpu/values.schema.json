@@ -173,6 +173,9 @@
         "allowDefaultNamespace": {
           "type": "boolean"
         },
+        "featureGates": {
+          "type": "object"
+        },
         "imagePullSecrets": {
           "type": "array",
           "items": {

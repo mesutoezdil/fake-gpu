@@ -1,0 +1,61 @@
+# Called by clusters. Builds the images of this checkout once per architecture,
+# so that the suites load them instead of each building its own.
+name: build-images
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [node, mock, dra, exporter, driver]
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: matrix.part == 'node' || matrix.part == 'dra'
+        with:
+          go-version-file: go.mod
+      # AMD ships its exporter for amd64 only; the image build runs amd64 steps.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: runner.arch == 'ARM64'
+        with:
+          platforms: amd64
+      - name: Build and save
+        run: |
+          # Base images come from registries that limit anonymous pulls.
+          for attempt in 1 2 3 4; do
+              CONTAINER_RUNTIME=docker scripts/build-images.sh "$PART" && break
+              [ "$attempt" -lt 4 ] || exit 1
+              sleep $((attempt * 30))
+          done
+          source scripts/release.env
+          mkdir -p tmp/images
+          case $PART in
+              node) image=$NODE_IMAGE ;;
+              mock) image=$MOCK_IMAGE ;;
+              dra) image=$DRA_IMAGE ;;
+              exporter) image=$EXPORTER_IMAGE ;;
+              driver) image=$DRIVER_IMAGE ;;
+          esac
+          docker save "$image" | zstd -T0 -3 -o "tmp/images/$PART.tar.zst"
+        env:
+          PART: ${{ matrix.part }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ runner.arch }}-${{ matrix.part }}
+          path: tmp/images/${{ matrix.part }}.tar.zst
+          compression-level: 0
+          retention-days: 1

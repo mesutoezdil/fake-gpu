@@ -6,5 +6,5 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 docker info >/dev/null 2>&1 || { echo "docker is not usable" >&2; exit 1; }
-exec docker run --rm --privileged --init -v "$PWD":/src -w /src "${GO_IMAGE:-golang:1.27.5-bookworm}" \
+exec docker run --rm --privileged --init -v "$PWD":/src -w /src "${GO_IMAGE:-public.ecr.aws/docker/library/golang:1.27.5-bookworm}" \
     bash test/container/cuse/inner.sh

@@ -124,5 +124,5 @@ if [[ ${HIPSHIM_NATIVE:-0} == 1 ]]; then
   FAKE_GPU_STATE_DIR="$FIXTURE" sh -c "$CHECK" sh "$ROOT"
 else
   "${CONTAINER_RUNTIME:-docker}" run --rm -v "$ROOT:/src:ro" -v "$FIXTURE:/state" -w /work \
-    -e FAKE_GPU_STATE_DIR=/state docker.io/library/gcc:14 sh -c "$CHECK" sh /src
+    -e FAKE_GPU_STATE_DIR=/state public.ecr.aws/docker/library/gcc:14 sh -c "$CHECK" sh /src
 fi

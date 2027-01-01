@@ -5,12 +5,12 @@
 # native shell, so the node needs no binfmt handler.
 FROM --platform=linux/amd64 docker.io/rocm/device-metrics-exporter:v1.5.2@sha256:d4f2706cc42a526aeba36da082f07bbdd74be9b4d6988ae16d914fb474de9f75 AS amd
 
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS smi
+FROM --platform=$BUILDPLATFORM public.ecr.aws/docker/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS smi
 RUN apt-get update && apt-get install -y --no-install-recommends gcc-x86-64-linux-gnu libc6-dev-amd64-cross make
 COPY pkg/mocksmi /src
 RUN make -C /src -B CC=x86_64-linux-gnu-gcc
 
-FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS native
+FROM public.ecr.aws/docker/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS native
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends busybox-static \
  && mkdir /native && cp /bin/busybox /native/ && /native/busybox --install -s /native \

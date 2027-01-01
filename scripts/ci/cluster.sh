@@ -18,6 +18,8 @@
 #   PROFILE=mi300x                GPU model for the profile suite
 #   PUBLISHED=1                   test the published release, build nothing;
 #                                 needs a docker login to its registry
+#   PREBUILT_IMAGES=DIR           load the images from DIR/NAME.tar.zst instead of
+#                                 building them; CI builds each of them once
 #   KEEP_CLUSTER=1                leave the cluster running
 #   CLUSTER_NAME=fake-gpu         the demo suite needs the default
 #   IMAGE_REGISTRY=NAME           build and install images under another name,
@@ -107,7 +109,13 @@ create_cluster() {
         exit 1
     fi
     mkdir -p tmp/ci
-    if [ "$published" != 1 ]; then
+    if [ "$published" = 1 ]; then
+        :
+    elif [ -n "${PREBUILT_IMAGES:-}" ]; then
+        section "Load ${images[*]}"
+        local part
+        for part in "${images[@]}"; do zstd -dc "$PREBUILT_IMAGES/$part.tar.zst" | docker load; done
+    else
         section "Build ${images[*]}"
         CONTAINER_RUNTIME=docker scripts/build-images.sh "${images[@]}"
     fi

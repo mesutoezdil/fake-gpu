@@ -14,7 +14,7 @@ if [ "${SMI_NATIVE:-0}" != 1 ]; then
     # seccomp profile refuses.
     exec "${CONTAINER_RUNTIME:-podman}" run --rm ${ABI_PLATFORM:+--platform "$ABI_PLATFORM"} \
         --security-opt seccomp=unconfined -e SMI_NATIVE=1 -v "$root:/repo:ro" -w /work \
-        docker.io/library/gcc:14 bash /repo/test/container/smi_abi/run.sh
+        public.ecr.aws/docker/library/gcc:14 bash /repo/test/container/smi_abi/run.sh
 fi
 
 lib="$root/pkg/mocksmi"
