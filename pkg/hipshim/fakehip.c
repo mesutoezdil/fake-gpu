@@ -205,7 +205,9 @@ static int read_card(int card, gpu_t *g) {
     fclose(f);
     return 0;
   }
-  fscanf(f, "%*[^\n]"); // a name longer than the buffer must not leak into the next row
+  // a name longer than the buffer must not leak into the next row
+  int skipped = fscanf(f, "%*[^\n]");
+  (void)skipped;
   int rest = fscanf(f, "%*s %x:%x:%x.%*x %31s %*d %*d %*d %d %d %d %d %d", (unsigned *)&g->domain,
                     (unsigned *)&g->bus, (unsigned *)&g->device, status, &g->cus, &g->gfx_target,
                     &g->render_minor, &g->gfx_mhz, &g->mem_mhz);
