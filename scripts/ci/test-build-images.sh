@@ -13,6 +13,8 @@ cat > "$WORK/podman" <<'STUB'
 echo "podman $*" >> "$CALLS"
 case $* in
     'manifest exists'*) exit 1 ;;
+    pull*) # the archive is there now and need not be later
+        [ -f "${5#oci-archive:}" ] && echo "id-$4" ;;
     *run*arm64*) echo "${ARM_MACHINE:-aarch64}" ;;
     *run*) echo x86_64 ;;
 esac
@@ -54,6 +56,12 @@ pass 'a new version is built, then pushed'
 if ARM_MACHINE=x86_64 release none 'manifest unknown' mock; then fail 'an arm64 image with x86 programs was accepted'; fi
 if grep -q 'manifest push' "$CALLS"; then fail 'pushed an image of the wrong architecture' "$(cat "$CALLS")"; fi
 pass 'an image with programs for another architecture stops the release'
+
+: > "$CALLS"
+"$ROOT/scripts/build-images.sh" mock > "$WORK/out" 2>&1 || fail 'the trial failed' "$(cat "$WORK/out")"
+if grep -q 'docker://\|^helm push' "$CALLS"; then fail 'published without --push' "$(cat "$CALLS")"; fi
+grep -q 'manifest push.* dir:' "$CALLS" || fail 'the trial skipped the push' "$(cat "$CALLS")"
+pass 'a trial pushes to a directory, not to the registry'
 
 if release fake-gpu-driver: 'manifest unknown' mock driver; then fail 'a published tag was replaced' "$(cat "$CALLS")"; fi
 changed_nothing || fail 'built or pushed next to a published tag' "$(cat "$CALLS")"
