@@ -405,7 +405,7 @@ var dpmLevel = regexp.MustCompile(`(?i)(\d+)\s*mhz\s*(\*?)`)
 func DPM(table string) (mhz []uint32, current int) {
 	current = -1
 	for i, m := range dpmLevel.FindAllStringSubmatch(table, -1) {
-		v, _ := strconv.ParseUint(m[1], 10, 32)
+		v, _ := strconv.ParseUint(m[1], 10, 31)
 		mhz = append(mhz, uint32(v))
 		if m[2] == "*" {
 			current = i
