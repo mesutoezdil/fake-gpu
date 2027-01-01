@@ -121,10 +121,12 @@ they show. The files in `demo/` have to keep working with it.
 | `unit-and-docker` | Go and both libraries on amd64 and arm64, then the container scripts |
 | `clusters` | Every cluster suite above on a cluster of its own, `native.py`, and AMD's discovery code on all profiles |
 | `docs-site` | This site |
-| `driver-backend-published`, `spur-demo`, `release-images` | By hand only |
+| `release-images` | Builds every release image and the chart. By hand it publishes them; on a pull request it builds without pushing |
+| `driver-backend-published`, `spur-demo` | By hand only |
 
-All of them run on every pull request and every push to `main`, except `docs-site`
-and `release-images`, which look at their own files. `unit-and-docker` and `clusters`
+`lint`, `unit-and-docker` and `clusters` run on every pull request and every push to
+`main`. `docs-site` runs on both when the site's files change, and `release-images`
+runs on a pull request that changes the build, its chart or its images. `unit-and-docker` and `clusters`
 skip their jobs when a pull request changes only text, and still report through
 `unit-and-docker-result` and `clusters-result`. `clusters` builds each image once per
 architecture and the suites load it. The branch requires `lint`, `unit-and-docker-result`

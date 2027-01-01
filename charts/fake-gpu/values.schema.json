@@ -2,6 +2,32 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
+  "definitions": {
+    "quantities": {
+      "type": "object",
+      "additionalProperties": {
+        "type": [
+          "string",
+          "number"
+        ]
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": {
+          "$ref": "#/definitions/quantities"
+        },
+        "limits": {
+          "$ref": "#/definitions/quantities"
+        },
+        "claims": {
+          "type": "array"
+        }
+      }
+    }
+  },
   "properties": {
     "nameOverride": {
       "type": "string"
@@ -488,7 +514,7 @@
               "minLength": 1
             },
             "resources": {
-              "type": "object"
+              "$ref": "#/definitions/resources"
             }
           }
         },
@@ -512,7 +538,7 @@
               "type": "string"
             },
             "resources": {
-              "type": "object"
+              "$ref": "#/definitions/resources"
             }
           }
         }

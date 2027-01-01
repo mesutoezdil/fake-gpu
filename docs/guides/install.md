@@ -67,7 +67,7 @@ The chart runs one of AMD's two allocators and refuses both at once.
 Set these with `--set` or in a values file. A misspelt key fails the install,
 also under `dra`.
 [values.yaml](../../charts/fake-gpu/values.yaml) has all of them; this table
-lists the ones you change most.
+lists every one, and `scripts/ci/check-repository.py` fails when a key of values.yaml is missing here.
 
 | Value | Default | Effect |
 | --- | --- | --- |
@@ -84,17 +84,39 @@ lists the ones you change most.
 | `nodeSelector` | all nodes | Which nodes get cards. Set `dra.kubeletPlugin.nodeSelector` to the same |
 | `mockRootDir` | `/var/lib/fake-gpu` | The directory on the node. Set `dra.mockSysPath` to its `sys` |
 | `nameOverride`, `fullnameOverride` | empty | Replace the chart's name, or the whole name of the resources (cut to 37 characters) |
-| `image.repository`, `image.tag`, `image.pullPolicy` | `ghcr.io/mesutoezdil/fake-gpu`, the chart's appVersion, `IfNotPresent` | The agent image |
+| `image.repository` | `ghcr.io/mesutoezdil/fake-gpu` | The agent image |
+| `image.tag` | the chart's appVersion | The tag of the agent image |
+| `image.pullPolicy` | `IfNotPresent` | Pull policy of the agent image |
 | `imagePullSecrets` | none | Pull secrets for the agent, exporter, Prometheus, Grafana, device plugin and restart hook. The DRA driver takes `dra.imagePullSecrets` |
 | `tolerations` | `operator: Exists` | Tolerations of the agent, the device plugin and the exporter |
 | `api.port` | `8080` | The port of the agent's API and console |
 | `dashboard.nodePort` | `30080` | The node port of the console. It must differ from `monitoring.grafana.nodePort` |
 | `prometheus.serviceMonitor.enabled` | `false` | A ServiceMonitor for the agent's `/metrics` |
-| `metricsExporter.image` | the fake exporter image | The exporter image. `metricsExporter.serviceMonitor.*` and `metricsExporter.dashboard.enabled` cover the Prometheus Operator and a Grafana of your own |
-| `monitoring.prometheus.image`, `monitoring.grafana.image` | pinned upstream images | The images of the bundled Prometheus and Grafana |
-| `monitoring.grafana.enabled`, `.nodePort`, `.adminPassword` | `true`, `30300`, `fake-gpu` | Grafana and how to reach it |
+| `prometheus.serviceMonitor.interval` | `15s` | Its scrape interval |
+| `metricsExporter.image` | the fake exporter image | The exporter image |
+| `metricsExporter.imagePullPolicy` | `IfNotPresent` | Pull policy of the exporter image |
+| `metricsExporter.readinessTimeoutSeconds` | `5` | Readiness probe timeout of the exporter. Raise it where the exporter runs under emulation |
+| `metricsExporter.serviceMonitor.enabled` | `false` | A ServiceMonitor for the exporter, for the Prometheus Operator |
+| `metricsExporter.serviceMonitor.interval` | `15s` | Its scrape interval |
+| `metricsExporter.dashboard.enabled` | `false` | The dashboard in a ConfigMap that the sidecar of a Grafana of your own finds |
+| `monitoring.prometheus.image` | `docker.io/prom/prometheus:v3.15.0-distroless` | The image of the bundled Prometheus |
+| `monitoring.prometheus.resources.requests` | `cpu: 100m`, `memory: 128Mi` | What Prometheus requests |
+| `monitoring.prometheus.resources.limits` | `memory: 512Mi` | The limits of Prometheus |
+| `monitoring.grafana.enabled` | `true` | Grafana |
+| `monitoring.grafana.image` | `docker.io/grafana/grafana:13.2.3-distroless` | The image of the bundled Grafana |
+| `monitoring.grafana.nodePort` | `30300` | The node port of Grafana |
+| `monitoring.grafana.adminPassword` | `fake-gpu` | The password of the Grafana user `admin` |
+| `monitoring.grafana.resources.requests` | `cpu: 100m`, `memory: 256Mi` | What Grafana requests |
+| `monitoring.grafana.resources.limits` | `memory: 1Gi` | The limits of Grafana |
 | `devicePlugin.image` | `docker.io/rocm/k8s-device-plugin:1.31.0.12` | The device plugin image |
+| `devicePlugin.imagePullPolicy` | `IfNotPresent` | Pull policy of the device plugin image |
 | `devicePlugin.namespace` | `kube-system` | Where the device plugin runs, see [device plugin](device-plugin.md) |
+| `dra.allowDefaultNamespace` | `false` | Lets the DRA driver run in the `default` namespace |
+| `dra.mockSysPath` | `/var/lib/fake-gpu/sys` | The `sys` directory of `mockRootDir` |
+| `dra.image.repository`, `dra.image.tag` | `ghcr.io/mesutoezdil/amd-gpu-dra-driver`, `v1.0.1-fake.1` | The DRA driver image |
+| `dra.image.pullPolicy` | `IfNotPresent` | Pull policy of the DRA driver image |
+| `dra.kubeletPlugin.nodeSelector`, `dra.kubeletPlugin.tolerations` | all nodes, `operator: Exists` | Placement of the DRA driver |
+| `keepRealNodes` | `false` | Keeps a node that a real device owns, see below |
 
 Leave the chart off nodes with a GPU. The agent creates `/dev/kfd` and the nodes
 in `/dev/dri` that have the numbers of its cards. If a real device of any
