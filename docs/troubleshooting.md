@@ -119,10 +119,13 @@ fault.
 ### `rocm-smi` or `amd-smi` prints N/A
 
 The mock has no value for it, for example fan speed and voltage.
-`amd-smi partition -a` lists every compute profile the card accepts (SPX, DPX,
-TPX, QPX, CPX) with the partitions, memory modes and XCCs of each, from the XCC
-count in the state. Cards with one XCC, such as MI210 and MI250X, and the
-second and later partitions of a split card have none and print N/A.
+`amd-smi partition -a` lists every compute profile the hardware supports (SPX, DPX,
+TPX, QPX, CPX, where the XCC count allows) with the partitions, memory modes and XCCs of each, from the XCC
+count in the state, laid out as amd-smi does: the GPU on its first row, `*` on
+the current mode, and a partition ID on that row only. It is not the list of
+modes you can switch to now, which is `available_compute_partition` in sysfs. Cards with one XCC, such
+as MI210 and MI250X, print N/A. A crashed card named with `--gpu` answers
+`Can not find a device: GPU 'N'` with code -3, and stays in `amd-smi list`.
 
 ## CUSE
 

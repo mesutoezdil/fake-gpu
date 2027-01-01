@@ -70,9 +70,17 @@ APU has its own 24 cores, 96 in all.
 ## Partition modes
 
 Only `mi300x` can start partitioned, in [DPX](../guides/partition-allocation.md).
-Sysfs lists the modes each model has on real hardware: SPX, TPX and CPX for the
-MI300A, SPX, DPX, QPX and CPX for the later ones, none for MI210 and MI250X. A partitioned card keeps the power cap of the socket,
-and lists only the memory modes its compute mode allows: NPS1 and NPS2 in DPX.
+Sysfs `available_memory_partition` lists the memory modes the card supports: NPS1,
+NPS2 and NPS4 for the MI300X and MI325X, NPS1 and NPS2 for the MI350 series, none for the MI300A. They do not change with the compute mode.
+`available_compute_partition` lists the compute modes that fit the current memory
+mode, as the driver does: SPX, DPX, QPX and CPX in NPS1, and DPX alone in NPS2. It
+has SPX, TPX and CPX for the MI300A, and no file for MI210 and MI250X. A partitioned
+card keeps the power cap of the socket.
+
+`amd-smi partition -a` lists every compute mode the hardware supports, whatever the
+current one, with the memory modes each can use (SPX: NPS1, DPX: NPS1 and NPS2, QPX
+and CPX: NPS1 and NPS4, or NPS1 and NPS2 on the MI350 series). So in SPX the table
+says NPS1 for SPX while `partition -m` lists the memory modes of the card.
 
 ## Copy your own card
 

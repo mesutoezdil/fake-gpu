@@ -867,28 +867,41 @@ var partitionOptions = []opt{
 func partitions(r *request) (page, error) {
 	var current, memory, profiles, resources []obj
 	for _, c := range r.cards {
-		current = append(current, obj{{"gpu_id", c.Index}, {"memory", c.mode("memory")}, {"accelerator_type", c.mode("compute")},
-			{"accelerator_profile_index", na}, {"partition_id", strconv.Itoa(c.slice)}})
-		caps := strings.ReplaceAll(c.device("available_memory_partition"), ", ", ",")
-		memory = append(memory, obj{{"gpu_id", c.Index}, {"memory_partition_caps", orNA(caps)}, {"current_memory_partition", c.mode("memory")}})
 		list := computeProfiles(c.CardXCCs, c.DeviceID, c.GFXTarget)
-		if c.slice > 0 || len(list) == 0 {
-			profiles = append(profiles, append(obj{{"gpu_id", c.Index}}, nothing("profile_index memory_partition_caps accelerator_type partition_id "+
-				"num_partitions num_resources resource_index resource_type resource_instances resources_shared")...))
-			continue
-		}
-		for _, q := range list {
-			profiles = append(profiles, obj{{"gpu_id", c.Index}, {"profile_index", strconv.Itoa(q.index)}, {"memory_partition_caps", q.memory},
-				{"accelerator_type", q.mode}, {"partition_id", idList(q.partitions)}, {"num_partitions", q.partitions}, {"num_resources", 1},
-				{"resource_index", strconv.Itoa(q.index)}, {"resource_type", "XCC"}, {"resource_instances", q.xccs}, {"resources_shared", 1}})
-			row := obj{{"resource_index", strconv.Itoa(q.index)}, {"resource_type", "XCC"}, {"resource_instances", q.xccs}, {"resources_shared", 1}}
-			if !slices.ContainsFunc(resources, func(o obj) bool { return fmt.Sprint(o) == fmt.Sprint(row) }) {
-				resources = append(resources, row)
+		index := any(na)
+		if c.slice == 0 {
+			if i := slices.IndexFunc(list, func(q computeProfile) bool { return q.mode == fmt.Sprint(c.mode("compute")) }); i >= 0 {
+				index = list[i].index
 			}
 		}
-	}
-	if len(resources) == 0 {
-		resources = []obj{nothing("resource_index resource_type resource_instances resources_shared")}
+		current = append(current, obj{{"gpu_id", c.Index}, {"memory", c.mode("memory")}, {"accelerator_type", c.mode("compute")},
+			{"accelerator_profile_index", index}, {"partition_id", strconv.Itoa(c.slice)}})
+		caps := strings.ReplaceAll(c.device("available_memory_partition"), ", ", ",")
+		memory = append(memory, obj{{"gpu_id", c.Index}, {"memory_partition_caps", orNA(caps)}, {"current_memory_partition", c.mode("memory")}})
+		if len(list) == 0 {
+			profiles = append(profiles, obj{{"gpu_id", c.Index}, {"profile_index", na}, {"memory_partition_caps", na}, {"accelerator_type", na},
+				{"partition_id", "0"}, {"num_partitions", na}, {"num_resources", na}, {"resource_index", na}, {"resource_type", na},
+				{"resource_instances", na}, {"resources_shared", na}})
+			resources = append(resources, nothing("resource_index resource_type resource_instances resources_shared"))
+			continue
+		}
+		// As in amd-smi, the GPU shows on its first row only, * marks the
+		// current mode, and only that row has a partition ID; slices after the
+		// first have no current profile.
+		for i, q := range list {
+			gpu, mode, id := any(""), q.mode, any(na)
+			if i == 0 {
+				gpu = c.Index
+			}
+			if c.slice == 0 && fmt.Sprint(c.mode("compute")) == q.mode {
+				mode += "*"
+				id = strconv.Itoa(c.slice)
+			}
+			profiles = append(profiles, obj{{"gpu_id", gpu}, {"profile_index", q.index}, {"memory_partition_caps", q.memory},
+				{"accelerator_type", mode}, {"partition_id", id}, {"num_partitions", q.partitions}, {"num_resources", 1},
+				{"resource_index", q.index}, {"resource_type", "XCC"}, {"resource_instances", q.xccs}, {"resources_shared", 1}})
+			resources = append(resources, obj{{"resource_index", q.index}, {"resource_type", "XCC"}, {"resource_instances", q.xccs}, {"resources_shared", 1}})
+		}
 	}
 	var p page
 	var all obj
@@ -918,6 +931,9 @@ func partitions(r *request) (page, error) {
 			for i, f := range row {
 				width[i] = max(width[i], len(fmt.Sprint(f.val))+2)
 			}
+		}
+		if t.key == "partition_profiles" {
+			width[4] = 17 // PARTITION_ID, as amd-smi prints it
 		}
 		for i, f := range t.rows[0] {
 			p.text += fmt.Sprintf("%-*s", width[i], strings.ToUpper(f.key))

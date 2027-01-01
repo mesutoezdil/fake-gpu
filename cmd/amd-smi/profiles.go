@@ -1,10 +1,5 @@
 package main
 
-import (
-	"strconv"
-	"strings"
-)
-
 // computeProfile is a compute partition mode of a card with the given XCC
 // count, as the amdgpu driver accepts it (__aqua_vanjaram_is_valid_mode) and
 // as pkg/mocksmi lists it in amdsmi_get_gpu_accelerator_partition_profile_config.
@@ -42,28 +37,18 @@ func computeProfiles(xcc uint32, device, target uint32) []computeProfile {
 	return out
 }
 
-// memoryCaps are the memory modes a compute mode can run with. MI300A has no
-// NPS switch, and gfx950 (MI350 series) takes NPS2 in QPX and CPX as well.
+// memoryCaps are the memory modes a compute mode can run with: those of
+// __aqua_vanjaram_get_px_mode_info that the card supports. MI300A has no NPS
+// switch, and gfx950 (MI350 series) has NPS1 and NPS2 only, so QPX and CPX take
+// NPS2 there and NPS4 elsewhere.
 func memoryCaps(mode string, device, target uint32) string {
-	switch mode {
-	case "SPX":
+	switch {
+	case mode == "SPX", device == 0x74a0 && mode != "DPX":
 		return "NPS1"
-	case "DPX":
+	case mode == "DPX":
+		return "NPS1,NPS2"
+	case target >= 90500:
 		return "NPS1,NPS2"
 	}
-	switch {
-	case device == 0x74a0:
-		return "NPS1"
-	case mode != "TPX" && target >= 90500:
-		return "NPS1,NPS2,NPS4"
-	}
 	return "NPS1,NPS4"
-}
-
-func idList(n int) string {
-	ids := make([]string, n)
-	for i := range ids {
-		ids[i] = strconv.Itoa(i)
-	}
-	return strings.Join(ids, ",")
 }

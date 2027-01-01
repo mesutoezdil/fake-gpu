@@ -554,7 +554,7 @@ func TestCrashedGPUIsLost(t *testing.T) {
 		t.Errorf("list does not show the crashed card:\n%s", out)
 	}
 	_, errOut, code := cli("amd-smi metric -g 2")
-	if code == 0 || !strings.Contains(errOut, "-3") {
+	if code == 0 || !strings.Contains(errOut, "Can not find a device: GPU '2' Error code: -3") || strings.Contains(errOut, "crashed") {
 		t.Errorf("exit %d, %q", code, errOut)
 	}
 	must(t, "amd-smi metric -g 1")
@@ -611,7 +611,7 @@ func TestPartitionProfiles(t *testing.T) {
 		{"mi250x", ""},
 		{"mi300x", "SPX:1:NPS1:8 DPX:2:NPS1,NPS2:4 QPX:4:NPS1,NPS4:2 CPX:8:NPS1,NPS4:1"},
 		{"mi300a", "SPX:1:NPS1:6 TPX:3:NPS1:2 CPX:6:NPS1:1"},
-		{"mi350x", "SPX:1:NPS1:8 DPX:2:NPS1,NPS2:4 QPX:4:NPS1,NPS2,NPS4:2 CPX:8:NPS1,NPS2,NPS4:1"},
+		{"mi350x", "SPX:1:NPS1:8 DPX:2:NPS1,NPS2:4 QPX:4:NPS1,NPS2:2 CPX:8:NPS1,NPS2:1"},
 	} {
 		p, err := profile.Load("../../profiles/" + c.file + ".yaml")
 		if err != nil {
@@ -632,7 +632,7 @@ func TestPartitionProfiles(t *testing.T) {
 			if r["accelerator_type"] == na {
 				continue
 			}
-			got = append(got, fmt.Sprintf("%v:%v:%v:%v", r["accelerator_type"], r["num_partitions"], r["memory_partition_caps"], r["resource_instances"]))
+			got = append(got, fmt.Sprintf("%v:%v:%v:%v", strings.TrimSuffix(r["accelerator_type"].(string), "*"), r["num_partitions"], r["memory_partition_caps"], r["resource_instances"]))
 		}
 		if strings.Join(got, " ") != c.want {
 			t.Errorf("%s: profiles %q, want %q", c.file, got, c.want)
@@ -640,15 +640,59 @@ func TestPartitionProfiles(t *testing.T) {
 	}
 }
 
+// The table lists what the hardware supports, in any mode, while the card
+// offers fewer modes in sysfs, and the current one has its index.
+func TestPartitionProfileIndex(t *testing.T) {
+	state(t, "DPX", nil)
+	for path, want := range map[string]any{"current_partition.0.accelerator_profile_index": 1.0,
+		"current_partition.1.accelerator_profile_index": na} {
+		if got := at(t, "amd-smi partition -c --json", path); got != want {
+			t.Errorf("%s is %v, want %v", path, got, want)
+		}
+	}
+	if got := at(t, "amd-smi partition -m --json", "memory_partition.0.memory_partition_caps"); got != "NPS1,NPS2,NPS4" {
+		t.Errorf("memory caps %v", got)
+	}
+}
+
 func TestPartitionProfilesText(t *testing.T) {
 	state(t, "DPX", nil)
 	out := must(t, "amd-smi partition -a")
-	for _, want := range []string{"PROFILE_INDEX", "0,1  ", "XCC", "ACCELERATOR_PARTITION_RESOURCES:"} {
+	for _, want := range []string{"PROFILE_INDEX", "XCC", "ACCELERATOR_PARTITION_RESOURCES:", "Legend:"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "N/A") == false {
-		t.Error("the second partition of the card should stay N/A")
+	if !strings.Contains(out, "DPX*  ") || strings.Contains(out, "SPX*") {
+		t.Errorf("only the current mode has a star:\n%s", out)
+	}
+}
+
+// The profile rows follow amd-smi: the GPU shows on its first row, the partition
+// ID only on the current mode, and the resources count on across profiles.
+func TestPartitionProfileRows(t *testing.T) {
+	state(t, "", nil)
+	var sections map[string][]map[string]any
+	if err := json.Unmarshal([]byte(must(t, "amd-smi partition -a -g 1 --json")), &sections); err != nil {
+		t.Fatal(err)
+	}
+	rows := sections["partition_profiles"]
+	if len(rows) != 4 {
+		t.Fatalf("%d profiles: %v", len(rows), rows)
+	}
+	for i, r := range rows {
+		gpu, star, id := any(""), "SPX", any(na)
+		if i == 0 {
+			gpu, star, id = 1.0, "SPX*", "0"
+		}
+		if i > 0 {
+			star = []string{"", "DPX", "QPX", "CPX"}[i]
+		}
+		if r["gpu_id"] != gpu || r["accelerator_type"] != star || r["partition_id"] != id || r["resource_index"] != float64(i) {
+			t.Errorf("row %d: %v", i, r)
+		}
+	}
+	if !strings.Contains(must(t, "amd-smi partition -a -g 1"), "SPX*              0                1 ") {
+		t.Error("partition ID is not padded to 17")
 	}
 }
