@@ -8,12 +8,14 @@ apt-get update -qq >/dev/null
 apt-get install -y -qq --no-install-recommends gcc make libc6-dev libdrm-dev libfuse3-dev pkg-config procps curl >/dev/null
 work=$(mktemp -d /work.XXXXXX)
 trap 'pkill -9 -x node-agent 2>/dev/null || true; pkill -9 -x mock-device 2>/dev/null || true; rm -rf "$work"' EXIT
-gcc -std=gnu11 -O2 -Wall -Wextra -Werror -pthread -o /usr/local/bin/mock-device pkg/mockdriver/native/device.c $(pkg-config --cflags --libs fuse3)
+read -r -a fuse <<< "$(pkg-config --cflags --libs fuse3)"
+read -r -a drm <<< "$(pkg-config --cflags libdrm)"
+gcc -std=gnu11 -O2 -Wall -Wextra -Werror -pthread -o /usr/local/bin/mock-device pkg/mockdriver/native/device.c "${fuse[@]}"
 make -s -C pkg/mocksmi && make -s -C pkg/hipshim
 mkdir -p /usr/lib64 /opt/fake-gpu/lib
 cp pkg/mocksmi/libamd_smi.so pkg/hipshim/libfakehip.so /usr/lib64/
 ln -sf libamd_smi.so /usr/lib64/libamd_smi.so.27
-gcc -std=gnu11 -O2 -Wall -Wextra -Werror $(pkg-config --cflags libdrm) -fPIC -fvisibility=hidden -shared -Wl,-soname,libdrm_amdgpu.so.1 \
+gcc -std=gnu11 -O2 -Wall -Wextra -Werror "${drm[@]}" -fPIC -fvisibility=hidden -shared -Wl,-soname,libdrm_amdgpu.so.1 \
     -o /opt/fake-gpu/lib/libdrm_amdgpu.so.1 pkg/mockdriver/native/drm.c
 CGO_ENABLED=0 go build -o /usr/local/bin/node-agent ./cmd/node-agent
 
@@ -71,11 +73,11 @@ api "actions/recover?gpu=3" >/dev/null
 eventually 10 bash -c '[ -c /dev/dri/card3 ]' || fail "recovered GPU 3 not back in /dev"
 for slug in mi300a mi300x; do
     api "profiles/switch?profile=$slug" >/dev/null
-    n=$(ls /dev/dri | grep -c '^card') || true
+    n=$(printf '%s\n' /dev/dri/card* | wc -l)
     [ "$n" = "$( [ $slug = mi300a ] && echo 4 || echo 8 )" ] || fail "$slug: $n cards in /dev/dri"
     [ "$(helpers)" = $((2 * n + 1)) ] || fail "$slug: $n cards but $(helpers) helpers"
     [ ! -e "/dev/dri/card$n" ] || fail "$slug: stale card$n"
-    [ "$(ls /dev/dri | grep -c '^renderD')" = "$n" ] || fail "$slug: stale render nodes: $(ls /dev/dri)"
+    [ "$(printf '%s\n' /dev/dri/renderD* | wc -l)" = "$n" ] || fail "$slug: stale render nodes: $(ls /dev/dri)"
     pass "profile switch to $slug keeps helpers and nodes in step ($n GPUs)"
 done
 kill -TERM "$agent_pid"; wait "$agent_pid" || true
