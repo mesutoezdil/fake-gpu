@@ -2,6 +2,9 @@
 # Build the release images and the Helm chart, and optionally publish them.
 #
 #   scripts/build-images.sh [--push] [dra|node|mock|exporter|driver|chart ...]
+#   scripts/build-images.sh [--push] --arch ARCH PART ...
+#   scripts/build-images.sh [--push] --merge [PART ...]
+#   scripts/build-images.sh --missing [PART ...]
 #
 # Without names it builds everything. Versions come from scripts/release.env.
 # --push never replaces a tag: it checks every tag first and publishes only
@@ -10,10 +13,18 @@
 # is missing is built and pushed. The git tag vX.Y.Z is what makes a version
 # final, so --push refuses once it exists; the release workflow creates it last.
 #
+# The release workflow splits the publish across jobs instead: --missing lists
+# what the registry lacks, --arch builds one architecture of each part on a
+# machine of that architecture and, with --push, pushes it by digest only (no tag)
+# and records the digest in DIGESTS, and --merge joins the digests of every
+# architecture into the release tag, then packages and pushes the chart. Without
+# --push both only build and print what they would do.
+#
 #   CONTAINER_RUNTIME  podman (default when installed) or docker. Docker builds
 #                      either way. Publishing needs podman, which keeps both
 #                      architectures in one tag, and skopeo, which asks the
 #                      registry about tags.
+#   DIGESTS            where --arch writes and --merge reads digests, default tmp/digests
 #   ARCHES             default "amd64 arm64" with podman, this machine's with docker
 #   IMAGE_REGISTRY     default ghcr.io/mesutoezdil
 #   REGISTRY_AUTHFILE  registry credentials for podman and helm
@@ -25,18 +36,44 @@ source "$ROOT/scripts/release.env"
 die() { echo "build-images: $*" >&2; exit 1; }
 
 push=false
+missing=false
+merge=false
+only_arch=
 parts=()
-for arg; do
-    case $arg in
+while [ $# -gt 0 ]; do
+    case $1 in
         --push) push=true ;;
-        dra | node | mock | exporter | driver | chart) parts+=("$arg") ;;
-        *) die "unknown argument $arg; see the top of this script" ;;
+        --missing) missing=true ;;
+        --merge) merge=true ;;
+        --arch)
+            [ $# -ge 2 ] || die "--arch needs amd64 or arm64"
+            only_arch=$2
+            shift
+            ;;
+        dra | node | mock | exporter | driver | chart) parts+=("$1") ;;
+        *) die "unknown argument $1; see the top of this script" ;;
     esac
+    shift
 done
+case $only_arch in '' | amd64 | arm64) ;; *) die "--arch is amd64 or arm64, not $only_arch" ;; esac
+[ -z "$only_arch" ] || ! $merge || die "--arch and --merge are separate steps"
+[ -z "$only_arch" ] || ! $missing || die "--arch and --missing are separate steps"
+! $merge || ! $missing || die "--merge and --missing are separate steps"
 [ ${#parts[@]} -gt 0 ] || parts=(dra node mock exporter driver chart)
+if [ -n "$only_arch" ]; then
+    for part in "${parts[@]}"; do [ "$part" != chart ] || die "the chart has no architecture"; done
+fi
+DIGESTS=${DIGESTS:-$ROOT/tmp/digests}
+# check: ask the registry and the remote what is already released.
+check=$push
+! $missing || check=true
 
 runtime=${CONTAINER_RUNTIME:-$(command -v podman >/dev/null && echo podman || echo docker)}
-if [ "$runtime" = podman ]; then
+if [ -n "$only_arch" ] || $merge || $missing; then
+    runtime=docker
+    arches=${ARCHES:-amd64 arm64}
+    [ -z "$only_arch" ] || arches=$only_arch
+elif [ "$runtime" = podman ]; then
     arches=${ARCHES:-amd64 arm64}
 else
     if $push; then die "--push needs podman"; fi
@@ -101,7 +138,26 @@ image() {
     local arch=$1 ref=$2
     shift 2
     echo "==> $ref ($arch)"
-    if [ "$runtime" = podman ]; then
+    if [ -n "$only_arch" ]; then
+        local machine meta=$WORK/meta.json digest
+        docker buildx build --platform "linux/$arch" --provenance=false --load --tag "$ref" "$@"
+        machine=$(docker run --rm --platform "linux/$arch" --entrypoint uname "$ref" -m)
+        case $arch-$machine in
+            amd64-x86_64 | arm64-aarch64) ;;
+            *) die "$ref for $arch has programs for $machine" ;;
+        esac
+        mkdir -p "$DIGESTS"
+        if $push; then
+            # Without a tag nothing can be installed from it until --merge names it.
+            docker buildx build --platform "linux/$arch" --provenance=false --metadata-file "$meta" \
+                --output "type=image,name=${ref%:*},push-by-digest=true,name-canonical=true,push=true" "$@"
+            digest=$(sed -n 's/.*"containerimage.digest": *"\([^"]*\)".*/\1/p' "$meta")
+            [[ $digest == sha256:* ]] || die "no digest came back for $ref ($arch)"
+        else
+            digest=$(docker image inspect --format '{{.Id}}' "$ref")
+        fi
+        echo "$digest" > "$DIGESTS/$current_part-$arch"
+    elif [ "$runtime" = podman ]; then
         # Podman 4.9 mixes the platforms up when a Dockerfile names two.
         local archive=$WORK/image.tar id machine
         docker buildx build --platform "linux/$arch" --provenance=false --output "type=oci,dest=$archive" "$@"
@@ -136,6 +192,7 @@ amd_program() {
 
 build() {
     local part=$1 arch=$2 context=$WORK/$1-$2
+    current_part=$part
     case $part in
         dra)
             amd_source dra-src ROCm/k8s-gpu-dra-driver "$DRA_COMMIT"
@@ -163,22 +220,51 @@ build() {
     esac
 }
 
-if $push && tag_released; then
+if $check && tag_released; then
     die "v$RELEASE_VERSION is released; raise the version with scripts/release/bump.sh"
 fi
 
 todo=()
 for part in "${parts[@]}"; do
     if [ "$part" = chart ]; then chart_matches_release; fi
-    if $push && published "$(ref "$part")"; then
+    # --arch was told by --missing what to build, and must leave a digest for each.
+    if $check && [ -z "$only_arch" ] && published "$(ref "$part")"; then
         # AMD's driver changes only with its pins, so its tag outlives releases.
         # Any other tag was pushed by an earlier run of this version that stopped
         # before the git tag: keep what is there and finish the rest.
-        echo "==> $(ref "$part") is already published, keeping it ($(digest "$(ref "$part")"))"
+        echo "==> $(ref "$part") is already published, keeping it ($(digest "$(ref "$part")"))" >&2
         continue
     fi
     todo+=("$part")
 done
+
+if $missing; then
+    printf '%s\n' ${todo[@]+"${todo[@]}"}
+    exit 0
+fi
+
+if $merge; then
+    for part in ${todo[@]+"${todo[@]}"}; do
+        [ "$part" != chart ] || continue
+        sources=()
+        for arch in $arches; do
+            [ -s "$DIGESTS/$part-$arch" ] || die "no $arch digest for $part in $DIGESTS"
+            sources+=("$(ref "$part" | sed 's/:[^:/]*$//')@$(cat "$DIGESTS/$part-$arch")")
+        done
+        echo "==> $(ref "$part") from ${sources[*]}"
+        if $push; then docker buildx imagetools create --tag "$(ref "$part")" "${sources[@]}"; fi
+    done
+    # The chart goes last: it must not be installable before its images are.
+    for part in ${todo[@]+"${todo[@]}"}; do
+        [ "$part" = chart ] || continue
+        helm package "$ROOT/charts/fake-gpu" --destination "$ROOT/tmp/release"
+        if $push; then
+            helm push "$ROOT/tmp/release/fake-gpu-$CHART_VERSION.tgz" "oci://$IMAGE_REGISTRY" \
+                ${REGISTRY_AUTHFILE:+--registry-config "$REGISTRY_AUTHFILE"}
+        fi
+    done
+    exit 0
+fi
 
 for part in ${todo[@]+"${todo[@]}"}; do
     if [ "$part" = chart ]; then
@@ -186,7 +272,7 @@ for part in ${todo[@]+"${todo[@]}"}; do
         continue
     fi
     # A manifest list left by an earlier build would keep its old entries.
-    if [ "$runtime" = podman ]; then
+    if [ "$runtime" = podman ] && [ -z "$only_arch" ]; then
         ! podman manifest exists "$(ref "$part")" || podman manifest rm "$(ref "$part")"
         podman manifest create "$(ref "$part")"
     fi
@@ -195,6 +281,7 @@ done
 
 # The chart goes last: it must not be installable before its images are.
 # Without --push the images go to a directory, so a trial covers this step too.
+[ -z "$only_arch" ] || exit 0
 for part in ${todo[@]+"${todo[@]}"}; do
     if [ "$part" = chart ] || [ "$runtime" != podman ]; then continue; fi
     if $push; then target=docker://$(ref "$part"); else target=dir:$WORK/trial; fi

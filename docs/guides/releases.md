@@ -12,7 +12,9 @@ Use the newest release, and name its version every time you install. A tag is
 never replaced, so the same version always installs the same thing. A version
 counts as released once its git tag and GitHub release exist; the tag is created
 after the images and the chart, so an image of a version without a release is from a
-publish that is not finished yet.
+publish that is not finished yet. An image tag appears only with both
+architectures in it: each architecture is pushed without a tag first, and the tag
+is set once both are there.
 
 | What | Where |
 | --- | --- |
