@@ -467,6 +467,7 @@ static void profile_fill(const struct gpu *g, int mode, unsigned xcc, uint32_t i
   case AMDSMI_ACCELERATOR_PARTITION_SPX: break;
   case AMDSMI_ACCELERATOR_PARTITION_DPX: caps.nps_flags.nps2_cap = 1; break;
   default:
+    if (g->device == 0x74a0) break; // MI300A has no NPS switch
     caps.nps_flags.nps4_cap = 1;
     // gfx950 (MI350 series) takes NPS2 in QPX and CPX too
     if (modes[mode].type != AMDSMI_ACCELERATOR_PARTITION_TPX && g->target >= 90500) caps.nps_flags.nps2_cap = 1;

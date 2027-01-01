@@ -109,6 +109,20 @@ func TestPartitioningKeepsTheModes(t *testing.T) {
 	}
 }
 
+func TestNoNUMANode(t *testing.T) {
+	text, err := os.ReadFile("../../profiles/mi300x.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := loadText(t, strings.ReplaceAll(string(text), "numa_node: 0", "numa_node: -1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.NUMA(p.Devices[0].BDF); got != -1 {
+		t.Errorf("NUMA node %d, want -1", got)
+	}
+}
+
 func TestComputeModes(t *testing.T) {
 	c := catalog(t)
 	for slug, want := range map[string]string{

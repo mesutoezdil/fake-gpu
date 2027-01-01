@@ -55,10 +55,10 @@ class Agent:
         self.name = f'fake-gpu-native-{uuid.uuid4().hex[:8]}'
         self.volumes = {f'{self.name}-state': ROOT, f'{self.name}-dev': HOST_DEV}
 
-    def start(self, profile):
+    def start(self, profile, partition='SPX'):
         mounts = [arg for name, path in self.volumes.items() for arg in ('-v', f'{name}:{path}')]
         runtime('run', '-d', '--name', self.name, '--privileged', '-p', '127.0.0.1::8080', *mounts, IMAGE,
-                'node-agent', f'--config=/etc/fake-gpu/profiles/{profile.slug}.yaml',
+                'node-agent', f'--config=/etc/fake-gpu/profiles/{profile.slug}.yaml', f'--partition={partition}',
                 '--device-backend=cuse', f'--cuse-host-dev={HOST_DEV}')
         self.url = 'http://' + runtime('port', self.name, '8080/tcp').splitlines()[0]
         e2e.wait_for(lambda: e2e.http_json(self.url + '/api/gpus'), 'agent serves its API', timeout=60)
@@ -184,6 +184,12 @@ def main():
         assert agent.files(f'{ROOT}/dev/dri') == agent.files(f'{HOST_DEV}/dri') == []
         assert 'device-major' not in agent.files(ROOT) and 'kfd' not in agent.files(HOST_DEV)
         e2e.ok('a clean shutdown removes every node')
+        agent.remove()
+
+        agent.start(large, 'DPX')
+        large.gpus *= 2
+        check_devices(agent, large)
+        e2e.ok('in DPX both halves of a card report the whole card')
     except BaseException:
         print(e2e.run([RUNTIME, 'logs', '--tail', '50', agent.name], check=False).stderr, file=sys.stderr)
         raise

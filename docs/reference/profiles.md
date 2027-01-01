@@ -109,12 +109,14 @@ device_defaults:
 pcie_topology:
   root_complexes:
     - id: pci0000:00
-      numa_node: 0 # -1 for a card without NUMA affinity
+      numa_node: 0
       devices: ["0000:05:00.0", "0000:06:00.0"]
 ```
 
 The cards are numbered in the order of the addresses. Device IDs, UUIDs, render
 minors, stream processors and the like are derived unless the file sets them.
+`numa_node: -1` is a root complex without a NUMA node, which is what Linux reports
+in many VMs.
 [profile.go](../../pkg/profile/profile.go) lists every key. An unknown key or a
 contradiction, such as more used memory than there is, stops the agent with a
 message.
