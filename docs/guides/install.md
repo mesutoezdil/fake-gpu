@@ -125,6 +125,25 @@ agent stops with an error and leaves that node alone, because a pod given the
 fake card would get the real one. `keepRealNodes=true` makes it keep that node
 and go on, which suits a display adapter that no pod asks for.
 
+### Security defaults
+
+The chart is for test clusters, and its defaults are open. The API and the console
+ask for no login, and anyone who can reach the node can inject faults and change
+the cards. The console is on NodePort 30080. Grafana is on NodePort 30300, with
+the user `admin` and the password `fake-gpu`. Close what you do not need:
+
+```bash
+helm upgrade fake-gpu charts/fake-gpu -n fake-gpu --reuse-values \
+    --set dashboard.enabled=false \
+    --set monitoring.grafana.enabled=false
+```
+
+`dashboard.enabled=false` turns the console's service into a ClusterIP, so no node
+port opens; the API keeps running and is reachable inside the cluster, for example
+with `kubectl port-forward`. `monitoring.grafana.adminPassword` sets another
+Grafana password. Do not install the chart on a cluster that is open to people you
+do not trust.
+
 ## Change the cards
 
 Delete the pods that hold a GPU, then upgrade:

@@ -104,6 +104,19 @@ kubectl -n monitoring port-forward svc/monitoring-grafana 3000:80
 Without `FAKE_GPU_CHART` the script takes the published chart. If the bundled
 Grafana still has port 3000, pick another one for the port-forward.
 
+## Why v1.5.2
+
+The exporter image stays on v1.5.2 although `amdsmi.h` in the mock is from
+v1.5.4. v1.5.4 was tried and breaks the demo suites. With high resolution mode
+off it serves metrics from a snapshot store and never resets the gauges, so the
+series of a deleted pod stays and can be served instead of the pod that now holds
+the card. That is a bug in the exporter, which no change to the mock can fix.
+The header is safe to keep ahead of the agent: between the two tags only extra
+GPU block values and `AMDSMI_GPU_BLOCK_LAST` changed. The details and the
+revisit condition are in
+[deploy/metrics-exporter/UPSTREAM.md](../../deploy/metrics-exporter/UPSTREAM.md)
+and [pkg/mocksmi/UPSTREAM.md](../../pkg/mocksmi/UPSTREAM.md).
+
 ## Limits
 
 The exporter is built for amd64. On arm64 the image runs it with QEMU, which works

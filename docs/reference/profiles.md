@@ -17,8 +17,9 @@ by its file name; every node of an installation gets the same.
 | `mi355x` | 8 | 288 GiB HBM3E | 256 | gfx950 | 1400 W | Gen5 | 1 hive |
 
 An MI250X module has two dies, and the driver shows each as a GPU. Eight modules
-are therefore 16 GPUs, each with half of the module's memory, compute units and
-500 W. The real driver reports the module's power on the first die only.
+are therefore 16 GPUs, each with half of the module's memory and compute units and a
+power cap of 250 W, half of the module's 500 W. The real driver reports the
+module's power on the first die only.
 
 The 16 dies form two hives of eight, the dies of four modules each, as in the
 node AMD draws in its
