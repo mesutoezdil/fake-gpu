@@ -591,7 +591,9 @@ amdsmi_status_t amdsmi_get_gpu_bad_page_info(amdsmi_processor_handle handle, uin
 // ---- errors ----
 
 // The counters belong to the card, so any slice reports what was injected into
-// all of them. GPU Agent asks only slice 0.
+// all of them. GPU Agent asks only slice 0. A crashed card has taken an uncorrectable
+// error: in high resolution mode the exporter has no CPER records and calls a GPU
+// unhealthy by these counters only.
 static uint64_t card_errors(const struct gpu *g) {
   uint64_t errors = g->ecc;
   for (int i = 0, count = gpu_count(); i < count; i++) {
@@ -602,7 +604,7 @@ static uint64_t card_errors(const struct gpu *g) {
       errors += slice.ecc;
     }
   }
-  return errors;
+  return errors || strcmp(g->status, "crashed") ? errors : 1;
 }
 
 amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle handle, amdsmi_error_count_t *count) {
@@ -691,10 +693,12 @@ amdsmi_status_t amdsmi_get_temp_metric(amdsmi_processor_handle handle, amdsmi_te
   return AMDSMI_STATUS_SUCCESS;
 }
 
-// Power is in W, but the limit is in uW.
+// Power is in W, but the limit is in uW. The library reports "not available" in the
+// 32 bit power fields as a 16 bit 0xFFFF, which is what GPU Agent 1.5.4 tests for.
 amdsmi_status_t amdsmi_get_power_info(amdsmi_processor_handle handle, amdsmi_power_info_t *info) {
   QUERY(handle, info);
   memset(info, 0xFF, sizeof *info);
+  info->average_socket_power = info->current_socket_power = UINT16_MAX;
   info->socket_power = g.power;
   if (g.target == 90010) info->average_socket_power = g.power; // MI200
   if (g.target >= 90400) info->current_socket_power = g.power; // MI300 and later

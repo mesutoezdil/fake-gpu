@@ -292,7 +292,7 @@ static void sensors(void) {
   OK(amdsmi_get_power_info(gpu[1], &power));
   EQ(power.socket_power, 321);
   EQ(power.current_socket_power, 321);
-  EQ(power.average_socket_power, UINT32_MAX);
+  EQ(power.average_socket_power, UINT16_MAX);
   EQ(power.power_limit, 750000000);
   uint32_t count = 0, index[2] = {9, 9};
   amdsmi_power_cap_type_t type[2];
@@ -382,7 +382,7 @@ static void links(void) {
   set_status("gpu0", "hive 0x22", "hive 0x11");
 }
 
-// A crash leaves one fatal record, read once per cursor and gone on recovery.
+// A crash leaves one fatal record and one uncorrectable error, read once per cursor and gone on recovery.
 static void error_records(void) {
   char data[1024];
   amdsmi_cper_hdr_t *record[4];
@@ -412,6 +412,15 @@ static void error_records(void) {
   size = 8, count = 4;
   EQ(amdsmi_get_gpu_cper_entries(gpu[0], fatal, data, &size, record, &count, &cursor), AMDSMI_STATUS_OUT_OF_RESOURCES);
   set_status("gpu0", "crashed", "healthy");
+
+  // High resolution mode has no records, so a crashed card with no errors reads one.
+  amdsmi_error_count_t ecc;
+  set_status("gpu2", "healthy", "crashed");
+  OK(amdsmi_get_gpu_ecc_count(gpu[2], AMDSMI_GPU_BLOCK_UMC, &ecc));
+  EQ(ecc.uncorrectable_count, 1);
+  set_status("gpu2", "crashed", "healthy");
+  OK(amdsmi_get_gpu_ecc_count(gpu[2], AMDSMI_GPU_BLOCK_UMC, &ecc));
+  EQ(ecc.uncorrectable_count, 0);
 }
 
 // Snapshots of agents before the key lines, and broken ones.
@@ -427,7 +436,7 @@ static void odd_files(void) {
   EQ(asic.target_graphics_version, 0x90a);
   amdsmi_power_info_t power;
   OK(amdsmi_get_power_info(gpu[0], &power));
-  EQ(power.current_socket_power, UINT32_MAX);
+  EQ(power.current_socket_power, UINT16_MAX);
   EQ(power.average_socket_power, 100);
   EQ(amdsmi_get_gpu_memory_total(gpu[0], AMDSMI_MEM_TYPE_GTT, &v), AMDSMI_STATUS_NOT_SUPPORTED);
   EQ(amdsmi_get_gpu_accelerator_partition_profile(gpu[0], &profile, id), AMDSMI_STATUS_NOT_SUPPORTED);
