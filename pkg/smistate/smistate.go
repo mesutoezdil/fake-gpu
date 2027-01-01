@@ -15,6 +15,7 @@
 // any order; a value the profile leaves empty has no line:
 //
 //	slice, compute, memory           partition index and modes
+//	xccs                             compute dies of this partition
 //	gfx_min, mem_min                 MHz
 //	pcie_gen, pcie_max_gen           PCIe generation
 //	pcie_width, pcie_max_width       lanes
@@ -78,6 +79,7 @@ func Write(dir string, g *fleet.GPU) error {
 		{"pcie_width", number("%d", uint64(g.PCIeWidth))},
 		{"pcie_max_width", number("%d", uint64(g.PCIeMaxWidth))},
 		{"compute", cleanToken(g.Partition, "")},
+		{"xccs", number("%d", uint64(g.XCCs))},
 		{"memory", cleanToken(g.MemoryPartition, "")},
 		{"visible_vram", number("%d", g.VisibleVRAM)},
 		{"gtt", number("%d", g.GTT)},

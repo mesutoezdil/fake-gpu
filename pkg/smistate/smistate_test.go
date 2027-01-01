@@ -133,7 +133,7 @@ func TestSnapshotsMatchTheLibraryFixture(t *testing.T) {
 		Software: profile.Software{Driver: "6.19.4"},
 		Card: profile.Card{
 			Name: "AMD Instinct MI300X", Device: 0x74a1, SubsystemVendor: 0x1002, SubsystemDevice: 0x74a2, GFXTarget: 90402,
-			Compute:   profile.Compute{CUs: 304},
+			Compute:   profile.Compute{CUs: 304, XCCs: 8},
 			Memory:    profile.Memory{Type: "hbm3", VRAM: 196608 << 20, VRAMUsed: 300 << 20, VisibleVRAM: 131072 << 20, GTT: 512000 << 20},
 			Power:     profile.Power{Socket: 180, MaxCap: 750},
 			Thermal:   profile.Thermal{Edge: 49},

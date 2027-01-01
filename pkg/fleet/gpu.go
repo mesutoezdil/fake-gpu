@@ -23,6 +23,7 @@ const (
 type GPU struct {
 	DeviceID        uint32 `json:"-"`
 	ComputeUnits    uint32 `json:"-"`
+	XCCs            uint32 `json:"-"`
 	GFXTarget       uint32 `json:"-"`
 	RenderMinor     int    `json:"-"`
 	GFXMaxMHz       uint32 `json:"-"`
@@ -89,6 +90,7 @@ func FromProfile(p *profile.Profile, slug string) []GPU {
 		gpus[i] = GPU{
 			DeviceID:        c.Device,
 			ComputeUnits:    c.Compute.CUs,
+			XCCs:            c.Compute.XCCs,
 			GFXTarget:       c.GFXTarget,
 			RenderMinor:     d.RenderMinor,
 			GFXMaxMHz:       c.Clocks.GFXMax,

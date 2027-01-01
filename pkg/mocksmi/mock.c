@@ -35,7 +35,7 @@ struct gpu {
   amdsmi_bdf_t bdf;
   unsigned throttled, pages;
   unsigned device, cus, target, render, gfx_max, mem_max;
-  unsigned slice, gfx_min, mem_min, sub_vendor, sub_device;
+  unsigned slice, xccs, gfx_min, mem_min, sub_vendor, sub_device;
   unsigned pcie_gen, pcie_max_gen, pcie_width, pcie_max_width;
   char compute[16], memory[16], vram_type[16], driver[128], serial[17], hive[32];
   unsigned long long visible, gtt; // bytes
@@ -109,6 +109,7 @@ static bool parse_line(struct gpu *g, int row, const char *line) {
     break;
   default: // "key value" lines; a key this library does not know is skipped
     (void)(sscanf(line, "slice %u", &g->slice) == 1 || sscanf(line, "compute %15s", g->compute) == 1 ||
+           sscanf(line, "xccs %u", &g->xccs) == 1 ||
            sscanf(line, "memory %15s", g->memory) == 1 || sscanf(line, "gfx_min %u", &g->gfx_min) == 1 ||
            sscanf(line, "mem_min %u", &g->mem_min) == 1 ||
            sscanf(line, "pcie_gen %u", &g->pcie_gen) == 1 || sscanf(line, "pcie_max_gen %u", &g->pcie_max_gen) == 1 ||
@@ -158,15 +159,17 @@ static const struct {
   const char *name;
   amdsmi_accelerator_partition_type_t type;
   unsigned slices;
-} modes[] = {{"SPX", AMDSMI_ACCELERATOR_PARTITION_SPX, 1},
-             {"DPX", AMDSMI_ACCELERATOR_PARTITION_DPX, 2},
-             {"TPX", AMDSMI_ACCELERATOR_PARTITION_TPX, 3},
-             {"QPX", AMDSMI_ACCELERATOR_PARTITION_QPX, 4},
-             {"CPX", AMDSMI_ACCELERATOR_PARTITION_CPX, 8}};
+  uint32_t nps; // memory modes it runs in, a bit each as in amdsmi_nps_caps_t
+} modes[] = {{"SPX", AMDSMI_ACCELERATOR_PARTITION_SPX, 1, 1},
+             {"DPX", AMDSMI_ACCELERATOR_PARTITION_DPX, 2, 1 | 2},
+             {"TPX", AMDSMI_ACCELERATOR_PARTITION_TPX, 3, 1 | 4},
+             {"QPX", AMDSMI_ACCELERATOR_PARTITION_QPX, 4, 1 | 4},
+             {"CPX", AMDSMI_ACCELERATOR_PARTITION_CPX, 8, 1 | 4}};
+enum { MODES = sizeof modes / sizeof *modes };
 
 // mode_of returns an index into modes, or -1 when the snapshot names none.
 static int mode_of(const struct gpu *g) {
-  for (int i = 0; i < (int)(sizeof modes / sizeof *modes); i++)
+  for (int i = 0; i < MODES; i++)
     if (!strcmp(g->compute, modes[i].name)) return i;
   return -1;
 }
@@ -442,6 +445,37 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition(amdsmi_processor_handle handle, 
   return copy_mode(&g, mode, len, g.memory);
 }
 
+// profiles_of lists the modes the card can be split into, by the rules of
+// ComputeModes in pkg/profile, and returns how many. A card with one XCC has
+// none. The only resource it knows is the XCC.
+static uint32_t profiles_of(const struct gpu *g, amdsmi_accelerator_partition_profile_config_t *c) {
+  memset(c, 0, sizeof *c);
+  int mode = mode_of(g);
+  unsigned xccs = mode < 0 ? 0 : g->xccs * modes[mode].slices;
+  if (xccs < 2 || xccs > AMDSMI_MAX_ACCELERATOR_PARTITIONS) return 0;
+  const bool offered[MODES] = {true, xccs % 4 == 0, xccs % 3 == 0, xccs / 4 >= 2, true};
+  for (int i = 0; i < MODES; i++) {
+    if (!offered[i]) continue;
+    uint32_t n = c->num_profiles++, slices = modes[i].type == AMDSMI_ACCELERATOR_PARTITION_CPX ? xccs : modes[i].slices;
+    uint32_t nps = modes[i].nps;
+    if (g->device == 0x74a0) nps = 1;                                // MI300A has no NPS switch
+    else if (g->target >= 90500) nps = (nps & 4 ? nps | 2 : nps) & 3; // MI350X has NPS2 in place of NPS4
+    c->profiles[n] = (amdsmi_accelerator_partition_profile_t){
+        .profile_type = modes[i].type, .num_partitions = slices, .memory_caps.nps_cap_mask = nps, .profile_index = n, .num_resources = 1};
+    for (uint32_t s = 0; s < slices; s++) c->profiles[n].resources[s][0] = n;
+    c->resource_profiles[n] = (amdsmi_accelerator_partition_resource_profile_t){
+        .profile_index = n, .resource_type = AMDSMI_ACCELERATOR_XCC, .partition_resource = xccs / slices, .num_partitions_share_resource = 1};
+  }
+  c->num_resource_profiles = c->num_profiles;
+  return c->num_profiles;
+}
+
+amdsmi_status_t amdsmi_get_gpu_accelerator_partition_profile_config(amdsmi_processor_handle handle,
+                                                                    amdsmi_accelerator_partition_profile_config_t *config) {
+  QUERY(handle, config);
+  return profiles_of(&g, config) && !g.slice ? AMDSMI_STATUS_SUCCESS : AMDSMI_STATUS_NOT_SUPPORTED;
+}
+
 // partition_id is an array whose first entry is the slice's own ID. It is set
 // even when the profile is not supported; GPU Agent reads it in both cases.
 amdsmi_status_t amdsmi_get_gpu_accelerator_partition_profile(amdsmi_processor_handle handle,
@@ -454,6 +488,9 @@ amdsmi_status_t amdsmi_get_gpu_accelerator_partition_profile(amdsmi_processor_ha
   if (g.slice || mode < 0) return AMDSMI_STATUS_NOT_SUPPORTED;
   profile->profile_type = modes[mode].type;
   profile->num_partitions = modes[mode].slices;
+  amdsmi_accelerator_partition_profile_config_t config;
+  for (uint32_t i = 0, n = profiles_of(&g, &config); i < n; i++)
+    if (config.profiles[i].profile_type == profile->profile_type) profile->profile_index = i;
   unsigned nps = 0;
   if (sscanf(g.memory, "NPS%u", &nps) == 1) profile->memory_caps.nps_cap_mask = nps & 15;
   return AMDSMI_STATUS_SUCCESS;

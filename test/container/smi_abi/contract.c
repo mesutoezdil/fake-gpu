@@ -193,7 +193,50 @@ static void partitions(void) {
     EQ(profile.profile_type, AMDSMI_ACCELERATOR_PARTITION_DPX);
     EQ(profile.num_partitions, 2);
     EQ(profile.memory_caps.nps_flags.nps2_cap, 1);
+    EQ(profile.profile_index, 1);
   }
+}
+
+// offers checks the modes of GPU 0: "name partitions NPS-mask XCCs" each.
+static void offers(const char *want) {
+  static const char *names[] = {"", "SPX", "DPX", "TPX", "QPX", "CPX"};
+  amdsmi_accelerator_partition_profile_config_t c;
+  char got[256] = "";
+  OK(amdsmi_get_gpu_accelerator_partition_profile_config(gpu[0], &c));
+  EQ(c.num_resource_profiles, c.num_profiles);
+  for (uint32_t i = 0; i < c.num_profiles; i++) {
+    amdsmi_accelerator_partition_profile_t *p = &c.profiles[i];
+    EQ(p->profile_index, i);
+    EQ(p->num_resources, 1);
+    amdsmi_accelerator_partition_resource_profile_t *r = &c.resource_profiles[p->resources[p->num_partitions - 1][0]];
+    EQ(r->resource_type, AMDSMI_ACCELERATOR_XCC);
+    size_t n = strlen(got);
+    snprintf(got + n, sizeof got - n, "%s %u %u %u;", names[p->profile_type], p->num_partitions,
+             p->memory_caps.nps_cap_mask, r->partition_resource);
+  }
+  SAME(got, want);
+}
+
+static void partition_profiles(void) {
+  amdsmi_accelerator_partition_profile_config_t c;
+  EQ(amdsmi_get_gpu_accelerator_partition_profile_config(gpu[0], NULL), AMDSMI_STATUS_INVAL);
+  EQ(amdsmi_get_gpu_accelerator_partition_profile_config(gpu[1], &c), AMDSMI_STATUS_NOT_SUPPORTED);
+  offers("SPX 1 1 8;DPX 2 3 4;QPX 4 5 2;CPX 8 5 1;");
+
+  char saved[4096];
+  snprintf(saved, sizeof saved, "%s", get("gpu0"));
+  const char *head = "40 100 300 5 300 65536 0 500 1600\nname\nu\n0000:03:00.0\nhealthy 0 0\n";
+  char text[512];
+  snprintf(text, sizeof text, "%s29856 228 90402 128 2100 1300\ncompute SPX\nmemory NPS1\nxccs 6\n", head); // MI300A
+  put("gpu0", text);
+  offers("SPX 1 1 6;TPX 3 1 2;CPX 6 1 1;");
+  snprintf(text, sizeof text, "%s30112 256 90500 128 2100 1300\ncompute SPX\nmemory NPS1\nxccs 8\n", head); // MI350X
+  put("gpu0", text);
+  offers("SPX 1 1 8;DPX 2 3 4;QPX 4 3 2;CPX 8 3 1;");
+  snprintf(text, sizeof text, "%s29711 104 90010 128 1700 1600\ncompute SPX\nmemory NPS1\nxccs 1\n", head); // MI210
+  put("gpu0", text);
+  EQ(amdsmi_get_gpu_accelerator_partition_profile_config(gpu[0], &c), AMDSMI_STATUS_NOT_SUPPORTED);
+  put("gpu0", saved);
 }
 
 static void memory(void) {
@@ -463,6 +506,7 @@ int main(void) {
   enumeration();
   identity();
   partitions();
+  partition_profiles();
   memory();
   sensors();
   links();
