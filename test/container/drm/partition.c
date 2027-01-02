@@ -113,6 +113,31 @@ static void detail(const char *dir) {
   }
 }
 
+// used checks that a partition node reports the VRAM in use of the whole card,
+// and that a card of its own or another address is not added to it.
+static void used(const char *dir) {
+  static const char tail[] = "29857 152 90402 131 2100 1300\nslice 0\ncard_cus 304\ncard_vram 196608\ncompute DPX\n";
+  char text[512];
+  // gpu2 is busy with 100 MiB, gpu3 is its idle half, gpu1 is another card.
+  snprintf(text, sizeof text, "40 100 750 5 100 98304 0 500 1300\nAMD Instinct MI300X\nU\n0000:05:00.0\nhealthy 0 0\n%s", tail);
+  write_file(dir, "smi/gpu2", text);
+  snprintf(text, sizeof text, "40 100 750 5 0 98304 0 500 1300\nAMD Instinct MI300X\nU\n0000:05:00.0\nhealthy 0 0\n%s", tail);
+  write_file(dir, "smi/gpu3", text);
+  snprintf(text, sizeof text, "40 100 750 5 7 98304 0 500 1300\nAMD Instinct MI300X\nU\n0000:06:00.0\nhealthy 0 0\n%s", tail);
+  write_file(dir, "smi/gpu1", text);
+  int fd = open("/dev/null", O_RDWR);
+  uint32_t major, minor;
+  amdgpu_device_handle dev;
+  struct drm_amdgpu_memory_info memory;
+  equal("used: initialize", amdgpu_device_initialize(fd, &major, &minor, &dev), 0);
+  equal("used: memory", amdgpu_query_info(dev, AMDGPU_INFO_MEMORY, sizeof memory, &memory), 0);
+  equal("idle half vram usage", memory.vram.heap_usage, 100ULL << 20);
+  equal("idle half visible usage", memory.cpu_accessible_vram.heap_usage, 100ULL << 20);
+  equal("idle half gtt usage", memory.gtt.heap_usage, 0);
+  amdgpu_device_deinitialize(dev);
+  close(fd);
+}
+
 int main(void) {
   char dir[] = "./drm-partition.XXXXXX";
   if (!mkdtemp(dir)) {
@@ -139,6 +164,7 @@ int main(void) {
   check(dir, "SPX card", whole, 304, 192ULL << 30);
 
   detail(dir);
+  used(dir);
 
   snprintf(whole, sizeof whole, "rm -rf %s", dir);
   if (system(whole))

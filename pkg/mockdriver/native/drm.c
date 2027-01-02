@@ -49,6 +49,29 @@ static uint32_t vram_type(const char *name) {
   return !strcasecmp(name, "gddr6") ? AMDGPU_VRAM_TYPE_GDDR6 : AMDGPU_VRAM_TYPE_UNKNOWN;
 }
 
+// card_used sums the VRAM in use over the partitions at one address: the real
+// driver answers every partition node from the VRAM manager of the whole card.
+// A snapshot that is absent or unreadable counts for nothing.
+static unsigned long long card_used(const char *bdf) {
+  unsigned long long sum = 0;
+  for (int i = 0; i < MAX_GPUS; i++) {
+    char file[32], row[4][256];
+    snprintf(file, sizeof(file), "smi/gpu%d", i);
+    FILE *f = open_state(file);
+    if (!f)
+      continue;
+    int rows = 0;
+    while (rows < 4 && fgets(row[rows], sizeof(row[0]), f))
+      rows++;
+    fclose(f);
+    unsigned long long used;
+    row[3][strcspn(row[3], "\n")] = 0;
+    if (rows == 4 && !strcmp(row[3], bdf) && sscanf(row[0], "%*d %*d %*d %*d %llu", &used) == 1 && used <= UINT64_MAX >> 20)
+      sum += used;
+  }
+  return sum;
+}
+
 // load fills g, or fails with ENODEV for a GPU that is absent or has a fatal
 // fault, and EIO for a snapshot it cannot parse. It accepts what the AMD SMI
 // mock accepts: four rows at least, and an empty or missing status row.
@@ -103,6 +126,12 @@ static int load(int index, struct gpu *g) {
     total = card_vram;
   g->vram = (uint64_t)total << 20;
   g->used = (uint64_t)used << 20;
+  if (card_vram > slice_vram) {
+    row[3][strcspn(row[3], "\n")] = 0;
+    unsigned long long all = card_used(row[3]);
+    if (all > used && all <= UINT64_MAX >> 20)
+      g->used = (uint64_t)all << 20;
+  }
   // The snapshot gives the visible VRAM of the slice. A snapshot without it
   // says nothing against a large BAR, which every profile card has.
   g->visible = g->vram;
