@@ -22,26 +22,46 @@ With `gpu.profile=rx6900xt`, the node agent:
   `module/amdgpu` or `bus/pci`, only the host files that container runtimes mount
   over `/sys`;
 - puts empty placeholders for `libdxcore.so`, `libd3d12.so` and `libd3d12core.so`
-  under `usr/lib/wsl/lib` in the mock root, where a discovery step looks for
-  them;
+  under `usr/lib/wsl/lib` in the mock root, and in `/usr/lib/wsl/lib` on the
+  node, where HAMi's device plugin mounts them into a pod from;
 - writes a CDI spec whose devices, `all` and `0`, hold `/dev/dxg` and those three
   files, with no `ROCR_VISIBLE_DEVICES`;
 - keeps no AMD SMI state and writes no telemetry files, because a guest has
-  nothing to read them from.
+  nothing to read them from. The chart therefore deploys no metrics exporter,
+  Prometheus or Grafana for the profile.
+
+On the node the agent never overwrites a file that has content, so on a real WSL
+host, where the libraries are real, it leaves them alone. A runtime that started
+a pod before the placeholders existed leaves an empty directory of each missing
+file; the agent replaces an empty directory with the placeholder and leaves one
+that has content. The chart mounts `/usr/lib/wsl/lib` of the node into the agent
+for this, only with a WSL profile.
 
 The cluster has to run without the bundled allocators, as they hand out KFD and
 render nodes: the chart refuses `gpu.profile=rx6900xt` unless `dra.enabled=false`
-and `devicePlugin.enabled=false`.
+and `devicePlugin.enabled=false`. It also refuses `metricsExporter.enabled=true`
+and `monitoring.enabled=true`, because the exporter would crash-loop; both are
+left out by default for this profile, so the command below needs no more flags.
 
 ```bash
 helm upgrade --install fake-gpu charts/fake-gpu -n fake-gpu --create-namespace \
   --set gpu.profile=rx6900xt --set dra.enabled=false
 ```
 
-Then install the allocator that reads `/dev/dxg` in its place. The device nodes
-exist on the node and in `<mockRootDir>` (`/var/lib/fake-gpu` by default); the
-DXCore placeholders exist only in the latter, so point the allocator's DXCore
-host path there (`<mockRootDir>/usr/lib`) instead of the node's `/usr/lib`.
+Then install the allocator that reads `/dev/dxg` in its place. `/dev/dxg` and
+the DXCore placeholders exist on the node and in `<mockRootDir>`
+(`/var/lib/fake-gpu` by default), so leave the allocator's DXCore host path at
+the node's `/usr/lib`, where it finds `wsl/lib`. Install the chart before the
+first pod that asks for the card, and check the files:
+
+```bash
+kubectl -n fake-gpu rollout status ds/fake-gpu
+ls -l /usr/lib/wsl/lib/   # on the node: three empty files
+```
+
+`helm uninstall` removes the placeholders again, and only those: empty files,
+or the empty directories a runtime made in their place. A file with content
+stays.
 
 The profile needs the `nodes` device backend: the CUSE backend has no `/dev/dxg`,
 and the agent refuses to start with both.

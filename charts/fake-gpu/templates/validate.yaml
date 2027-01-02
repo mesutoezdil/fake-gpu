@@ -12,6 +12,15 @@
   {{- if or $v.dra.enabled $v.devicePlugin.enabled }}
     {{- fail (printf "gpu.profile=%s is a WSL guest with /dev/dxg and no KFD or DRM nodes; set dra.enabled=false and devicePlugin.enabled=false and use an allocator that reads /dev/dxg" $v.gpu.profile) }}
   {{- end }}
+  {{- if $v.metricsExporter.enabled }}
+    {{- fail (printf "gpu.profile=%s is a WSL guest with no AMD SMI state, so the metrics exporter has nothing to read and would crash-loop; leave metricsExporter.enabled unset or false" $v.gpu.profile) }}
+  {{- end }}
+  {{- if $v.monitoring.enabled }}
+    {{- fail (printf "gpu.profile=%s is a WSL guest and has no metrics exporter for Prometheus and Grafana to scrape; leave monitoring.enabled unset or false" $v.gpu.profile) }}
+  {{- end }}
+  {{- if or $v.metricsExporter.serviceMonitor.enabled $v.metricsExporter.dashboard.enabled }}
+    {{- fail (printf "gpu.profile=%s is a WSL guest with no metrics exporter, so metricsExporter.serviceMonitor and metricsExporter.dashboard have nothing to show" $v.gpu.profile) }}
+  {{- end }}
 {{- end }}
 {{- if and (eq (include "fake-gpu.partition" .) "DPX") (ne $v.gpu.profile "mi300x") }}
   {{- fail "gpu.partition=DPX needs gpu.profile=mi300x" }}
@@ -19,7 +28,7 @@
 {{- if and $v.dra.enabled $v.devicePlugin.enabled }}
   {{- fail "dra.enabled and devicePlugin.enabled would both hand out the same GPUs, disable one" }}
 {{- end }}
-{{- if and $v.monitoring.enabled (not $v.metricsExporter.enabled) }}
+{{- if and (include "fake-gpu.monitoring" .) (not (include "fake-gpu.exporter" .)) }}
   {{- fail "monitoring.enabled needs metricsExporter.enabled=true, or set monitoring.enabled=false" }}
 {{- end }}
 {{- if $v.dra.enabled }}
@@ -38,6 +47,6 @@
     {{- fail (printf "fake-gpu already runs as %s/%s, install it once per cluster" .metadata.namespace .metadata.name) }}
   {{- end }}
 {{- end }}
-{{- if and $v.dashboard.enabled $v.monitoring.enabled $v.monitoring.grafana.enabled (eq (int $v.dashboard.nodePort) (int $v.monitoring.grafana.nodePort)) }}
+{{- if and $v.dashboard.enabled (include "fake-gpu.monitoring" .) $v.monitoring.grafana.enabled (eq (int $v.dashboard.nodePort) (int $v.monitoring.grafana.nodePort)) }}
   {{- fail (printf "dashboard.nodePort and monitoring.grafana.nodePort are both %d, give them different ports" (int $v.dashboard.nodePort)) }}
 {{- end }}

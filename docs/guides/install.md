@@ -119,8 +119,8 @@ lists every one, and `scripts/ci/check-repository.py` fails when a key of values
 | `gpu.partition` | `SPX` | `DPX` starts every MI300X as [two devices](partition-allocation.md) |
 | `dra.enabled` | `true` | AMD's DRA driver |
 | `devicePlugin.enabled` | `false` | AMD's device plugin |
-| `metricsExporter.enabled` | `true` | AMD's metrics exporter, also the source of GPU health |
-| `monitoring.enabled` | `true` | Prometheus and Grafana; needs the exporter |
+| `metricsExporter.enabled` | unset, on | AMD's metrics exporter, also the source of GPU health. Unset it is off for a WSL profile, and `true` is refused there |
+| `monitoring.enabled` | unset, on | Prometheus and Grafana; needs the exporter. Unset it is off for a WSL profile, and `true` is refused there |
 | `dashboard.enabled` | `true` | Puts the console on a node port. The API runs either way |
 | `nri.enabled` | `false` | Mounts the mock libraries into GPU pods, see [HIP programs](hip.md#in-a-pod) |
 | `kernelLog.enabled` | `false` | Writes faults to the [kernel log](faults.md#kernel-log) of the node |

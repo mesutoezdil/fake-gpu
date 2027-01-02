@@ -1,6 +1,6 @@
 {{- with .Values.monitoring }}
 {{- $mon := . }}
-{{- if .enabled }}
+{{- if include "fake-gpu.monitoring" $ }}
 {{- $ns := $.Release.Namespace }}
 {{- $base := include "fake-gpu.fullname" $ }}
 {{- $prometheus := printf "%s-prometheus" $base }}

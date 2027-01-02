@@ -4,7 +4,7 @@
     (dict "name" "kubelet" "at" "/var/lib/kubelet/device-plugins" "host" "/var/lib/kubelet/device-plugins")
     (dict "name" "sys" "at" "/sys" "host" (print $root "/sys") "ro" true)
     (dict "name" "dev" "at" "/dev" "host" (print $root "/dev")) }}
-{{- if .Values.metricsExporter.enabled }}
+{{- if include "fake-gpu.exporter" . }}
 {{- /* The exporter's health socket. Without it the plugin falls back to "some
 GPU is in the topology" for all of them. */}}
 {{- $dirs = append $dirs (dict "name" "health" "at" "/var/lib/amd-metrics-exporter" "host" (print $root "/health")) }}

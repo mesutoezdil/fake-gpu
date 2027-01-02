@@ -21,6 +21,10 @@ rejects 'choose one of: mi210, mi250x' --set gpu.profile=mi999
 rejects 'needs gpu.profile=mi300x' --set gpu.partition=DPX,gpu.profile=mi210
 rejects 'no KFD or DRM nodes' --set gpu.profile=rx6900xt
 rejects 'no KFD or DRM nodes' --set gpu.profile=rx6900xt,dra.enabled=false,devicePlugin.enabled=true
+rejects 'would crash-loop' --set gpu.profile=rx6900xt,dra.enabled=false,metricsExporter.enabled=true
+rejects 'no metrics exporter for Prometheus' --set gpu.profile=rx6900xt,dra.enabled=false,monitoring.enabled=true
+rejects 'metricsExporter.serviceMonitor' --set gpu.profile=rx6900xt,dra.enabled=false,metricsExporter.serviceMonitor.enabled=true
+rejects 'metricsExporter.serviceMonitor' --set gpu.profile=rx6900xt,dra.enabled=false,metricsExporter.dashboard.enabled=true
 rejects '/gpu/partition' --set gpu.partition=CPX
 rejects 'disable one' --set devicePlugin.enabled=true
 rejects 'needs metricsExporter.enabled' --set metricsExporter.enabled=false
@@ -99,6 +103,30 @@ render web --show-only templates/monitoring.yaml --set-string 'monitoring.nodeSe
 render tags
 [ "$(grep -c 'app.kubernetes.io/managed-by: Helm' "$OUT/tags")" -gt 12 ] || fail "resources lack the release labels"
 pass "the agent, the monitoring pods and the labels are complete"
+
+# A WSL profile has no AMD SMI state: no exporter and no monitoring stack, and
+# the agent and the cleanup hook reach the node's DXCore directory.
+render wsl --set gpu.profile=rx6900xt,dra.enabled=false
+lacks "$OUT/wsl" 'metrics-exporter'
+lacks "$OUT/wsl" 'amd-metrics-exporter'
+lacks "$OUT/wsl" 'name: fake-gpu-prometheus'
+lacks "$OUT/wsl" 'name: fake-gpu-grafana'
+render wsl --set gpu.profile=rx6900xt,dra.enabled=false,metricsExporter.enabled=false,monitoring.enabled=false
+lacks "$OUT/wsl" 'metrics-exporter'
+render wsl --set gpu.profile=rx6900xt,dra.enabled=false --show-only templates/agent.yaml
+has "$OUT/wsl" 'mountPath: /usr/lib/wsl/lib'
+has "$OUT/wsl" 'path: /usr/lib/wsl/lib'
+render wsl --set gpu.profile=rx6900xt,dra.enabled=false --show-only templates/cleanup.yaml
+has "$OUT/wsl" 'path: /usr/lib/wsl/lib'
+has "$OUT/wsl" 'libdxcore.so libd3d12.so libd3d12core.so'
+render native --show-only templates/agent.yaml
+lacks "$OUT/native" '/usr/lib/wsl/lib'
+render native --show-only templates/cleanup.yaml
+lacks "$OUT/native" '/usr/lib/wsl/lib'
+render native
+has "$OUT/native" 'name: fake-gpu-metrics-exporter'
+has "$OUT/native" 'name: fake-gpu-grafana'
+pass "a WSL profile skips the exporter and monitoring, and handles the node's DXCore files"
 
 render unhooked --set cleanup.enabled=false
 lacks "$OUT/unhooked" 'post-delete'

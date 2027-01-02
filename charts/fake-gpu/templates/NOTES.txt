@@ -11,7 +11,7 @@ Pods get a GPU through a ResourceClaim for DeviceClass gpu.amd.com.
   kubectl get nodes -o custom-columns='NODE:.metadata.name,GPUS:.status.allocatable.amd\.com/gpu'
 
 Pods get a GPU by requesting amd.com/gpu.
-{{- if .Values.metricsExporter.enabled }} A GPU with an uncorrectable ECC
+{{- if include "fake-gpu.exporter" . }} A GPU with an uncorrectable ECC
 error leaves allocatable within about 40 seconds and returns once it recovers.
 {{- end }}
 {{- else }}
@@ -28,7 +28,7 @@ reaches a node can use it.
 
   kubectl -n {{ $ns }} port-forward svc/{{ $agent }} 8080:{{ .Values.api.port }}
 {{- end }}
-{{- if and .Values.monitoring.enabled .Values.monitoring.grafana.enabled }}
+{{- if and (include "fake-gpu.monitoring" .) .Values.monitoring.grafana.enabled }}
 {{- $grafana := printf "%s-grafana" $name }}
 
 Grafana, user admin.
