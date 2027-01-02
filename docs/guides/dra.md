@@ -167,7 +167,8 @@ helm template amd-gpu-dra helm-charts-k8s --namespace amd-gpu-dra \
 
 `MOCK_SYS` and `MOCK_SMI` move the two host paths if `mockRootDir` is not the
 default. Without `MOCK_SMI_AT` only the `/sys` volume changes, and the cards
-have no uuid.
+have no uuid. The `upstream-dra` suite runs HAMi's published image this way and
+checks that every card has its own uuid.
 
 The agent refuses to start on a node where a real device, of any vendor, owns
 `/dev/kfd` or a render node the mock needs, so the driver never finds a real card
