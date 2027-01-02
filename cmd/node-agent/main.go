@@ -445,9 +445,21 @@ func registeredAs(path string, dev uint64) bool {
 }
 
 // realNumber reports whether the number a node at path is about to get belongs
-// to a real device, also when that device has no node in /dev.
+// to a real device a pod could open, also when that device has no node in /dev.
 var realNumber = func(path string, major, minor uint32) bool {
-	return strings.HasPrefix(path, "/dev/") && registeredAs(path, makedev(major, minor))
+	return strings.HasPrefix(path, "/dev/") && registeredAs(path, makedev(major, minor)) && reachable(path, major, minor)
+}
+
+// reachable reports whether the device cgroup lets this container open the
+// number. A container that only shares the host's /sys, such as docker mode,
+// cannot, so a node made there does no harm.
+func reachable(path string, major, minor uint32) bool {
+	probe := filepath.Join(filepath.Dir(path), fmt.Sprintf(".probe-%d", os.Getpid()))
+	if err := syscall.Mknod(probe, syscall.S_IFCHR|0o600, int(makedev(major, minor))); err != nil {
+		return false
+	}
+	defer os.Remove(probe)
+	return unix.Access(probe, unix.R_OK) == nil
 }
 
 // errRealDevice means a node the mock needs already belongs to a device of the

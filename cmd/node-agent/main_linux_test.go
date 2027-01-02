@@ -244,3 +244,16 @@ func TestRestartKeepsOwnNode(t *testing.T) {
 		t.Fatal("node on the number of a real card not reported as real")
 	}
 }
+
+// A probe node that a device cgroup would not let us open is left out, and
+// the probe never outlives the call.
+func TestReachableLeavesNoProbe(t *testing.T) {
+	needroot.Require(t)
+	dir := t.TempDir()
+	if !reachable(filepath.Join(dir, "null"), 1, 3) {
+		t.Fatal("1:3 is open to root")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("probe left behind: %v", entries)
+	}
+}
