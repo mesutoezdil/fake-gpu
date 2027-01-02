@@ -87,6 +87,8 @@ func TestMknodRefusesRealDevices(t *testing.T) {
 	needroot.Require(t)
 	defer func(f func(string) bool) { realNode = f }(realNode)
 	realNode = hasDriver
+	defer func(f func(string, uint32, uint32) bool) { realNumber = f }(realNumber)
+	realNumber = func(string, uint32, uint32) bool { return false }
 	// 1:3 is the kernel's null device, so only a node of that name is its own.
 	for name, kept := range map[string]bool{"null": true, "renderD128": false} {
 		path := filepath.Join(t.TempDir(), name)
@@ -180,5 +182,65 @@ func TestDeviceNodesOfAWSLProfile(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(root, "dev/kfd")); err != nil {
 		t.Error(err)
+	}
+}
+
+// fakeRealCard registers 226:minor as name in a stand-in for /sys/dev/char.
+func fakeRealCard(t *testing.T, name string, minor int) {
+	t.Helper()
+	sys := t.TempDir()
+	if err := os.Mkdir(filepath.Join(sys, name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	char := filepath.Join(sys, "char")
+	if err := os.Mkdir(char, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(sys, name), filepath.Join(char, fmt.Sprintf("226:%d", minor))); err != nil {
+		t.Fatal(err)
+	}
+	old, oldNumber := sysDevChar, realNumber
+	sysDevChar = char
+	realNumber = func(path string, major, minor uint32) bool { return registeredAs(path, makedev(major, minor)) }
+	t.Cleanup(func() { sysDevChar, realNumber = old, oldNumber })
+}
+
+// A real card whose node is missing still holds its number: the agent must not
+// put its own node there.
+func TestMknodRefusesRealNumberWithoutNode(t *testing.T) {
+	fakeRealCard(t, "renderD128", 128)
+	path := filepath.Join(t.TempDir(), "renderD128")
+	if err := mknod(path, 226, 128); !errors.Is(err, errRealDevice) {
+		t.Fatalf("mknod = %v, want errRealDevice", err)
+	}
+	if _, err := os.Lstat(path); err == nil {
+		t.Fatal("a node was created on the number of a real card")
+	}
+	// Another number is free.
+	if realNumber(filepath.Join(t.TempDir(), "renderD129"), 226, 129) {
+		t.Fatal("renderD129 reported as real")
+	}
+}
+
+// The agent's own node is no real card, so a restart reuses its number, and
+// the node it leaves is its own to remove.
+func TestRestartKeepsOwnNode(t *testing.T) {
+	needroot.Require(t)
+	defer func(f func(string) bool) { realNode = f }(realNode)
+	realNode = hasDriver
+	sysDevChar = t.TempDir()
+	defer func(s string) { sysDevChar = s }("/sys/dev/char")
+	path := filepath.Join(t.TempDir(), "renderD128")
+	for range 2 {
+		if err := mknod(path, 226, 128); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if hasDriver(path) {
+		t.Fatal("own node reported as real")
+	}
+	fakeRealCard(t, "renderD128", 128)
+	if !hasDriver(path) {
+		t.Fatal("node on the number of a real card not reported as real")
 	}
 }

@@ -430,9 +430,24 @@ func hasDriver(path string) bool {
 	if err := unix.Lstat(path, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFCHR {
 		return false
 	}
-	dev := uint64(st.Rdev)
-	device, err := filepath.EvalSymlinks(fmt.Sprintf("/sys/dev/char/%d:%d", unix.Major(dev), unix.Minor(dev)))
+	return registeredAs(path, uint64(st.Rdev))
+}
+
+// sysDevChar lists the devices the kernel registered, by number. /sys is the
+// host's inside a container, so it sees the real cards whatever /dev holds.
+var sysDevChar = "/sys/dev/char"
+
+// registeredAs reports whether the kernel registered the device number dev
+// under the name of path.
+func registeredAs(path string, dev uint64) bool {
+	device, err := filepath.EvalSymlinks(filepath.Join(sysDevChar, fmt.Sprintf("%d:%d", unix.Major(dev), unix.Minor(dev))))
 	return err == nil && filepath.Base(device) == filepath.Base(path)
+}
+
+// realNumber reports whether the number a node at path is about to get belongs
+// to a real device, also when that device has no node in /dev.
+var realNumber = func(path string, major, minor uint32) bool {
+	return strings.HasPrefix(path, "/dev/") && registeredAs(path, makedev(major, minor))
 }
 
 // errRealDevice means a node the mock needs already belongs to a device of the
@@ -443,10 +458,10 @@ var errRealDevice = errors.New("belongs to a real device")
 // keepRealNodes is the --keep-real-nodes flag.
 var keepRealNodes bool
 
-// mknod puts a character device at path. It refuses the node of a real device,
-// whatever its vendor, unless --keep-real-nodes is set.
+// mknod puts a character device at path. It refuses the node of a real device
+// and a number a real device holds, whatever its vendor, unless --keep-real-nodes is set.
 func mknod(path string, major, minor uint32) error {
-	if realNode(path) {
+	if realNode(path) || realNumber(path, major, minor) {
 		if keepRealNodes {
 			log.Printf("warning: keeping %s: it belongs to a real device", path)
 			return nil
