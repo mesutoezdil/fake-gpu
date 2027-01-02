@@ -9,7 +9,7 @@ RUN go mod download
 COPY . .
 RUN mkdir -p /out/usr/local/bin /out/usr/lib64 /out/usr/include /out/usr/share/fake-gpu /out/etc/fake-gpu /out/opt/fake-gpu/lib
 RUN CGO_ENABLED=0 go build -o /out/usr/local/bin/ ./cmd/node-agent ./cmd/nri-plugin ./cmd/amd-smi ./cmd/fakegpuctl
-RUN make -C pkg/mocksmi && make -C pkg/hipshim
+RUN make -C pkg/mocksmi && make -C pkg/hipshim libfakehip.so libamdhip64.so.7
 RUN set -eux; \
     cflags="-std=gnu11 -O2 -Wall -Wextra -Werror"; \
     gcc $cflags -pthread -o /out/usr/local/bin/mock-device pkg/mockdriver/native/device.c $(pkg-config --cflags --libs fuse3); \
@@ -18,6 +18,7 @@ RUN set -eux; \
     gcc $cflags $(pkg-config --cflags libdrm) -o /out/usr/local/bin/driver-probe test/e2e/driver/probe.c \
         -Wl,-rpath,/opt/fake-gpu/lib /out/opt/fake-gpu/lib/libdrm_amdgpu.so.1
 RUN cp pkg/mocksmi/libamd_smi.so pkg/hipshim/libfakehip.so /out/usr/lib64/ && \
+    mkdir -p /out/usr/lib64/fake-rocm7 && cp pkg/hipshim/libamdhip64.so.7 /out/usr/lib64/fake-rocm7/ && \
     ln -s libamd_smi.so /out/usr/lib64/libamd_smi.so.27 && \
     ln -s amd-smi /out/usr/local/bin/rocm-smi && \
     cp pkg/hipshim/fakehip.h /out/usr/include/ && \

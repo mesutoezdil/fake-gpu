@@ -14,3 +14,4 @@ __pycache__/
 .venv/
 /pkg/mocksmi/libamd_smi.so
 /pkg/hipshim/libfakehip.so
+/pkg/hipshim/libamdhip64.so.7

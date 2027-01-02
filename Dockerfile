@@ -28,7 +28,7 @@ RUN case "$TARGETARCH" in \
         *) echo "no compiler for $TARGETARCH" >&2; exit 1 ;; \
     esac \
     && make -B -C /src/mocksmi CC=$cc libamd_smi.so \
-    && make -B -C /src/hipshim CC=$cc libfakehip.so
+    && make -B -C /src/hipshim CC=$cc libfakehip.so libamdhip64.so.7
 
 FROM public.ecr.aws/docker/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 LABEL org.opencontainers.image.source=https://github.com/mesutoezdil/fake-gpu
@@ -38,6 +38,9 @@ RUN apk upgrade --no-cache && apk add --no-cache tini \
     && ln -s libamd_smi.so /usr/lib64/libamd_smi.so.27 \
     && ln -s amd-smi /usr/local/bin/rocm-smi
 COPY --from=libraries /src/mocksmi/libamd_smi.so /src/hipshim/libfakehip.so /usr/lib64/
+# Under the ROCm 7 soname, in a directory of its own so that it never shadows a
+# real ROCm install; a program opts in with LD_LIBRARY_PATH.
+COPY --from=libraries /src/hipshim/libamdhip64.so.7 /usr/lib64/fake-rocm7/
 COPY pkg/hipshim/fakehip.h /usr/include/
 COPY --from=programs /out/ /usr/local/bin/
 COPY profiles /etc/fake-gpu/profiles

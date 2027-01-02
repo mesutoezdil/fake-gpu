@@ -27,6 +27,20 @@ if (hipMalloc(&weights, (size_t)64 << 30) == hipErrorOutOfMemory)
     /* your out-of-memory path, testable without a GPU */;
 ```
 
+### Allocation calls
+
+| Call | Behaviour |
+| --- | --- |
+| `hipMalloc`, `hipMallocPitch` | Count against the card and fail with `hipErrorOutOfMemory` above its free VRAM. The pitch is the width rounded up to 256 bytes. |
+| `hipMallocAsync`, `hipMallocFromPoolAsync` | Same as `hipMalloc`. The stream is ignored and the allocation is complete when the call returns; every pool draws on the card, and a null pool is refused. |
+| `hipMallocManaged` | Succeeds above the VRAM of the card, as the real one spills to host memory. It counts against no card, so `hipMemGetInfo` and the used VRAM in `amd-smi` do not change. Flags are `hipMemAttachGlobal` and `hipMemAttachHost`. |
+| `hipHostMalloc` | Host memory, counts against no card. |
+| `hipFree`, `hipFreeAsync`, `hipHostFree` | Release any of the above. |
+
+`hipMallocArray`, `hipMalloc3D`, `hipFreeArray` and
+the other texture and array calls do not exist: they need the channel and array
+types of HIP, and a program that uses them fails to link or load.
+
 Programs that share a writable state directory share the card's VRAM. With a
 read-only one, each program has the whole card and its usage shows nowhere. A forked child counts as a new program
 and does not inherit its parent's allocations. On a crashed card every
@@ -50,8 +64,26 @@ For source that includes `hip/hip_runtime.h`, put a file of that name on the
 include path with the line `#include <fakehip.h>` in it. AMD's `device_query`
 sample builds and runs that way.
 
-There is no kernel launch and no `libamdhip64`. Programs have to be built
-against `fakehip.h`, or call the library directly.
+There is no kernel launch. Programs have to be built against `fakehip.h`, or
+call the library directly.
+
+### Under the name of ROCm 7
+
+Tools that look for `libamdhip64`, such as the memory hook of HAMi, and programs
+linked to `libamdhip64.so.7` do not load `libfakehip.so`, which has its own
+soname. The image therefore also has the same library under the soname
+`libamdhip64.so.7`, in `/usr/lib64/fake-rocm7`. `make libamdhip64.so.7` in
+`pkg/hipshim` builds it. It is in a directory of its own so that it never
+shadows a real ROCm install; a program uses it when that directory is on
+`LD_LIBRARY_PATH`:
+
+```bash
+LD_LIBRARY_PATH=/usr/lib64/fake-rocm7 ./program
+```
+
+It is the same code as `libfakehip.so`, so a program that needs a function the
+library lacks, a kernel launch or a stream call for example, still fails to
+start. `libfakehip.so` is unchanged.
 
 ## In a pod
 
