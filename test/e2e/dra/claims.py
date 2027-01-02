@@ -3,6 +3,7 @@
 
 run.sh runs this with either driver. Nothing else may hold a GPU.
 """
+import os
 import sys
 from pathlib import Path
 
@@ -22,6 +23,14 @@ def slices():
         assert device['productName'] and device['driverVersion'] and device['deviceID'].startswith('0x'), (name, device)
         assert device[gpupod.PCIE_ROOT].startswith('pci'), (name, device)
         assert device['computeUnits'] > 0 and device['simdUnits'] == 4 * device['computeUnits'], (name, device)
+    if os.environ.get('EXPECT_UUID') == '1':
+        def published_uuids():
+            found = {name: device.get('uuid') for name, device in gpupod.fleet_published(k).items()}
+            return found if all(found.values()) else None
+
+        uuids = e2e.wait_for(published_uuids, 'every GPU to publish a uuid')
+        assert all(uuids.values()) and len(set(uuids.values())) == len(uuids), f'every GPU needs its own uuid: {uuids}'
+        e2e.ok('every GPU has a distinct uuid')
     e2e.ok(f'ResourceSlices list the {len(devices)} GPUs of the mock, fully described')
     capacity = [node['status']['capacity'].get('amd.com/gpu', '0') for node in k.items('nodes', namespace=None)]
     assert set(capacity) == {'0'}, f'a device plugin hands out the same GPUs: {capacity}'

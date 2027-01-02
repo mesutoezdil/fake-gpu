@@ -9,6 +9,8 @@
 #   DRA_CHART  shipped, the chart of this repository with the image of
 #              scripts/release.env, or upstream, AMD's chart at DRA_COMMIT with
 #              AMD's image of DRA_VERSION, whose /sys sys-remap.sh redirects
+#              or hami, HAMi's chart and image, which also need the mock's
+#              libamd_smi and smi state, and whose cards must then have a uuid
 #   DRA_NS     namespace for the driver, default amd-gpu-dra
 #   KEEP=1     leave the driver and the test namespace
 #
@@ -51,7 +53,16 @@ if [ "${INSTALL_DRIVER:-1}" = 1 ]; then
             helm template amd-gpu-dra "$work/amd/helm-charts-k8s" --namespace "$namespace" --kube-version "$version" \
                 --values deploy/dra/values-mock.yaml --set "image.tag=$DRA_VERSION" | deploy/dra/sys-remap.sh > "$work/driver.yaml"
             ;;
-        *) echo "DRA_CHART must be shipped or upstream" >&2; exit 1 ;;
+        hami)
+            git init --quiet "$work/hami"
+            git -C "$work/hami" fetch --quiet --depth 1 https://github.com/Project-HAMi/amd-dra-driver "$HAMI_DRA_COMMIT"
+            git -C "$work/hami" checkout --quiet FETCH_HEAD
+            helm template amd-gpu-dra "$work/hami/helm-charts-k8s" --namespace "$namespace" --kube-version "$version" \
+                --values deploy/dra/values-mock.yaml \
+                --set "image.repository=ghcr.io/project-hami/amd-dra-driver,image.tag=$HAMI_DRA_VERSION" \
+                | MOCK_SMI_AT=/usr/lib64/libamd_smi.so.27 deploy/dra/sys-remap.sh > "$work/driver.yaml"
+            ;;
+        *) echo "DRA_CHART must be shipped, upstream or hami" >&2; exit 1 ;;
     esac
     # Never adopt a namespace or cluster resource. Record partial creates, too.
     existing=$(kubectl get --ignore-not-found -f "$work/driver.yaml" -o name)
@@ -63,4 +74,4 @@ if [ "${INSTALL_DRIVER:-1}" = 1 ]; then
     kubectl create -f "$work/driver.yaml" -o name > "$work/created"
     kubectl -n "$namespace" rollout status daemonset --selector app.kubernetes.io/component=kubeletplugin --timeout 5m
 fi
-python3 -u test/e2e/dra/claims.py
+EXPECT_UUID=$([ "${DRA_CHART:-shipped}" = hami ] && echo 1 || echo 0) python3 -u test/e2e/dra/claims.py

@@ -5,7 +5,7 @@
 #
 #   scripts/ci/cluster.sh allocation     dashboards, allocation and restarts
 #   scripts/ci/cluster.sh upstream-dra   the DRA driver installed on its own: from the
-#                                        chart of this repository, then AMD's own
+#                                        chart of this repository, then AMD's own, then HAMi's
 #   scripts/ci/cluster.sh partition      fixed MI300X DPX partitions
 #   scripts/ci/cluster.sh profile        scheduling and faults for one PROFILE
 #   scripts/ci/cluster.sh switch         helm upgrade to other GPUs; with the
@@ -239,6 +239,7 @@ case $suite in
         install
         check DRA_CHART=shipped test/e2e/dra/run.sh
         check DRA_CHART=upstream test/e2e/dra/run.sh
+        check DRA_CHART=hami test/e2e/dra/run.sh
         ;;
     partition)
         install
