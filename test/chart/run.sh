@@ -103,13 +103,22 @@ lacks "$OUT/cleanup" 'resourceslices'
 render cleanup --show-only templates/cleanup.yaml
 has "$OUT/cleanup" 'rm -rf /var/lib/kubelet/plugins/gpu.amd.com'
 has "$OUT/cleanup" 'rm -f /var/lib/kubelet/plugins_registry/gpu.amd.com-reg.sock'
-lacks "$OUT/cleanup" 'amd.com_gpu'
+has "$OUT/cleanup" 'rm -f /var/lib/kubelet/device-plugins/amd.com_gpu'
 render cleanup --show-only templates/cleanup.yaml "${PLUGIN[@]}"
 has "$OUT/cleanup" 'rm -f /var/lib/kubelet/device-plugins/amd.com_gpu'
 lacks "$OUT/cleanup" 'nodes/status'
 has "$OUT/cleanup" 'name: plugin-pods-gone'
-lacks "$OUT/cleanup" '/var/lib/kubelet/plugins/gpu.amd.com'
+has "$OUT/cleanup" 'rm -rf /var/lib/kubelet/plugins/gpu.amd.com'
 pass "uninstall cleans the nodes, the kubelet's plugin files and the ResourceSlices"
+
+# helm template prints NOTES.txt only with --debug; NOTES are read from the install output.
+for source in oci local; do
+    helm install fake-gpu "$CHART" -n fake-gpu --dry-run=client --set chartSource=$source > "$OUT/notes-$source"
+done
+has "$OUT/notes-oci" 'oci://ghcr.io/mesutoezdil/fake-gpu --version'
+lacks "$OUT/notes-local" 'oci://'
+has "$OUT/notes-local" 'helm upgrade fake-gpu charts/fake-gpu'
+pass "the upgrade command follows chartSource"
 
 render safe
 lacks "$OUT/safe" 'nodePort'

@@ -16,6 +16,11 @@ gpu:
 # node. dra.mockSysPath has to follow it.
 mockRootDir: /var/lib/fake-gpu
 
+# Where this release was installed from, for the upgrade command in the
+# install notes: oci (the published chart) or local (a checkout). Helm cannot
+# tell, so the install command sets it; empty leaves the chart to you.
+chartSource: ""
+
 image:
   repository: ghcr.io/mesutoezdil/fake-gpu
   tag: "" # the chart's appVersion

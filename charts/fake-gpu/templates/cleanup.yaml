@@ -21,14 +21,11 @@ are left alone. The node's amd.com/gpu capacity stays, see the install guide.
     (dict "name" "run-cdi" "at" "/var/run/cdi" "host" "/var/run/cdi") }}
 {{- /* The kubelet makes these directories, so they are never created here. */}}
 {{- $plugin := .Values.devicePlugin.enabled }}
-{{- if .Values.dra.enabled }}
+{{- /* Whatever allocator the release has now, an earlier one may have left files. */}}
 {{- $dirs = concat $dirs (list
     (dict "name" "kubelet-plugins" "at" "/var/lib/kubelet/plugins" "host" "/var/lib/kubelet/plugins" "must" true)
-    (dict "name" "kubelet-registry" "at" "/var/lib/kubelet/plugins_registry" "host" "/var/lib/kubelet/plugins_registry" "must" true)) }}
-{{- end }}
-{{- if $plugin }}
-{{- $dirs = append $dirs (dict "name" "kubelet-device-plugins" "at" "/var/lib/kubelet/device-plugins" "host" "/var/lib/kubelet/device-plugins" "must" true) }}
-{{- end }}
+    (dict "name" "kubelet-registry" "at" "/var/lib/kubelet/plugins_registry" "host" "/var/lib/kubelet/plugins_registry" "must" true)
+    (dict "name" "kubelet-device-plugins" "at" "/var/lib/kubelet/device-plugins" "host" "/var/lib/kubelet/device-plugins" "must" true)) }}
 {{- $rules := "\n- {apiGroups: [apps], resources: [daemonsets], verbs: [create, get, list, watch, patch, delete]}\n- {apiGroups: [\"\"], resources: [pods], verbs: [get, list, watch]}" }}
 {{- $cluster := "" }}
 {{- if .Values.dra.enabled }}
@@ -122,14 +119,11 @@ data:
                     find "$ROOT/$dir" -xdev -delete 2>/dev/null
                   done
                   rmdir "$ROOT" 2>/dev/null
-                  {{- if .Values.dra.enabled }}
-                  # The driver's socket and checkpoint, and its registration socket.
+                  # The DRA driver's socket and checkpoint and its registration socket,
+                  # and the device plugin's socket, also from an allocator switched away from.
                   rm -rf /var/lib/kubelet/plugins/gpu.amd.com
                   rm -f /var/lib/kubelet/plugins_registry/gpu.amd.com-reg.sock
-                  {{- end }}
-                  {{- if $plugin }}
                   rm -f /var/lib/kubelet/device-plugins/amd.com_gpu
-                  {{- end }}
               # mknod nodes in the node's /dev are removed from here.
               securityContext:
                 privileged: true

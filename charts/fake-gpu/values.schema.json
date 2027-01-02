@@ -175,6 +175,13 @@
         }
       }
     },
+    "chartSource": {
+      "enum": [
+        "",
+        "oci",
+        "local"
+      ]
+    },
     "keepRealNodes": {
       "type": "boolean"
     },

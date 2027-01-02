@@ -53,9 +53,11 @@ done
 
 images=()
 node=$NODE_IMAGE
+source_set=(--set chartSource=oci)
 if [[ $chart != oci://* ]]; then
+    source_set=()
     node=docker.io/kindest/node:v1.37.0
-    images=(--set "image.repository=${MOCK_IMAGE%:*}" --set "image.tag=${MOCK_IMAGE##*:}"
+    images=(--set chartSource=local --set "image.repository=${MOCK_IMAGE%:*}" --set "image.tag=${MOCK_IMAGE##*:}"
         --set "dra.image.repository=${DRA_IMAGE%:*}" --set "dra.image.tag=${DRA_IMAGE##*:}"
         --set "metricsExporter.image=$EXPORTER_IMAGE")
 fi
@@ -149,8 +151,41 @@ else
 fi
 
 helm upgrade --install fake-gpu "$chart" --version "$CHART_VERSION" --kube-context "kind-$cluster" \
-    --namespace fake-gpu --create-namespace -f "$config" ${images[@]+"${images[@]}"} \
+    --namespace fake-gpu --create-namespace -f "$config" ${source_set[@]+"${source_set[@]}"} ${images[@]+"${images[@]}"} \
     ${allocator[@]+"${allocator[@]}"} ${real[@]+"${real[@]}"} --wait --timeout 10m
+
+# --wait returns once the pods are ready, before the kubelet has the GPUs: the
+# device plugin registers and the driver publishes a moment later.
+kc=(kubectl --context "kind-$cluster")
+expected=$("${kc[@]}" -n fake-gpu exec ds/fake-gpu -c node-agent -- wget -qO- http://localhost:8080/api/gpus |
+    python3 -c 'import json, sys; print(len(json.load(sys.stdin)["gpus"]))')
+if helm get values fake-gpu -n fake-gpu --kube-context "kind-$cluster" -a -o json |
+    python3 -c 'import json, sys; sys.exit(not json.load(sys.stdin)["dra"]["enabled"])'; then
+    what="ResourceSlices of gpu.amd.com"
+    mode=dra
+    read_cmd=(get resourceslices -o json)
+else
+    what="allocatable amd.com/gpu"
+    mode=device-plugin
+    read_cmd=(get nodes -o json)
+fi
+published() {
+    "${kc[@]}" "${read_cmd[@]}" 2> /dev/null | python3 -c '
+import json, sys
+items = json.load(sys.stdin)["items"]
+if sys.argv[1] == "dra":
+    print(sum(len(i["spec"].get("devices", [])) for i in items if i["spec"]["driver"] == "gpu.amd.com"))
+else:
+    print(sum(int(i["status"]["allocatable"].get("amd.com/gpu", 0)) for i in items))' "$mode" || echo 0
+}
+have=0
+for _ in $(seq 90); do
+    have=$(published)
+    [ "$have" = "$expected" ] && break
+    sleep 2
+done
+[ "$have" = "$expected" ] || die "after 180 s the cluster has $have of $expected GPUs in $what; see kubectl -n fake-gpu get pods"
+echo "setup.sh: $expected GPUs in $what"
 
 from_config runtime.json | python3 -c '
 import json, sys

@@ -163,6 +163,7 @@ lists every one, and `scripts/ci/check-repository.py` fails when a key of values
 | `dra.image.pullPolicy` | `IfNotPresent` | Pull policy of the DRA driver image |
 | `dra.kubeletPlugin.nodeSelector`, `dra.kubeletPlugin.tolerations` | all nodes, `operator: Exists` | Placement of the DRA driver |
 | `keepRealNodes` | `false` | Keeps a node that a real device owns, see below |
+| `chartSource` | empty | `oci` or `local`: where the release was installed from, which the upgrade command in the install notes uses. `demo/setup.sh` sets it |
 | `agent.priorityClassName` | `system-node-critical` | Priority class of the agent pod |
 | `agent.leaseTTL` | empty, the agent's 30s | How long a workload lease of `fakegpuctl exec` lives without a renewal, a Go duration such as `1m`. Passed as `-lease-ttl` |
 | `agent.resources.requests`, `agent.resources.limits` | `cpu: 20m`, `memory: 32Mi`; `memory: 256Mi` | Requests and limits of the agent |
