@@ -28,6 +28,8 @@ class ManifestTest(unittest.TestCase):
         self.assertIn('    - name: mock-amd-smi\n      mountPath: /usr/lib64/libamd_smi.so.27\n', out)
         self.assertIn('  - name: mock-amd-smi\n    hostPath:\n      path: /var/lib/fake-gpu/driver/usr/lib64/libamd_smi.so\n'
                       '      type: File\n', out)
+        self.assertIn('    - name: mock-smi-state\n      mountPath: /var/lib/fake-gpu/smi\n', out)
+        self.assertIn('  - name: mock-smi-state\n    hostPath:\n      path: /var/lib/fake-gpu/smi\n', out)
 
     def test_webhook_service_and_certificate_agree(self):
         name = 'a' * 63

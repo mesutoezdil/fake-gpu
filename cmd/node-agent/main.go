@@ -424,7 +424,8 @@ var realNode = func(path string) bool {
 }
 
 // hasDriver reports whether path is the node of a device the kernel registered
-// under that name, such as a card of this machine.
+// under that name, such as a card of this machine. In a container that may not
+// open the device, as in Docker mode, the node reaches nothing and is not real.
 func hasDriver(path string) bool {
 	var st unix.Stat_t
 	if err := unix.Lstat(path, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFCHR {
@@ -432,7 +433,14 @@ func hasDriver(path string) bool {
 	}
 	dev := uint64(st.Rdev)
 	device, err := filepath.EvalSymlinks(fmt.Sprintf("/sys/dev/char/%d:%d", unix.Major(dev), unix.Minor(dev)))
-	return err == nil && filepath.Base(device) == filepath.Base(path)
+	if err != nil || filepath.Base(device) != filepath.Base(path) {
+		return false
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err == nil {
+		f.Close()
+	}
+	return !errors.Is(err, unix.EPERM)
 }
 
 // errRealDevice means a node the mock needs already belongs to a device of the
@@ -446,16 +454,22 @@ var keepRealNodes bool
 // mknod puts a character device at path. It refuses the node of a real device,
 // whatever its vendor, unless --keep-real-nodes is set.
 func mknod(path string, major, minor uint32) error {
+	refused := fmt.Errorf("%s %w: keep the chart off nodes with a GPU, use a profile whose card and render numbers are free, or set keepRealNodes=true (--keep-real-nodes) to keep the real node and go on", path, errRealDevice)
 	if realNode(path) {
 		if keepRealNodes {
 			log.Printf("warning: keeping %s: it belongs to a real device", path)
 			return nil
 		}
-		return fmt.Errorf("%s %w: keep the chart off nodes with a GPU, use a profile whose card and render numbers are free, or set keepRealNodes=true (--keep-real-nodes) to keep the real node and go on", path, errRealDevice)
+		return refused
 	}
 	os.Remove(path)
 	if err := syscall.Mknod(path, syscall.S_IFCHR|0o660, int(makedev(major, minor))); err != nil {
 		return fmt.Errorf("mknod %s: %w", path, err)
+	}
+	// The card's node was missing, but its number still reaches the card.
+	if !keepRealNodes && realNode(path) {
+		os.Remove(path)
+		return refused
 	}
 	return os.Chmod(path, 0o660) // whatever the umask
 }
