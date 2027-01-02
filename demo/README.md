@@ -23,7 +23,15 @@ script installs with `keepRealNodes=true`, because the agent refuses to start
 beside a real device otherwise.
 The console is then on [localhost:8080](http://localhost:8080) and Grafana on
 [localhost:3000](http://localhost:3000), user `admin`, password `fake-gpu`.
-[config.yaml](config.yaml) holds the ports; pass a copy with `--config`.
+[config.yaml](config.yaml) holds the ports; pass a copy with `--config`. When a
+port is taken, as by the first cluster when you start a second, the script takes
+the next free one and prints it. `CONSOLE_PORT` and `GRAFANA_PORT` set them
+yourself.
+
+A cluster under another name is `CLUSTER_NAME=other demo/setup.sh`, and its
+kubectl context is `kind-other`. `demo/run.py` uses that context when
+`CLUSTER_NAME` is set for it too, and otherwise the current kubectl context;
+`--context` overrides both.
 
 `FAKE_GPU_CHART=oci://ghcr.io/mesutoezdil/fake-gpu demo/setup.sh` installs the
 published release instead of building. It installs the version in

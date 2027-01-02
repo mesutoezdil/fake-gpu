@@ -187,8 +187,12 @@ jobs:
     steps:
       - name: Tag and release
         run: |
+          # The notes list what changed since the previous release. The first
+          # release has none, and its notes then cover the whole history.
+          previous=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+            --limit 100 --json tagName --jq '.[].tagName' | { grep -vxF "v$VERSION" || true; } | sort -V | tail -n 1)
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "v$VERSION" --generate-notes \
+            --title "v$VERSION" --generate-notes ${previous:+--notes-start-tag "$previous"} \
             --notes "Install with helm install fake-gpu oci://ghcr.io/mesutoezdil/fake-gpu --version $VERSION. Pinning and upgrades: https://github.com/mesutoezdil/fake-gpu/blob/main/docs/guides/releases.md"
         env:
           GH_TOKEN: ${{ github.token }}

@@ -57,6 +57,9 @@ card0
 renderD128
 ```
 
+With `keepRealNodes=true`, a pod given the first card gets the host's real
+`card0` and `renderD128`.
+
 A pod that asks for more cards than are free stays `Pending`. `amd.com/gpu` says
 nothing about the model; label the nodes, or use [DRA](dra.md), when a pod must
 have a certain card. Profiles with [DPX](partition-allocation.md) count every half

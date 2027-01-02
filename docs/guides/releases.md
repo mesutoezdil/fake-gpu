@@ -2,8 +2,9 @@
 
 Every release has a version X.Y.Z, a git tag vX.Y.Z and a
 [GitHub release](https://github.com/mesutoezdil/fake-gpu/releases) whose notes list
-what changed. Those notes are the changelog; there is no CHANGELOG.md. Releases are
-frequent and small, so read the notes of each version between yours and the new one
+what changed since the previous release; the notes of the first one, 0.3.0, cover
+the whole history. Those notes are the changelog; there is no CHANGELOG.md.
+Releases are frequent and small, so read the notes of each version between yours and the new one
 before you upgrade.
 
 ## Which version to use

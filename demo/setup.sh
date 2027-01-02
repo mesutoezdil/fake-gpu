@@ -10,6 +10,10 @@
 #   --teardown      delete the cluster
 #
 #   CLUSTER_NAME    default fake-gpu; the kubectl context is kind-CLUSTER_NAME
+#   CONSOLE_PORT, GRAFANA_PORT
+#                   host ports of the console and Grafana. Without them the
+#                   ports of the config, or the next free ones when a port is
+#                   taken, as by the first cluster when you start a second.
 #   FAKE_GPU_CHART  default charts/fake-gpu, whose images are built from this
 #                   checkout. An oci:// chart uses the published images instead.
 #   KIND_NODE_REGISTRY_AUTH=1  hand the node your docker login for those images
@@ -57,9 +61,49 @@ if [[ $chart != oci://* ]]; then
 fi
 
 # What the kind configuration chart makes of the same values.
+portset=()
 from_config() {
-    helm template kind "$ROOT/deploy/kind-node/config-chart" --show-only "templates/$1" -f "$config" | grep -v '^#\|^---'
+    helm template kind "$ROOT/deploy/kind-node/config-chart" --show-only "templates/$1" -f "$config" \
+        ${portset[@]+"${portset[@]}"} | grep -v '^#\|^---'
 }
+
+# The host ports to use: a new cluster takes free ones, an existing one keeps
+# what docker says it was created with.
+if $new_cluster; then
+    ports=$(from_config runtime.json | python3 -c '
+import json, os, re, socket, sys
+on = json.load(sys.stdin)
+taken, out = set(), []
+def busy(port):
+    with socket.socket() as s:
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError:
+            return True
+    return False
+for key, env in (("console", "CONSOLE_PORT"), ("grafana", "GRAFANA_PORT")):
+    want = int(re.search(r":(\d+)$", on[key + "URL"])[1])
+    port = int(os.environ.get(env) or want)
+    while on[key] and not os.environ.get(env) and (port in taken or busy(port)):
+        port += 1
+    if on[key] and port != want and not os.environ.get(env):
+        print(f"setup.sh: host port {want} is taken; the {key} will be on {port}", file=sys.stderr)
+    taken.add(port)
+    out.append(port)
+print(*out)')
+    read -r console_port grafana_port <<< "$ports"
+else
+    sentinel=$(helm template kind "$ROOT/deploy/kind-node/config-chart" --show-only templates/kind.yaml -f "$config" \
+        --set hostPorts.console=1 --set hostPorts.grafana=2)
+    console_port=$(sed -n 's/.*containerPort: \([0-9]*\), hostPort: 1,.*/\1/p' <<< "$sentinel")
+    grafana_port=$(sed -n 's/.*containerPort: \([0-9]*\), hostPort: 2,.*/\1/p' <<< "$sentinel")
+    for var in console_port grafana_port; do
+        [ -n "${!var}" ] || { printf -v "$var" %s 0; continue; }
+        printf -v "$var" %s "$(docker port "$cluster-control-plane" "${!var}/tcp" 2> /dev/null | sed -n '1s/.*://p')"
+    done
+fi
+[ "${console_port:-0}" -gt 0 ] && portset+=(--set "hostPorts.console=$console_port")
+[ "${grafana_port:-0}" -gt 0 ] && portset+=(--set "hostPorts.grafana=$grafana_port")
 
 if $new_cluster; then
     if grep -Fxq "$cluster" <<< "$(kind get clusters 2>/dev/null)"; then
