@@ -27,9 +27,70 @@ sudo modprobe cuse
 ls -l /dev/cuse
 ```
 
-Docker Desktop and OrbStack are no replacement for a Linux machine here. On
-OrbStack the nodes are created but every `open()` ends with "Operation not
-permitted", in the kind node as well as in a plain privileged container.
+### OrbStack and Docker Desktop
+
+OrbStack cannot run this backend. The nodes are created but every `open()` ends
+with "Operation not permitted", in the kind node as well as in a plain
+privileged container. CUSE itself works there (`/dev/cuse` opens, the helper
+registers its device, `/sys/class/cuse/NAME/dev` shows the number). The kernel
+refuses the `open()` before the helper sees a request, because the device
+cgroup of the OrbStack VM allows a fixed list of device numbers and the number
+the kernel picks for a CUSE device is never on it. A cgroup rule of a container
+cannot widen what a parent cgroup denies, so `--privileged` and
+`--device-cgroup-rule='c *:* rwm'` change nothing.
+
+Measured on OrbStack with kernel 7.3.7-orbstack. The helper gets major 242, the
+node is made by hand because the container `/dev` is a tmpfs, and `cat` fails:
+
+```bash
+source scripts/release.env
+docker run --rm --privileged --entrypoint bash "$DRIVER_IMAGE" -c '
+mock-device foo 0 0 & sleep 1
+mknod /dev/foo c "$(grep " foo" /proc/devices | cut -d" " -f1)" 0
+cat /dev/foo'
+# cat: /dev/foo: Operation not permitted
+```
+
+`strace -e trace=openat cat /dev/foo` gives `openat(AT_FDCWD, "/dev/foo",
+O_RDONLY) = -1 EPERM`, and `strace -f` on the helper shows it blocked in its
+`read` on `/dev/cuse` with no `FUSE_OPEN` ever delivered. The same helper with
+a number that is on the list opens, and the neighbouring minor does not:
+
+```bash
+docker run --rm --privileged --entrypoint bash "$DRIVER_IMAGE" -c '
+mock-device foo 108 0 & sleep 1
+mknod /dev/foo c 108 0
+mknod /dev/bar c 108 1
+exec 3</dev/foo && echo "108:0 opened"
+exec 3</dev/bar'
+# 108:0 opened
+# bash: line 6: /dev/bar: Operation not permitted
+```
+
+The list is a BPF program of type `cgroup_device` that OrbStack attaches above
+the containers. `bpftool` in a container with `--cgroupns=host` shows it at a
+cgroup that is not the container's own:
+
+```bash
+docker run --rm --privileged --cgroupns=host --entrypoint bash "$DRIVER_IMAGE" -c '
+apt-get update -qq >/dev/null && apt-get install -y -qq bpftool >/dev/null
+cat /proc/self/cgroup; bpftool link list | grep -B1 cgroup_device'
+```
+
+Its allowed character devices are the usual container ones (1:3, 1:5, 5:0 and
+the like), `/dev/cuse` and `/dev/fuse`, 136:\*, 180:\*, 189:\*, 250:\*, the
+sound, binder and Bluetooth console numbers, and the two real DRM nodes 226:0
+and 226:128. The only free number on it is 108:0. A card, a render node and `/dev/kfd` for
+even one GPU need three, and 226:0 and 226:128 belong to the real DRM driver of
+the VM. So there is nothing in the chart or the agent to change. Docker Desktop
+was not tested.
+
+What works on OrbStack and Docker Desktop is the default mock, without
+`driverMock.enabled`: the device nodes have the right names and numbers and
+cannot be opened, which is enough for schedulers and allocators, and it runs in
+kind there (see [installation](install.md)). For opening `/dev/dri/renderD128`
+and libdrm use a Linux machine or a Linux VM where the device cgroup allows the
+number the kernel picks.
 
 ## Install
 
