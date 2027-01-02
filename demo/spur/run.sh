@@ -24,15 +24,17 @@ pods() { kubectl --context "$context" -n spur get pods -l "spur.amd.com/job-name
 kubectl --context "$context" -n spur delete spurjob first second --ignore-not-found > /dev/null
 kubectl --context "$context" -n spur wait pod -l spur.amd.com/job-name --for=delete --timeout=120s > /dev/null
 # The controller answers before the operator has registered the node: the
-# first jobs would see no GPUs. Wait for a node with GPUs, then keep the
-# listing and fail on it, not on a job that waits for ever.
+# first jobs would see no GPUs. Wait for a node with GPUs (%G prints gpu:amd-gpu:8,
+# or gpu:0 while it has none), and fail on the listing, not on a job that
+# waits for ever.
+gpus() { awk 'NR > 1 { n = split($2, part, ":"); if (part[n] + 0 > 0) found = 1 } END { exit !found }'; }
 listing=
 for _ in $(seq 60); do
-    listing=$(kubectl --context "$context" -n spur exec spurctld-0 -- spur nodes 2> /dev/null || true)
-    awk 'NR > 1 && $4 > 0 { found = 1 } END { exit !found }' <<< "$listing" && break
+    listing=$(kubectl --context "$context" -n spur exec spurctld-0 -- spur nodes -N -o "%N %G" 2> /dev/null || true)
+    gpus <<< "$listing" && break
     sleep 2
 done
-awk 'NR > 1 && $4 > 0 { found = 1 } END { exit !found }' <<< "$listing" ||
+gpus <<< "$listing" ||
     { echo "Spur has no node with GPUs after 120 s; spur nodes says:" >&2; echo "$listing" >&2; exit 1; }
 k exec spurctld-0 -- spur nodes
 k apply -f jobs.yaml -l order=1
