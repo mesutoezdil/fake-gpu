@@ -51,6 +51,7 @@ typedef struct block {
   void *ptr;
   size_t size;
   int gpu; // -1 for host memory, which counts against no card
+  int mapped; // 1 when mmap made it, so munmap frees it
   struct block *next;
 } block_t;
 
@@ -773,7 +774,8 @@ hipError_t hipMemGetInfo(size_t *free_bytes, size_t *total) {
   LEAVE(hipSuccess);
 }
 
-hipError_t hipMalloc(void **ptr, size_t size) {
+// device_alloc serves hipMalloc and what is built on it.
+static hipError_t device_alloc(void **ptr, size_t size) {
   ENTER();
   if (!ptr)
     LEAVE(hipErrorInvalidValue);
@@ -798,13 +800,67 @@ hipError_t hipMalloc(void **ptr, size_t size) {
     shared_lock(LOCK_UN);
     LEAVE(hipErrorOutOfMemory);
   }
-  *b = (block_t){.ptr = mem, .size = size, .gpu = current, .next = blocks};
+  *b = (block_t){.ptr = mem, .size = size, .gpu = current, .mapped = 1, .next = blocks};
   blocks = b;
   gpus[current].used += size;
   publish();
   shared_lock(LOCK_UN);
   *ptr = mem;
   LEAVE(hipSuccess);
+}
+
+hipError_t hipMalloc(void **ptr, size_t size) { return device_alloc(ptr, size); }
+
+// Managed memory spills to host memory when it does not fit in VRAM, so it is
+// limited by no card and counts against none, like host memory.
+hipError_t hipMallocManaged(void **ptr, size_t size, unsigned int flags) {
+  ENTER();
+  if (!ptr)
+    LEAVE(hipErrorInvalidValue);
+  *ptr = NULL;
+  if (flags != hipMemAttachGlobal && flags != hipMemAttachHost)
+    LEAVE(hipErrorInvalidValue);
+  if (size == 0)
+    LEAVE(hipSuccess);
+  block_t *b = malloc(sizeof(*b));
+  void *mem = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  if (!b || mem == MAP_FAILED) {
+    free(b);
+    if (mem != MAP_FAILED)
+      munmap(mem, size);
+    LEAVE(hipErrorOutOfMemory);
+  }
+  *b = (block_t){.ptr = mem, .size = size, .gpu = -1, .mapped = 1, .next = blocks};
+  blocks = b;
+  *ptr = mem;
+  LEAVE(hipSuccess);
+}
+
+// Pitch is the row size rounded up to 256 bytes, the alignment of AMD devices.
+hipError_t hipMallocPitch(void **ptr, size_t *pitch, size_t width, size_t height) {
+  if (!ptr || !pitch)
+    return fail(hipErrorInvalidValue);
+  size_t row = (width + 255) & ~(size_t)255;
+  if (row < width || (row && height > SIZE_MAX / row)) {
+    *ptr = NULL;
+    return fail(hipErrorOutOfMemory);
+  }
+  *pitch = row;
+  return device_alloc(ptr, row * height);
+}
+
+// The stream and the pool change nothing here: an allocation is complete when
+// the call returns, and every pool draws on the same card.
+hipError_t hipMallocAsync(void **ptr, size_t size, hipStream_t stream) {
+  (void)stream;
+  return device_alloc(ptr, size);
+}
+
+hipError_t hipMallocFromPoolAsync(void **ptr, size_t size, hipMemPool_t pool, hipStream_t stream) {
+  (void)stream;
+  if (!pool)
+    return fail(hipErrorInvalidValue);
+  return device_alloc(ptr, size);
 }
 
 // Both frees take either kind of memory, as in HIP.
@@ -817,8 +873,11 @@ hipError_t hipFree(void *ptr) {
     if (b->ptr != ptr)
       continue;
     if (b->gpu < 0) {
+      if (b->mapped && munmap(b->ptr, b->size))
+        LEAVE(hipErrorUnknown);
       *at = b->next;
-      free(b->ptr);
+      if (!b->mapped)
+        free(b->ptr);
     } else {
       if (shared_lock(LOCK_EX))
         LEAVE(hipErrorUnknown);
@@ -835,6 +894,11 @@ hipError_t hipFree(void *ptr) {
     LEAVE(hipSuccess);
   }
   LEAVE(hipErrorInvalidValue);
+}
+
+hipError_t hipFreeAsync(void *ptr, hipStream_t stream) {
+  (void)stream;
+  return hipFree(ptr);
 }
 
 hipError_t hipHostFree(void *ptr) { return hipFree(ptr); }

@@ -37,7 +37,10 @@ CHECK='
   trap '\''rm -rf "$build"'\'' EXIT
   cd "$build"
   gcc -O2 -Wall -Wextra -Werror -fPIC -shared -o libfakehip.so "$src/pkg/hipshim/fakehip.c" -lpthread
-  for test in alloc bounds visibility shared fork sticky unlisted busy props notopology; do
+  gcc -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-soname,libamdhip64.so.7 -o libamdhip64.so.7 "$src/pkg/hipshim/fakehip.c" -lpthread
+  readelf -d libamdhip64.so.7 | grep -q "SONAME.*\[libamdhip64.so.7\]"
+  gcc -Wall -Wextra -Werror "$src/test/container/hipshim/soname.c" -ldl -o soname
+  for test in managed alloc bounds visibility shared fork sticky unlisted busy props notopology; do
     gcc -Wall -Wextra -Werror -I"$src/pkg/hipshim" "$src/test/container/hipshim/$test.c" -L. -lfakehip -o "$test"
   done
   g++ -Wall -Wextra -Werror -I"$src/pkg/hipshim" "$src/test/container/hipshim/typed.cpp" -L. -lfakehip -o typed
@@ -47,6 +50,9 @@ CHECK='
   mkfifo fifo/hip/fifo
   FAKE_GPU_STATE_DIR=$PWD/fifo timeout 20 ./typed
   ./sticky
+  ./managed
+  mkdir rocm7 && cp libamdhip64.so.7 rocm7/
+  LD_LIBRARY_PATH=rocm7 ./soname
   HIP_VISIBLE_DEVICES=5,2 ./alloc
   ./typed
   ./bounds

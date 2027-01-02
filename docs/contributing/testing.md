@@ -58,7 +58,7 @@ tests at all.
 | `test/container/docker/run.sh` | The Docker mode of the README: agent in one container, a reader in a second |
 | `test/container/drm/run.sh` | The replacement libdrm_amdgpu: whole-card answers on partition nodes |
 | `test/container/smi_abi/run.sh` | The SMI library: exports every call in AMD's header, layout of the structures, and runs under sanitizers |
-| `test/container/hipshim/run.sh` | `libfakehip`: limits, copies, accounting, visibility |
+| `test/container/hipshim/run.sh` | `libfakehip`: limits, managed memory, copies, accounting, visibility, the ROCm 7 soname |
 | `test/container/hipshim/live.sh` | The same library against an agent, with AMD's `device_query` sample |
 | `test/container/hipcpu/run.sh` | A HIP kernel on the CPU while a card reports load |
 | `test/container/dra_discovery/run.sh` | The discovery code of AMD's DRA driver on the tree of every profile, or of the one you name |

@@ -51,6 +51,13 @@ typedef enum hipMemcpyKind {
 #define hipHostMallocCoherent 0x40000000
 #define hipHostMallocNonCoherent 0x80000000
 
+// Flags of hipMallocManaged.
+#define hipMemAttachGlobal 0x1
+#define hipMemAttachHost 0x2
+
+typedef struct ihipStream_t *hipStream_t;
+typedef struct ihipMemPoolHandle_t *hipMemPool_t;
+
 typedef int hipDevice_t;
 typedef void *hipDeviceptr_t;
 
@@ -195,6 +202,11 @@ hipError_t hipDeviceCanAccessPeer(int *canAccessPeer, int deviceId, int peerDevi
 
 hipError_t hipMalloc(void **ptr, size_t size);
 hipError_t hipFree(void *ptr);
+hipError_t hipMallocManaged(void **dev_ptr, size_t size, unsigned int flags);
+hipError_t hipMallocPitch(void **ptr, size_t *pitch, size_t width, size_t height);
+hipError_t hipMallocAsync(void **dev_ptr, size_t size, hipStream_t stream);
+hipError_t hipFreeAsync(void *dev_ptr, hipStream_t stream);
+hipError_t hipMallocFromPoolAsync(void **dev_ptr, size_t size, hipMemPool_t mem_pool, hipStream_t stream);
 hipError_t hipHostMalloc(void **ptr, size_t size, unsigned int flags);
 hipError_t hipHostFree(void *ptr);
 hipError_t hipMemcpy(void *dst, const void *src, size_t sizeBytes, hipMemcpyKind kind);
@@ -218,6 +230,9 @@ const char *hipGetErrorString(hipError_t error);
 #ifndef __HIP_DISABLE_CPP_FUNCTIONS__
 template <class T> static inline hipError_t hipMalloc(T **ptr, size_t size) {
   return hipMalloc((void **)ptr, size);
+}
+template <class T> static inline hipError_t hipMallocManaged(T **ptr, size_t size, unsigned int flags = hipMemAttachGlobal) {
+  return hipMallocManaged((void **)ptr, size, flags);
 }
 template <class T>
 static inline hipError_t hipHostMalloc(T **ptr, size_t size, unsigned int flags = hipHostMallocDefault) {

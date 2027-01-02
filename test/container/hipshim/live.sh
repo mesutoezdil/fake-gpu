@@ -89,3 +89,15 @@ out=$("${DOCKER[@]}" run --rm -w /work -v "$P:/var/lib/fake-gpu" -v "$PWD/test/c
   gcc -I/var/lib/fake-gpu/driver/usr/include /busy.c -L"$LD_LIBRARY_PATH" -lfakehip -o busy
   ./busy 39322' 2>&1) || fail "a card at 80 % VRAM still grants what is in use" "$out"
 pass "a HIP client gets only the 20 % of VRAM a mock workload leaves"
+
+# The ROCm 7 soname build sits in a directory of its own in the image, and loads by that name.
+[ "$("${DOCKER[@]}" exec "$P-agent" ls /usr/lib64 | grep -c '^libamdhip64')" = 0 ] || fail "libamdhip64 is in the library directory itself"
+rocm7=$(mktemp -d "$PWD/.rocm7.XXXXXX")
+trap 'rm -rf "$rocm7"; cleanup' EXIT
+"${DOCKER[@]}" cp "$P-agent:/usr/lib64/fake-rocm7/libamdhip64.so.7" "$rocm7/" || fail "the image has no libamdhip64.so.7"
+# shellcheck disable=SC2016 # expanded by the shell in the container
+out=$("${DOCKER[@]}" run --rm -w /work -v "$rocm7:/rocm7:ro" -v "$P:/var/lib/fake-gpu:ro" -v "$PWD/test/container/hipshim/soname.c:/soname.c:ro" \
+  -e LD_LIBRARY_PATH=/rocm7 -e ROCR_VISIBLE_DEVICES=3 public.ecr.aws/docker/library/gcc:14 sh -ec '
+  gcc /soname.c -ldl -o soname
+  ./soname' 2>&1) || fail "libamdhip64.so.7 from the image does not load or allocate" "$out"
+pass "the image ships libamdhip64.so.7 in its own directory and it serves hipMallocManaged above VRAM"
