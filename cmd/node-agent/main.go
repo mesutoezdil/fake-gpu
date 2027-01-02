@@ -382,7 +382,69 @@ func switchDeviceNodes(p *profile.Profile, old []string, root string) error {
 	if path := filepath.Join(root, other); !realNode(path) {
 		os.Remove(path)
 	}
+	if err := dxcoreFiles(p, root); err != nil {
+		log.Printf("warning: DXCore placeholders in %s: %v", filepath.Join(root, cdi.DXCoreDir), err)
+	}
 	return createDeviceNodes(p, root)
+}
+
+// dxcoreFiles gives a WSL profile the DXCore placeholders under root and takes
+// them away from any other. HAMi's device plugin mounts them into a pod from
+// /usr/lib/wsl/lib on the node, and a runtime makes a directory of a bind
+// source that is missing. A file that has content is a real library and stays,
+// and so does a directory that has content; an empty directory a runtime left
+// is replaced.
+func dxcoreFiles(p *profile.Profile, root string) error {
+	var errs []error
+	for _, lib := range cdi.DXCoreLibs {
+		path := filepath.Join(root, cdi.DXCoreDir, lib)
+		if p.WSL() {
+			errs = append(errs, placeDXCore(path))
+		} else {
+			errs = append(errs, removeDXCore(path))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func placeDXCore(path string) error {
+	info, err := os.Lstat(path)
+	switch {
+	case err == nil && info.IsDir():
+		if err := os.Remove(path); err != nil { // fails unless empty
+			return fmt.Errorf("%s is a directory with content, left alone: %w", path, err)
+		}
+	case err == nil:
+		return nil
+	case !os.IsNotExist(err):
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// removeDXCore removes what placeDXCore makes: an empty regular file, or the
+// empty directory a runtime made in its place.
+func removeDXCore(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if (info.Mode().IsRegular() && info.Size() == 0) || info.IsDir() {
+		if err := os.Remove(path); err != nil && !errors.Is(err, unix.ENOTEMPTY) {
+			return err
+		}
+	}
+	return nil
 }
 
 // The character device of /dev/dxg. dxgkrnl registers it as a misc device

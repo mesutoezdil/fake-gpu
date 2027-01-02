@@ -1,4 +1,4 @@
-{{- if .Values.metricsExporter.enabled }}
+{{- if include "fake-gpu.exporter" . }}
 {{- $name := printf "%s-metrics-exporter" (include "fake-gpu.fullname" .) }}
 {{- $root := .Values.mockRootDir }}
 {{- /* Mounted before the agent has run, so kubelet creates what is missing and

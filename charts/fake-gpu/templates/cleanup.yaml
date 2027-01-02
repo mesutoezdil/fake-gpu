@@ -19,6 +19,9 @@ are left alone. The node's amd.com/gpu capacity stays, see the install guide.
     (dict "name" "dev" "at" "/dev" "host" "/dev")
     (dict "name" "etc-cdi" "at" "/etc/cdi" "host" "/etc/cdi")
     (dict "name" "run-cdi" "at" "/var/run/cdi" "host" "/var/run/cdi") }}
+{{- if include "fake-gpu.wsl" . }}
+{{- $dirs = append $dirs (dict "name" "wsl-lib" "at" "/usr/lib/wsl/lib" "host" "/usr/lib/wsl/lib") }}
+{{- end }}
 {{- /* The kubelet makes these directories, so they are never created here. */}}
 {{- $plugin := .Values.devicePlugin.enabled }}
 {{- /* Whatever allocator the release has now, an earlier one may have left files. */}}
@@ -114,6 +117,15 @@ data:
                     if real "$node"; then echo "keeping $node: it belongs to a real device"
                     else rm -f "$node" && echo "removed $node"; fi
                   done
+                  {{- if include "fake-gpu.wsl" . }}
+                  # The agent's DXCore placeholders are empty; a real library has content.
+                  for lib in libdxcore.so libd3d12.so libd3d12core.so; do
+                    f=/usr/lib/wsl/lib/$lib
+                    [ -L "$f" ] && continue
+                    if [ -d "$f" ]; then rmdir "$f" 2>/dev/null && echo "removed empty directory $f"
+                    elif [ -f "$f" ] && [ ! -s "$f" ]; then rm -f "$f" && echo "removed $f"; fi
+                  done
+                  {{- end }}
                   rm -f /etc/cdi/amd.json /var/run/cdi/amd.json /var/run/cdi/k8s.gpu.amd.com-*.yaml
                   for dir in sys dev smi health cdi hip driver; do
                     find "$ROOT/$dir" -xdev -delete 2>/dev/null

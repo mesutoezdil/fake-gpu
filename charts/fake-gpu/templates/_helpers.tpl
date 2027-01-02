@@ -21,6 +21,28 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
+{{/* "true" for a profile of a WSL guest, which keeps no AMD SMI state. */}}
+{{- define "fake-gpu.wsl" -}}
+{{- if eq ((.Files.Get (printf "profiles/%s.yaml" .Values.gpu.profile) | fromYaml).mode | default "") "wsl" }}true{{ end }}
+{{- end }}
+
+{{/*
+"true" when the metrics exporter runs. Unset, it runs except on a WSL profile,
+where it has no AMD SMI state to read and would crash-loop.
+*/}}
+{{- define "fake-gpu.exporter" -}}
+{{- $on := .Values.metricsExporter.enabled }}
+{{- if kindIs "invalid" $on }}{{ $on = not (include "fake-gpu.wsl" .) }}{{ end }}
+{{- if $on }}true{{ end }}
+{{- end }}
+
+{{/* "true" when the bundled Prometheus and Grafana run; unset, except on a WSL profile. */}}
+{{- define "fake-gpu.monitoring" -}}
+{{- $on := .Values.monitoring.enabled }}
+{{- if kindIs "invalid" $on }}{{ $on = not (include "fake-gpu.wsl" .) }}{{ end }}
+{{- if $on }}true{{ end }}
+{{- end }}
+
 {{- define "fake-gpu.partition" -}}
 {{ .Values.gpu.partition | default "SPX" }}
 {{- end }}

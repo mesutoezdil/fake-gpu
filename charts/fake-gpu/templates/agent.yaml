@@ -9,6 +9,10 @@
     (dict "name" "dev" "at" (ternary "/host-dev" "/dev" $cuse) "host" "/dev" "propagate" $cuse)
     (dict "name" "etc-cdi" "at" "/etc/cdi" "host" "/etc/cdi")
     (dict "name" "run-cdi" "at" "/var/run/cdi" "host" "/var/run/cdi") }}
+{{- /* HAMi's device plugin mounts the DXCore libraries into a pod from here. */}}
+{{- if include "fake-gpu.wsl" . }}
+{{- $dirs = append $dirs (dict "name" "wsl-lib" "at" "/usr/lib/wsl/lib" "host" "/usr/lib/wsl/lib") }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -133,7 +137,7 @@ spec:
       {{- if .Values.dashboard.enabled }}
       nodePort: {{ .Values.dashboard.nodePort }}
       {{- end }}
-{{- if or .Values.devicePlugin.enabled .Values.metricsExporter.enabled }}
+{{- if or .Values.devicePlugin.enabled (include "fake-gpu.exporter" .) }}
 ---
 # The agent on the caller's own node, if it runs this configuration.
 apiVersion: v1

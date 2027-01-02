@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mesutoezdil/fake-gpu/pkg/cdi"
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 )
 
@@ -172,5 +173,70 @@ func TestDeviceNodesStopOnRealDevice(t *testing.T) {
 	realNode = func(string) bool { return true }
 	if err := deviceNodes(p, nil, t.TempDir()); !errors.Is(err, errRealDevice) {
 		t.Fatalf("deviceNodes = %v, want errRealDevice", err)
+	}
+}
+
+// The DXCore placeholders on a node: a missing one is made, an empty directory a
+// runtime left is replaced, and real content, file or directory, is never touched.
+func TestDXCorePlaceholders(t *testing.T) {
+	guest, err := profile.Load("../../profiles/rx6900xt.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, err := profile.Load("../../profiles/mi300a.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, cdi.DXCoreDir)
+	real := filepath.Join(dir, "libdxcore.so")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(real, []byte("real library"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "libd3d12.so"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	full := filepath.Join(dir, "libd3d12core.so")
+	if err := os.MkdirAll(filepath.Join(full, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := dxcoreFiles(guest, root); err == nil {
+		t.Error("a directory with content was not reported")
+	}
+	if b, _ := os.ReadFile(real); string(b) != "real library" {
+		t.Errorf("a real library was overwritten: %q", b)
+	}
+	if info, err := os.Lstat(filepath.Join(dir, "libd3d12.so")); err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+		t.Errorf("an empty directory was not replaced by a placeholder: %v %v", info, err)
+	}
+	if _, err := os.Stat(filepath.Join(full, "sub")); err != nil {
+		t.Errorf("a directory with content was touched: %v", err)
+	}
+
+	if err := dxcoreFiles(native, root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "libd3d12.so")); !os.IsNotExist(err) {
+		t.Errorf("a placeholder stays on a native node: %v", err)
+	}
+	if b, _ := os.ReadFile(real); string(b) != "real library" {
+		t.Errorf("a real library was removed: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(full, "sub")); err != nil {
+		t.Errorf("a directory with content was removed: %v", err)
+	}
+
+	fresh := t.TempDir()
+	if err := dxcoreFiles(guest, fresh); err != nil {
+		t.Fatal(err)
+	}
+	for _, lib := range cdi.DXCoreLibs {
+		if info, err := os.Lstat(filepath.Join(fresh, cdi.DXCoreDir, lib)); err != nil || !info.Mode().IsRegular() {
+			t.Errorf("%s: %v", lib, err)
+		}
 	}
 }

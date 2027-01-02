@@ -140,9 +140,10 @@ devicePlugin:
   imagePullSecrets: []
 
 # AMD's metrics exporter. With the device plugin it also decides which GPUs
-# are healthy enough to schedule.
+# are healthy enough to schedule. Unset, it runs except on a WSL profile, which
+# keeps no AMD SMI state for it to read; true is refused there.
 metricsExporter:
-  enabled: true
+  enabled:
   image: ghcr.io/mesutoezdil/amd-device-metrics-exporter:v1.5.2-fake.4
   imagePullPolicy: IfNotPresent
   # Raise it where the exporter runs under emulation.
@@ -154,9 +155,10 @@ metricsExporter:
   dashboard:
     enabled: false
 
-# Prometheus and Grafana without persistence. Both need metricsExporter.
+# Prometheus and Grafana without persistence. Both need metricsExporter. Unset,
+# they run except on a WSL profile, which has no exporter; true is refused there.
 monitoring:
-  enabled: true
+  enabled:
   # Placement of Prometheus and Grafana, separate from the GPU nodes' above.
   nodeSelector: {}
   tolerations: []
