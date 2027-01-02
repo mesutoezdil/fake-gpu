@@ -1,7 +1,7 @@
 # GPU profiles
 
 A profile is a YAML file that describes the cards of a node. The image and the
-chart use the seven files in [profiles](../../profiles). `gpu.profile` selects one
+chart use the eight files in [profiles](../../profiles). `gpu.profile` selects one
 by its file name; every node of an installation gets the same.
 
 ## The cards
@@ -15,6 +15,13 @@ by its file name; every node of an installation gets the same.
 | `mi325x` | 8 | 256 GiB HBM3E | 304 | gfx942 | 1000 W | Gen5 | 1 hive |
 | `mi350x` | 8 | 288 GiB HBM3E | 256 | gfx950 | 1000 W | Gen5 | 1 hive |
 | `mi355x` | 8 | 288 GiB HBM3E | 256 | gfx950 | 1400 W | Gen5 | 1 hive |
+| `rx6900xt` | 1 | 16 GiB GDDR6 | 80 | gfx1030 | 300 W | Gen4 | none |
+
+`rx6900xt` is the only profile with `mode: wsl`: a card that a WSL 2 or Hyper-V
+guest sees as `/dev/dxg`, with no KFD, DRM or `amdgpu` sysfs. It has exactly one
+card and no xGMI hive, and the
+[WSL guide](../guides/wsl.md) says what the node agent does for it and what it
+does not.
 
 An MI250X module has two dies, and the driver shows each as a GPU. Eight modules
 are therefore 16 GPUs, each with half of the module's memory and compute units and a
@@ -63,6 +70,17 @@ All profiles report driver 6.19.4, ROCm 10.2.0 and AMD SMI 27.2.0.
   returns a fixed 10000 for the SMU 13.0.6, 13.0.12 and 13.0.14 of the MI300A, MI300X,
   MI325X, MI350X and MI355X: 100000 kHz. The MI210 and MI250X leave it out, because
   their SMU 13.0.2 takes the value from the VBIOS clock table and none is published.
+
+The Radeon card comes from AMD's
+[RX 6900 XT page](https://www.amd.com/en/products/graphics/desktops/radeon/6000-series/amd-radeon-rx-6900-xt.html)
+(80 compute units, 16 GB GDDR6, boost frequency 2250 MHz), the
+[PCI ID list](https://pci-ids.ucw.cz/read/PC/1002/73bf) (device 0x73bf, Navi 21),
+the ROCm table above (gfx1030, LDS size) and a board partner's specification
+for the 256-bit bus and 16 Gbps memory
+([ASRock](https://oc.asrock.com/Graphics-Card/AMD/Radeon%20RX%206900%20XT%2016G/)).
+Its SIMDs per CU, wave size, shader array layout, L2 size, SDMA engines, queues,
+power cap and memory clock are unverified, and the file marks each. The power cap
+of 300 W is from memory of AMD's board power, not read from its page.
 
 Estimates are marked in the files with a comment: idle power and temperatures,
 temperature limits, lowest clocks, used memory at rest, the size of the host's

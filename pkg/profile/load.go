@@ -121,6 +121,15 @@ func (p *Profile) Validate() error {
 	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 	c := &p.Card
 
+	if p.Mode != "" && !p.WSL() {
+		bad("mode %q is not %q; leave it out for a native node", p.Mode, ModeWSL)
+	}
+	if p.WSL() && len(p.Devices) != 1 {
+		bad("mode wsl: /dev/dxg shows one card, the profile lists %d", len(p.Devices))
+	}
+	if p.WSL() && p.XGMI.Hive != "" {
+		bad("mode wsl: a guest has no xGMI hive")
+	}
 	if c.Name == "" {
 		bad("device_defaults.name is missing")
 	}

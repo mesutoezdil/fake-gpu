@@ -275,7 +275,7 @@ func TestProfilesTraysAndPartitions(t *testing.T) {
 	x := setup(t, "SPX", true)
 	var catalog []fleet.Summary
 	json.Unmarshal([]byte(x.do("GET", "/api/profiles", "", 200)), &catalog)
-	if len(catalog) != 7 {
+	if len(catalog) != 8 {
 		t.Fatal(catalog)
 	}
 	var layout map[string]any

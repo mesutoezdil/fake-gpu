@@ -150,7 +150,8 @@ def check_faults(agent, profile):
 
 
 def main():
-    profiles = {p.stem: Profile(p) for p in sorted((REPO / 'profiles').glob('*.yaml'))}
+    # A WSL guest has no KFD or DRM nodes to open.
+    profiles = {p.stem: Profile(p) for p in sorted((REPO / 'profiles').glob('*.yaml')) if 'mode: wsl' not in p.read_text()}
     large, small = profiles['mi300x'], profiles['mi300a']
     assert large.gpus > small.gpus > 1, 'the shrink checks need a larger and a smaller profile'
     agent = Agent()

@@ -19,6 +19,7 @@ func TestDevicesHaveTheKernelsShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	profiles := catalog.Profiles
+	delete(profiles, "rx6900xt") // no amdgpu tree in a guest
 	if profiles["dpx"], err = profile.Partition(profiles["mi300x"], "DPX"); err != nil {
 		t.Fatal(err)
 	}

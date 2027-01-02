@@ -8,6 +8,11 @@
   {{- end }}
   {{- fail (printf "gpu.profile %q does not exist, choose one of: %s" $v.gpu.profile (join ", " $known)) }}
 {{- end }}
+{{- if eq ((.Files.Get (printf "profiles/%s.yaml" $v.gpu.profile) | fromYaml).mode | default "") "wsl" }}
+  {{- if or $v.dra.enabled $v.devicePlugin.enabled }}
+    {{- fail (printf "gpu.profile=%s is a WSL guest with /dev/dxg and no KFD or DRM nodes; set dra.enabled=false and devicePlugin.enabled=false and use an allocator that reads /dev/dxg" $v.gpu.profile) }}
+  {{- end }}
+{{- end }}
 {{- if and (eq (include "fake-gpu.partition" .) "DPX") (ne $v.gpu.profile "mi300x") }}
   {{- fail "gpu.partition=DPX needs gpu.profile=mi300x" }}
 {{- end }}

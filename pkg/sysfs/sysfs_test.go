@@ -18,8 +18,15 @@ import (
 func catalog(t *testing.T) *profile.Catalog {
 	t.Helper()
 	c, err := profile.LoadDir("../../profiles")
-	if err != nil || len(c.Slugs) != 7 {
+	if err != nil || len(c.Slugs) != 8 {
 		t.Fatalf("%v %v", err, c)
+	}
+	// The rest describe a native node; the WSL card has its own test.
+	c.Slugs = slices.DeleteFunc(c.Slugs, func(slug string) bool { return c.Profiles[slug].WSL() })
+	for slug, p := range c.Profiles {
+		if p.WSL() {
+			delete(c.Profiles, slug)
+		}
 	}
 	return c
 }
@@ -1014,5 +1021,48 @@ func TestNoNUMAAffinity(t *testing.T) {
 	}
 	if got := props(read(node(1) + "/properties"))["simd_count"]; got == "0" {
 		t.Fatal("node 1 is a CPU, want the first GPU")
+	}
+}
+
+// A WSL guest has the card as /dev/dxg and nothing of amdgpu: no KFD, DRM,
+// PCI or module directories, and no KFD or render nodes.
+func TestWSLTree(t *testing.T) {
+	c, err := profile.LoadDir("../../profiles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsl, native := c.Profiles["rx6900xt"], c.Profiles["mi300x"]
+	tree, _ := rendered(t, native)
+	if !exists(t, tree, "dev/kfd") || exists(t, tree, "dev/dxg") {
+		t.Fatal("a native node has /dev/kfd and no /dev/dxg")
+	}
+	if err := tree.Switch(wsl); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"dev/dxg", "usr/lib/wsl/lib/libdxcore.so", "usr/lib/wsl/lib/libd3d12.so", "usr/lib/wsl/lib/libd3d12core.so", "sys/class/dmi/id/product_name"} {
+		if !exists(t, tree, rel) {
+			t.Errorf("%s is missing", rel)
+		}
+	}
+	for _, rel := range []string{"dev/kfd", "dev/dri/renderD128", "sys/class/kfd", "sys/class/drm", "sys/module/amdgpu", "sys/bus/pci"} {
+		if exists(t, tree, rel) {
+			t.Errorf("%s is there in a guest", rel)
+		}
+	}
+	g := fleet.FromProfile(wsl, "rx6900xt")[0]
+	if err := tree.Apply(&g); err != nil || exists(t, tree, "sys/class/drm") {
+		t.Fatalf("telemetry wrote amdgpu files: %v", err)
+	}
+	if err := tree.Switch(native); err != nil {
+		t.Fatal(err)
+	}
+	if exists(t, tree, "dev/dxg") || !exists(t, tree, "dev/kfd") {
+		t.Error("back on a native node /dev/dxg stays and /dev/kfd is missing")
+	}
+
+	guest := New(wsl, t.TempDir())
+	guest.SetBackend(&recorder{})
+	if err := guest.Render(); err == nil {
+		t.Error("the CUSE backend has no /dev/dxg, yet it was accepted")
 	}
 }

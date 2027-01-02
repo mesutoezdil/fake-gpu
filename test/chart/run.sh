@@ -7,13 +7,20 @@ PLUGIN=(--set 'dra.enabled=false,devicePlugin.enabled=true')
 
 for profile in "$ROOT"/profiles/*.yaml; do
     name=$(basename "$profile" .yaml)
-    render all --set "gpu.profile=$name"
+    if grep -q '^mode: wsl' "$profile"; then
+        # No KFD or DRM nodes for the bundled allocators to hand out.
+        render all --set "gpu.profile=$name,dra.enabled=false"
+    else
+        render all --set "gpu.profile=$name"
+    fi
     has "$OUT/all" "$(grep -m1 'product_name' "$profile")"
 done
 pass "every profile renders its own card"
 
 rejects 'choose one of: mi210, mi250x' --set gpu.profile=mi999
 rejects 'needs gpu.profile=mi300x' --set gpu.partition=DPX,gpu.profile=mi210
+rejects 'no KFD or DRM nodes' --set gpu.profile=rx6900xt
+rejects 'no KFD or DRM nodes' --set gpu.profile=rx6900xt,dra.enabled=false,devicePlugin.enabled=true
 rejects '/gpu/partition' --set gpu.partition=CPX
 rejects 'disable one' --set devicePlugin.enabled=true
 rejects 'needs metricsExporter.enabled' --set metricsExporter.enabled=false

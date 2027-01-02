@@ -121,7 +121,7 @@ func TestRunningProfileIsInTheCatalog(t *testing.T) {
 				found++
 			}
 		}
-		if found != 1 || len(listed) != 7+tc.extra {
+		if found != 1 || len(listed) != 8+tc.extra {
 			t.Errorf("%s: catalog %+v", tc.path, listed)
 		}
 		if p, ok := f.Profile(tc.slug); !ok || p.Card.Name != tc.p.Card.Name {

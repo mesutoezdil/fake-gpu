@@ -127,6 +127,10 @@ func build(p *profile.Profile) (*layout, error) {
 		return nil, err
 	}
 	l := newLayout()
+	if p.WSL() {
+		host(l, p) // the guest has no KFD topology, DRM card, amdgpu module or PCI device
+		return l, nil
+	}
 	if err := kfd(l, p); err != nil {
 		return nil, err
 	}

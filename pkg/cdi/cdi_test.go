@@ -47,3 +47,23 @@ func TestSpec(t *testing.T) {
 		t.Fatalf("empty root produced relative hostPath: %+v", hostSpec.Devices[1].Edits.Nodes)
 	}
 }
+
+func TestWSLSpec(t *testing.T) {
+	p, err := profile.Load("../../profiles/rx6900xt.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := Generate(p, "/var/lib/fake-gpu")
+	if len(spec.Devices) != 2 || spec.Devices[0].Name != "all" || spec.Devices[1].Name != "0" {
+		t.Fatalf("%+v", spec)
+	}
+	for _, d := range spec.Devices {
+		e := d.Edits
+		if len(e.Nodes) != 1 || e.Nodes[0] != (Node{"/dev/dxg", "/var/lib/fake-gpu/dev/dxg", "rw"}) || len(e.Env) != 0 || len(e.Mounts) != 3 {
+			t.Fatalf("%s: %+v", d.Name, e)
+		}
+		if m := e.Mounts[0]; m.HostPath != "/var/lib/fake-gpu/usr/lib/wsl/lib/libdxcore.so" || m.ContainerPath != "/usr/lib/wsl/lib/libdxcore.so" {
+			t.Errorf("%s: %+v", d.Name, m)
+		}
+	}
+}

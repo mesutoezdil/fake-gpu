@@ -30,6 +30,9 @@ func TestCaptureRoundTrip(t *testing.T) {
 	}
 	for _, slug := range c.Slugs {
 		want := c.Profiles[slug]
+		if want.WSL() {
+			continue // a guest has no amdgpu sysfs to read back
+		}
 		t.Run(slug, func(t *testing.T) {
 			root := t.TempDir()
 			if err := sysfs.New(want, root).Render(); err != nil {
