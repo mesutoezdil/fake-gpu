@@ -8,13 +8,13 @@
 #
 # HAMi's amd-dra-driver brings its own libamd_smi, which finds no real card and
 # so publishes no uuid. Set MOCK_SMI_AT to the library's path in the driver's
-# image (/usr/lib64/libamd_smi.so.27) to mount the mock over it. MOCK_SMI is the
-# mock's copy on the node, staged by the agent next to the sysfs.
+# image (/usr/lib64/libamd_smi.so.27) to mount the mock over it, with the card
+# state it reads. MOCK_SMI is the mock's copy on the node, staged by the agent
+# next to the sysfs.
 exec awk -v mock="${MOCK_SYS:-/var/lib/fake-gpu/sys}" -v smi_at="${MOCK_SMI_AT:-}" -v smi="${MOCK_SMI:-}" '
     BEGIN {
-        if (smi_at != "" && smi == "") {
-            smi = mock; sub(/\/sys$/, "", smi); smi = smi "/driver/usr/lib64/libamd_smi.so"
-        }
+        root = mock; sub(/\/sys$/, "", root)
+        if (smi == "") smi = root "/driver/usr/lib64/libamd_smi.so"
     }
     # Lines expected in order: the volume name, "hostPath:", "path: /sys".
     { lines[NR] = $0; text = $0; gsub(/["\047]/, "", text); gsub(/^ +| +$/, "", text) }
@@ -24,10 +24,12 @@ exec awk -v mock="${MOCK_SYS:-/var/lib/fake-gpu/sys}" -v smi_at="${MOCK_SMI_AT:-
         lines[NR] = substr($0, 1, index($0, "path:") - 1) "path: " mock
         found = 1
         if (smi_at != "")
-            extra[NR] = indent "- name: mock-amd-smi\n" indent "  hostPath:\n" indent "    path: " smi "\n" indent "    type: File"
+            extra[NR] = indent "- name: mock-amd-smi\n" indent "  hostPath:\n" indent "    path: " smi "\n" indent "    type: File\n" \
+                        indent "- name: mock-smi-state\n" indent "  hostPath:\n" indent "    path: " root "/smi"
     }
     next_is == "hostPath:" && text == "mountPath: /sys" && smi_at != "" {
-        extra[NR] = indent "- name: mock-amd-smi\n" indent "  mountPath: " smi_at "\n" indent "  readOnly: true"
+        extra[NR] = indent "- name: mock-amd-smi\n" indent "  mountPath: " smi_at "\n" indent "  readOnly: true\n" \
+                    indent "- name: mock-smi-state\n" indent "  mountPath: /var/lib/fake-gpu/smi\n" indent "  readOnly: true"
     }
     { next_is = "" }
     END {

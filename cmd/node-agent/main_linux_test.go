@@ -93,7 +93,7 @@ func TestMknodRefusesRealDevices(t *testing.T) {
 		if err := unix.Mknod(path, unix.S_IFCHR|0o600, int(unix.Mkdev(1, 3))); err != nil {
 			t.Fatal(err)
 		}
-		err := mknod(path, 226, 128)
+		err := mknod(path, 226, 1<<19) // no real card has this number
 		if errors.Is(err, errRealDevice) != kept || (err != nil) != kept {
 			t.Fatalf("%s: mknod error %v, want a real device error: %v", name, err, kept)
 		}
@@ -104,6 +104,28 @@ func TestMknodRefusesRealDevices(t *testing.T) {
 		if got := unix.Major(uint64(st.Rdev)) == 1; got != kept {
 			t.Errorf("%s: kept %v, want %v", name, got, kept)
 		}
+	}
+}
+
+// The card's node can be missing while its number still reaches the card.
+func TestMknodRefusesRealNumbers(t *testing.T) {
+	needroot.Require(t)
+	dir, err := os.MkdirTemp("/dev", "fake-gpu-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "null") // 1:3 is the kernel's null device
+	if err := mknod(path, 1, 3); !errors.Is(err, errRealDevice) {
+		t.Fatalf("mknod error %v, want a real device error", err)
+	}
+	if _, err := os.Lstat(path); err == nil {
+		t.Fatal("the node was left behind")
+	}
+	defer func() { keepRealNodes = false }()
+	keepRealNodes = true
+	if err := mknod(path, 1, 3); err != nil {
+		t.Fatal(err)
 	}
 }
 
