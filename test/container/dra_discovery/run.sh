@@ -15,7 +15,10 @@ source scripts/release.env
 
 runtime=${CONTAINER_RUNTIME:-$(command -v docker >/dev/null && echo docker || echo podman)}
 if [ $# -eq 0 ]; then
-    for file in profiles/*.yaml; do set -- "$@" "$(basename "$file" .yaml)"; done
+    # A WSL guest has no amdgpu sysfs for the driver's discovery to read.
+    for file in profiles/*.yaml; do
+        grep -q '^mode: wsl' "$file" || set -- "$@" "$(basename "$file" .yaml)"
+    done
 fi
 
 work=$(mktemp -d)
