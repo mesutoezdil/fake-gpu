@@ -27,8 +27,15 @@ type Device struct {
 }
 
 type Edits struct {
-	Nodes []Node   `json:"deviceNodes,omitempty"`
-	Env   []string `json:"env,omitempty"`
+	Nodes  []Node   `json:"deviceNodes,omitempty"`
+	Mounts []Mount  `json:"mounts,omitempty"`
+	Env    []string `json:"env,omitempty"`
+}
+
+type Mount struct {
+	HostPath      string   `json:"hostPath"`
+	ContainerPath string   `json:"containerPath"`
+	Options       []string `json:"options,omitempty"`
 }
 
 type Node struct {
@@ -37,6 +44,17 @@ type Node struct {
 	Permissions string `json:"permissions,omitempty"`
 }
 
+// DXGNode is the device a WSL 2 or Hyper-V guest sees the card through.
+const DXGNode = "dev/dxg"
+
+// DXCoreDir holds the libraries dxgkrnl's user side puts under /usr/lib/wsl/lib.
+const DXCoreDir = "usr/lib/wsl/lib"
+
+// DXCoreLibs are the files the guest shows there. Here they are empty
+// placeholders: they tell a discovery step that DXCore is present and nothing
+// can load them.
+var DXCoreLibs = []string{"libdxcore.so", "libd3d12.so", "libd3d12core.so"}
+
 // Generate builds the spec for p with device nodes staged under root.
 func Generate(p *profile.Profile, root string) *Spec {
 	if root == "" {
@@ -44,6 +62,9 @@ func Generate(p *profile.Profile, root string) *Spec {
 	}
 	node := func(rel string) Node {
 		return Node{Path: "/" + rel, HostPath: filepath.Join(root, rel), Permissions: "rw"}
+	}
+	if p.WSL() {
+		return generateWSL(root, node)
 	}
 	render := func(d profile.Device) Node { return node(fmt.Sprintf("dev/dri/renderD%d", d.RenderMinor)) }
 	kfd := node("dev/kfd")
@@ -60,6 +81,18 @@ func Generate(p *profile.Profile, root string) *Spec {
 		})
 	}
 	return spec
+}
+
+// generateWSL is the spec of a guest: /dev/dxg and the DXCore libraries, with
+// no KFD, render node or ROCR_VISIBLE_DEVICES. There is one card, and "all"
+// and "0" are the same.
+func generateWSL(root string, node func(string) Node) *Spec {
+	edits := Edits{Nodes: []Node{node(DXGNode)}}
+	for _, lib := range DXCoreLibs {
+		rel := DXCoreDir + "/" + lib
+		edits.Mounts = append(edits.Mounts, Mount{HostPath: filepath.Join(root, rel), ContainerPath: "/" + rel, Options: []string{"ro", "nosuid", "nodev", "bind"}})
+	}
+	return &Spec{Version: "0.7.0", Kind: "amd.com/gpu", Devices: []Device{{Name: "all", Edits: edits}, {Name: "0", Edits: edits}}}
 }
 
 // Write stores the spec as indented JSON.

@@ -62,6 +62,9 @@ func TestTelemetrySpansTheProfileRange(t *testing.T) {
 	c := profiles(t)
 	for _, slug := range c.Slugs {
 		p := c.Profiles[slug]
+		if len(p.Devices) < 2 {
+			continue // the test compares a busy card with an idle one
+		}
 		f := New(p, slug)
 		s := seeded(f)
 		must(t)(f.Busy(0, 100, 50))

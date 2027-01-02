@@ -143,3 +143,42 @@ func TestCreateDeviceNodes(t *testing.T) {
 		}
 	}
 }
+
+// A WSL profile gets /dev/dxg and no KFD or render node; switching between
+// the two kinds of node leaves nothing of the other behind.
+func TestDeviceNodesOfAWSLProfile(t *testing.T) {
+	needroot.Require(t)
+	root := t.TempDir()
+	guest, err := profile.Load("../../profiles/rx6900xt.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, err := profile.Load("../../profiles/mi300a.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := createDeviceNodes(native, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := switchDeviceNodes(guest, nodeNames(native), root); err != nil {
+		t.Fatal(err)
+	}
+	var st unix.Stat_t
+	if err := unix.Stat(filepath.Join(root, "dev/dxg"), &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFCHR || st.Rdev != unix.Mkdev(10, 127) {
+		t.Fatalf("/dev/dxg: %v %+v", err, st)
+	}
+	for _, rel := range []string{"dev/kfd", "dev/dri/card0", "dev/dri/renderD128"} {
+		if _, err := os.Lstat(filepath.Join(root, rel)); !os.IsNotExist(err) {
+			t.Errorf("%s stays in a guest: %v", rel, err)
+		}
+	}
+	if err := switchDeviceNodes(native, nil, root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "dev/dxg")); !os.IsNotExist(err) {
+		t.Errorf("/dev/dxg stays on a native node: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "dev/kfd")); err != nil {
+		t.Error(err)
+	}
+}

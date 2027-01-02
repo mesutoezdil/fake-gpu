@@ -161,6 +161,7 @@ Add `--set gpu.profile=<name>` to the Helm command.
 | `mi325x` | MI325X | 256 GB | 1000 W |
 | `mi350x` | MI350X | 288 GB | 1000 W |
 | `mi355x` | MI355X | 288 GB | 1400 W |
+| `rx6900xt` | Radeon RX 6900 XT as a [WSL guest](docs/guides/wsl.md) | 16 GB | 300 W |
 
 You can also [copy your own AMD card](docs/reference/profiles.md#copy-your-own-card).
 

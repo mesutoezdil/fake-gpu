@@ -1,0 +1,61 @@
+# AMD Radeon RX 6900 XT as a WSL 2 or Hyper-V guest sees it: one card behind
+# /dev/dxg, with no KFD, DRM or amdgpu sysfs. It is the card Project-HAMi's
+# amd-device-plugin#342 and amd-dra-driver#100 were tested on.
+# Sources and estimates: docs/reference/profiles.md
+mode: wsl
+
+system:
+  amdgpu_version: "6.19.4"
+  rocm_version: "10.2.0"
+  amdsmi_version: "27.2.0"
+
+device_defaults:
+  name: AMD Radeon RX 6900 XT
+  device_id: 0x73bf # pci-ids.ucw.cz, Navi 21
+  gfx_target_version: 100300 # gfx1030
+  architecture: rdna2
+  compute:
+    num_xcc: 1
+    cu_count: 80 # AMD product page
+    simd_per_cu: 2 # unverified: two SIMD32 per RDNA 2 CU
+    wave_front_size: 32 # unverified for the guest runtime: RDNA runs wave32 by default
+    max_waves_per_simd: 16 # unverified
+    array_count: 8 # unverified: four shader engines of two arrays
+    simd_arrays_per_engine: 2 # unverified
+    cu_per_simd_array: 10 # unverified
+    lds_size_in_kb: 64 # ROCm table of architecture specifications, gfx1030
+    l2_cache_size_kb: 4096 # unverified
+    num_sdma_engines: 2 # unverified
+    num_cp_queues: 24 # unverified
+  memory:
+    vram_type: GDDR6 # AMD product page
+    vram_size_bytes: 17179869184 # 16 GiB, AMD product page
+    vram_used_bytes: 314572800 # estimate
+    vram_bus_width: 256 # board partner specification (ASRock), not AMD's own page
+    gtt_size_bytes: 17179869184 # estimate
+  power:
+    max_power_cap_w: 300 # unverified: AMD lists the board power on the product page
+    current_socket_power_w: 20 # estimate
+  thermal:
+    edge_temperature_c: 40 # estimate
+    hotspot_temperature_c: 45 # estimate
+    mem_temperature_c: 42 # estimate
+    slowdown_temperature_c: 100 # estimate
+    shutdown_temperature_c: 105 # estimate
+  clocks:
+    max_gfx_clk_mhz: 2250 # boost frequency, AMD product page
+    min_gfx_clk_mhz: 500 # estimate
+    max_mem_clk_mhz: 2000 # unverified: 16 Gbps per pin (ASRock) over 8
+    min_mem_clk_mhz: 100 # estimate
+  pcie:
+    max_gen: 4 # AMD product page
+    max_width: 16
+  ecc:
+    enabled: false
+
+# HAMi identifies the card by this address in a guest, as it has no PCI one.
+pcie_topology:
+  root_complexes:
+    - id: pci0000:00
+      numa_node: -1
+      devices: ["0000:00:00.0"]

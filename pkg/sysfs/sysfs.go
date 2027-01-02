@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/mesutoezdil/fake-gpu/pkg/cdi"
 	"github.com/mesutoezdil/fake-gpu/pkg/fleet"
 	"github.com/mesutoezdil/fake-gpu/pkg/profile"
 	"github.com/mesutoezdil/fake-gpu/pkg/smistate"
@@ -123,6 +124,9 @@ func (t *Tree) layout() error {
 }
 
 func (t *Tree) smi() error {
+	if t.prof.WSL() {
+		return nil // AMD SMI has no device to read in a guest
+	}
 	return smistate.Sync(t.path("smi"), fleet.FromProfile(t.prof, ""))
 }
 
@@ -170,6 +174,12 @@ func sorted(m map[string]string) []string {
 // devices creates /dev/kfd and the render nodes. Without a backend they are
 // placeholders; the agent replaces them with character devices when root.
 func (t *Tree) devices() error {
+	if t.prof.WSL() {
+		return t.dxgDevices()
+	}
+	if err := os.Remove(t.path(cdi.DXGNode)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	if t.backend != nil {
 		return t.backend.Reconcile(t.prof)
 	}
@@ -202,7 +212,7 @@ func (t *Tree) devices() error {
 }
 
 func (t *Tree) reconcileHostDev(old *profile.Profile) error {
-	if t.backend != nil || t.hostDev == "" {
+	if t.backend != nil || t.hostDev == "" || t.prof.WSL() {
 		return nil
 	}
 	wanted := map[string]bool{}
@@ -279,6 +289,37 @@ func clear(dir string) error {
 	}
 	for _, e := range entries {
 		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dxgDevices stages /dev/dxg and the DXCore placeholders, and drops the KFD
+// and DRM nodes of a native profile. The agent replaces the placeholder with a
+// character device when root.
+func (t *Tree) dxgDevices() error {
+	if t.backend != nil {
+		return fmt.Errorf("a wsl profile needs the nodes backend: the CUSE backend has no /dev/dxg")
+	}
+	stale := []string{t.path("dev/kfd")}
+	entries, err := os.ReadDir(t.path("dev/dri"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, e := range entries {
+		stale = append(stale, t.path("dev/dri/"+e.Name()))
+	}
+	for _, path := range stale {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if err := placeholder(t.path(cdi.DXGNode)); err != nil {
+		return err
+	}
+	for _, lib := range cdi.DXCoreLibs {
+		if err := placeholder(t.path(cdi.DXCoreDir + "/" + lib)); err != nil {
 			return err
 		}
 	}

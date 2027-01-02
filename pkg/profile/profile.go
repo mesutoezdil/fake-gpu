@@ -18,13 +18,22 @@ import (
 
 // Profile is one YAML file under profiles/.
 type Profile struct {
-	Version  string   `yaml:"version"`
+	Version string `yaml:"version"`
+	// Mode is "wsl" for a card that a WSL 2 or Hyper-V guest sees through
+	// /dev/dxg, without KFD, DRM or amdgpu sysfs. Empty is a native node.
+	Mode     string   `yaml:"mode,omitempty"`
 	Software Software `yaml:"system"`
 	Card     Card     `yaml:"device_defaults"`
 	XGMI     XGMI     `yaml:"xgmi"`
 	Topology Topology `yaml:"pcie_topology"`
 	Devices  []Device `yaml:"devices"`
 }
+
+// ModeWSL is the Mode of a card behind /dev/dxg.
+const ModeWSL = "wsl"
+
+// WSL reports whether the node is a WSL 2 or Hyper-V guest.
+func (p *Profile) WSL() bool { return p.Mode == ModeWSL }
 
 // Software is the driver stack the node reports.
 type Software struct {

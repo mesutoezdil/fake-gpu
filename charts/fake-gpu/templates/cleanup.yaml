@@ -109,7 +109,7 @@ data:
                     device=$(readlink -f "/sys/dev/char/$major:$minor" 2>/dev/null) &&
                       [ "$(basename "$device")" = "$(basename "$1")" ]
                   }
-                  for node in /dev/kfd /dev/dri/card* /dev/dri/renderD*; do
+                  for node in /dev/kfd /dev/dxg /dev/dri/card* /dev/dri/renderD*; do
                     [ -c "$node" ] || continue
                     if real "$node"; then echo "keeping $node: it belongs to a real device"
                     else rm -f "$node" && echo "removed $node"; fi

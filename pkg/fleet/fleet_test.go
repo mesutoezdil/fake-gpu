@@ -302,7 +302,7 @@ func TestRecoveryUsesTheRunningProfile(t *testing.T) {
 	if g.PowerW != int(dpx.Card.Power.Socket) || g.MemUsedMB != int(dpx.Card.Memory.VRAMUsed>>20) {
 		t.Fatalf("recovered to %d W, %d MB; DPX idles at %d W, %d MB", g.PowerW, g.MemUsedMB, dpx.Card.Power.Socket, dpx.Card.Memory.VRAMUsed>>20)
 	}
-	if cat := f.Catalog(); len(cat) != 7 || cat[3].Slug != "mi300x" || cat[3].GPUs != 8 || cat[3].MemoryGB != 192 || cat[3].TDPW != 750 {
+	if cat := f.Catalog(); len(cat) != 8 || cat[3].Slug != "mi300x" || cat[3].GPUs != 8 || cat[3].MemoryGB != 192 || cat[3].TDPW != 750 {
 		t.Fatalf("catalog %+v", cat)
 	}
 
@@ -603,7 +603,7 @@ func TestConcurrentUse(t *testing.T) {
 		}
 	}
 	<-done
-	if len(f.Catalog()) != 7 {
+	if len(f.Catalog()) != 8 {
 		t.Fatal("catalog changed under load")
 	}
 }

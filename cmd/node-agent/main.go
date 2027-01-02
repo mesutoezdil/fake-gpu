@@ -78,6 +78,9 @@ func run(c config) error {
 	if err != nil {
 		return fmt.Errorf("partition configuration: %w", err)
 	}
+	if p.WSL() && c.backend == "cuse" {
+		return fmt.Errorf("a wsl profile needs device-backend nodes: the CUSE backend has no /dev/dxg")
+	}
 	log.Printf("profile: %s (%d GPUs, %s)", p.Card.Name, len(p.Devices), p.Card.Architecture)
 	listener, err := net.Listen("tcp", c.api)
 	if err != nil {
@@ -336,6 +339,9 @@ func stagedNodes(root string) []string {
 
 func nodeNames(p *profile.Profile) []string {
 	var names []string
+	if p.WSL() {
+		return names
+	}
 	for _, d := range p.Devices {
 		names = append(names, fmt.Sprintf("card%d", d.Index), fmt.Sprintf("renderD%d", d.RenderMinor))
 	}
@@ -368,8 +374,21 @@ func switchDeviceNodes(p *profile.Profile, old []string, root string) error {
 			os.Remove(path)
 		}
 	}
+	// What the other kind of node leaves behind.
+	other := "dev/kfd"
+	if !p.WSL() {
+		other = cdi.DXGNode
+	}
+	if path := filepath.Join(root, other); !realNode(path) {
+		os.Remove(path)
+	}
 	return createDeviceNodes(p, root)
 }
+
+// The character device of /dev/dxg. dxgkrnl registers it as a misc device
+// with a dynamic minor, so 10:127 is a placeholder: opening it without the
+// driver fails, and the real number is not reproduced.
+const dxgMajor, dxgMinor = 10, 127
 
 // createDeviceNodes makes /dev/kfd and the card and render nodes under
 // root/dev.
@@ -377,6 +396,9 @@ func createDeviceNodes(p *profile.Profile, root string) error {
 	dev := filepath.Join(root, "dev")
 	if err := os.MkdirAll(filepath.Join(dev, "dri"), 0o755); err != nil {
 		return err
+	}
+	if p.WSL() {
+		return mknod(filepath.Join(dev, "dxg"), dxgMajor, dxgMinor)
 	}
 	if err := mknod(filepath.Join(dev, "kfd"), 234, 0); err != nil {
 		return err

@@ -68,6 +68,7 @@ nav:
       - Faults: docs/guides/faults.md
       - Telemetry: docs/guides/telemetry.md
       - HIP programs: docs/guides/hip.md
+      - WSL 2 and Hyper-V guests: docs/guides/wsl.md
       - CUSE and libdrm: docs/guides/driver-mock.md
       - OpenShift Local: docs/guides/openshift-local.md
   - Demos:

@@ -15,6 +15,6 @@ fails when the surface breaks.
 | Load, power, heat | Load sets power, power sets temperature with a lag, throttling from 100 C | Fan curves, power per rail, the timing of any real card | `TestTelemetryFollowsLoad`, `TestBusyHoldsRequestedLoad` |
 | Faults | Crash, overheating, ECC, throttling, retired pages, xGMI link down, and recovery | Reset sequences of the driver, a fault that spreads between two halves of a card | `TestFaultsReachTheTree` |
 | Kernel log | One line per fault and recovery, if switched on | Everything else the driver logs | `TestKernelLog` |
-| Profiles | Seven Instinct models, capture from a real card | Different models on one node | `TestShippedProfiles`, `TestCaptureRoundTrip` |
+| Profiles | Seven Instinct models, a Radeon card in a WSL guest, capture from a real card | Different models on one node | `TestShippedProfiles`, `TestCaptureRoundTrip` |
 | HIP devices and memory | Enumeration, properties, visibility variables, allocation up to the card's VRAM, copies, usage per process | Kernels, streams, events, managed memory, programs linked to `libamdhip64` | `test/container/hipshim/` |
 | Computing | Nothing. [HIP on the CPU](../guides/hip.md#real-kernels-on-the-cpu) runs beside the mock, and `fakegpuctl exec` reports the load you ask for | GPU code, ROCm libraries, DMA, SR-IOV | `test/container/hipcpu/run.sh` |

@@ -17,8 +17,15 @@ func catalog(t *testing.T) *Catalog {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Slugs) != 7 {
-		t.Fatalf("want the seven shipped profiles, got %v", c.Slugs)
+	if len(c.Slugs) != 8 {
+		t.Fatalf("want the eight shipped profiles, got %v", c.Slugs)
+	}
+	// The rest describe a native node; the WSL card has its own test.
+	c.Slugs = slices.DeleteFunc(c.Slugs, func(slug string) bool { return c.Profiles[slug].WSL() })
+	for slug, p := range c.Profiles {
+		if p.WSL() {
+			delete(c.Profiles, slug)
+		}
 	}
 	return c
 }
@@ -398,5 +405,44 @@ func TestXGMIRoute(t *testing.T) {
 	}
 	if links, hops := catalog(t).Profiles["mi300x"].XGMIRoute(Device{}, Device{}); links != 1 || hops != 1 {
 		t.Error("a hive without a link list is fully connected")
+	}
+}
+
+// The Radeon card of a WSL guest: AMD's published numbers, and the limits of
+// what /dev/dxg shows.
+func TestWSLProfile(t *testing.T) {
+	c, err := LoadDir("../../profiles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := c.Profiles["rx6900xt"]
+	if p == nil || !p.WSL() || len(p.Devices) != 1 {
+		t.Fatalf("%+v", p)
+	}
+	d := p.Card
+	if d.Device != 0x73bf || d.GFXTarget != 100300 || d.Compute.CUs != 80 || d.Memory.VRAM != 16<<30 ||
+		d.Clocks.GFXMax != 2250 || d.Memory.BusWidth != 256 || d.Architecture != "rdna2" {
+		t.Errorf("%+v", d)
+	}
+	if catalog(t).Profiles["mi300x"].WSL() {
+		t.Error("an Instinct profile is a native node")
+	}
+
+	base, err := os.ReadFile("../../profiles/rx6900xt.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ old, new, msg string }{
+		"unknown mode": {"mode: wsl", "mode: hyperv", `"hyperv"`},
+		"two cards":    {`devices: ["0000:00:00.0"]`, `devices: ["0000:00:00.0", "0000:01:00.0"]`, "shows one card"},
+		"a hive":       {"pcie_topology:", "xgmi: {hive_id: \"7\"}\npcie_topology:", "no xGMI hive"},
+	} {
+		text := string(base)
+		if !strings.Contains(text, tc.old) {
+			t.Fatalf("%s: %q is not in the profile", name, tc.old)
+		}
+		if _, err := loadText(t, strings.Replace(text, tc.old, tc.new, 1)); err == nil || !strings.Contains(err.Error(), tc.msg) {
+			t.Errorf("%s: %v, want %q", name, err, tc.msg)
+		}
 	}
 }
