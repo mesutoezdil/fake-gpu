@@ -13,7 +13,7 @@ in 1.34. Run the commands from the root of a checkout.
 To install the release without building anything, into a cluster you have:
 
 ```bash
-helm install fake-gpu oci://ghcr.io/mesutoezdil/fake-gpu --version 0.3.0 \
+helm install fake-gpu oci://ghcr.io/mesutoezdil/fake-gpu --version 0.3.1 \
     --namespace fake-gpu --create-namespace --wait
 ```
 
@@ -26,7 +26,7 @@ The rest of this page builds from a checkout, the developer path.
 
 Build the images from your checkout, so that they match the chart in it. The chart
 finds them on the node under their release names and pulls nothing from GHCR.
-The current release is 0.3.0, published as `oci://ghcr.io/mesutoezdil/fake-gpu`;
+The current release is 0.3.1, published as `oci://ghcr.io/mesutoezdil/fake-gpu`;
 see [Releases](releases.md) for which version to use.
 
 ```bash

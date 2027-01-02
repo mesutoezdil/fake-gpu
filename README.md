@@ -60,7 +60,7 @@ release into a cluster you have, run the command below. On a kind cluster
 it took about 2m17s:
 
 ```bash
-helm install fake-gpu oci://ghcr.io/mesutoezdil/fake-gpu --version 0.3.0 \
+helm install fake-gpu oci://ghcr.io/mesutoezdil/fake-gpu --version 0.3.1 \
     --namespace fake-gpu --create-namespace --wait
 ```
 
